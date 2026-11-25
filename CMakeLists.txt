@@ -48,9 +48,19 @@ find_package(Threads REQUIRED)
 add_library(rpdsp INTERFACE)
 target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
 
+# Pico2Seq's tuning library (MIT), vendored unchanged.
+add_library(pico2seq_tuning STATIC
+  src/third_party/pico2seq/tuning/Tuning.cpp
+  src/third_party/pico2seq/tuning/TuningLibrary.cpp
+  src/third_party/pico2seq/tuning/TuningScales.cpp
+  src/third_party/pico2seq/scales/scales.cpp
+)
+target_include_directories(pico2seq_tuning PUBLIC src)
+
 # ---------------------------------------------------------------- core
 add_library(alembic_core STATIC
   src/core/engine.cpp
+  src/core/intonation.cpp
   src/core/json.cpp
   src/core/module.cpp
   src/core/modules_filters.cpp
@@ -66,7 +76,7 @@ add_library(alembic_core STATIC
   src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
-target_link_libraries(alembic_core PUBLIC rpdsp Threads::Threads)
+target_link_libraries(alembic_core PUBLIC rpdsp pico2seq_tuning Threads::Threads)
 if(MSVC)
   # C4324: alignas padding in the lock-free queues (intended).
   target_compile_options(alembic_core PUBLIC /wd4324)
@@ -86,6 +96,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_ci.cpp
     tests/test_presets.cpp
     tests/test_threads.cpp
+    tests/test_intonation.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
@@ -130,6 +141,11 @@ if(ALEMBIC_BUILD_TESTS)
       "${_lp}/src/scales/scales.c"
       tests/interop/launchpad_shim.cpp
     )
+    if(EXISTS "${_lp}/src/scales/tuning.c")
+      # Firmware with intonation: its tuning maths, checked against Alembic's.
+      target_sources(lp_ci_firmware PRIVATE "${_lp}/src/scales/tuning.c" "${_lp}/src/scales/tuning_data.c")
+      target_compile_definitions(lp_ci_firmware PUBLIC LP_HAS_TUNING=1)
+    endif()
     target_include_directories(lp_ci_firmware PUBLIC "${_lp}/include" "${_lp}/src" tests/interop)
     target_compile_definitions(lp_ci_firmware PUBLIC HOST_TEST)
     set_source_files_properties("${_lp}/src/midici/responder.cpp" "${_lp}/src/midici/pe_session.cpp"

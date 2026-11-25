@@ -5,6 +5,7 @@
 //   Expression  what the notes do: velocity, pressure, timbre... to any parameter
 //   Mod         modulators with live scopes, and every modulation route
 //   FX          effects, dynamics and the output
+//   Intonation  the tuning, tonic, A4 and scale, shared with a linked Launchpad
 //   Launchpad   a Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI
 //   MIDI-CI     Alembic's responder, other MIDI-CI devices, and the traffic
 //
@@ -45,7 +46,7 @@ struct FrontHost {
 
 class FrontPanel {
  public:
-  enum Page { Play, Expression, Mod, Fx, Launchpad, Ci, PatchPage, PageCount };
+  enum Page { Play, Expression, Mod, Fx, Intonation, Launchpad, Ci, PatchPage, PageCount };
   static const wchar_t* pageName(int page);
   static int pageFromName(const std::wstring& name);  // -1 if unknown
 
@@ -103,6 +104,7 @@ class FrontPanel {
   void drawRouting(ui::Rect r, bool expressionOnly);
   void drawExpression(ui::Rect r);
   void drawMod(ui::Rect r);
+  void drawIntonation(ui::Rect r);
   void drawLaunchpad(ui::Rect r);
   void drawCi(ui::Rect r);
   // One member of a remote resource, from its schema. Returns the rect used.
