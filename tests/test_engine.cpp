@@ -50,6 +50,7 @@ Patch sinePatch(int poly = 4, VoiceMode mode = VoiceMode::Poly) {
       .cable("vo", "l", "out", "l")
       .cable("vo", "r", "out", "r")
       .cable("vca", "out", "tuner", "in");
+  b.p.wireAllNoteInputs();  // Note In -> osc pitch, env gate (visible cables)
   return b.p;
 }
 
@@ -317,6 +318,47 @@ TEST(engine_modulation_route_moves_a_parameter) {
   CHECK_MSG(bright > dark * 1.5f, "dark %g bright %g", dark, bright);
 }
 
+TEST(engine_unwired_inputs_hear_no_midi) {
+  // Without the Note In cables, notes reach nothing: no hidden routing.
+  Patch p = sinePatch();
+  std::vector<Cable> kept;
+  for (const auto& c : p.cables)
+    if (p.find(c.from.module)->type != "io.note") kept.push_back(c);
+  CHECK(kept.size() + 2 <= p.cables.size());  // pitch, gate (and velocity)
+  p.cables = kept;
+  Rig rig(p);
+  rig.on(69);
+  CHECK_MSG(rig.run(0.2f) < 1e-6f, "sound with no note cables");
+}
+
+TEST(patch_wiring_adds_visible_note_cables) {
+  Patch p;
+  p.modules.push_back(PatchModule{"osc", "osc.basic", 0, 0, false, {}});
+  p.modules.push_back(PatchModule{"env", "env.adsr", 200, 0, false, {}});
+  p.modules.push_back(PatchModule{"seq", "env.adsr", 200, 0, true, {}});  // global
+  CHECK(p.wireNoteInputs("osc") == 1);
+  CHECK(p.wireNoteInputs("osc") == 0);  // already cabled
+  const PatchModule* note = nullptr;
+  for (const auto& m : p.modules)
+    if (m.type == "io.note") note = &m;
+  CHECK(note != nullptr);
+  CHECK(p.wireNoteInputs("seq") >= 1);  // a global envelope gets Last Note
+  bool last = false;
+  for (const auto& c : p.cables)
+    if (c.to.module == "seq" && p.find(c.from.module)->type == "io.lastnote") last = true;
+  CHECK(last);
+  CHECK(p.sanitize().empty());
+  // Version 1 files relied on hidden normals; loading one cables them.
+  Patch v1;
+  v1.modules.push_back(PatchModule{"osc", "osc.basic", 0, 0, false, {}});
+  Json j = v1.toJson();
+  j.set("version", 1);
+  const Patch up = Patch::fromJson(j);
+  CHECK(up.cables.size() == 1 && up.cables[0].to.port == "pitch");
+  j.set("version", 2);
+  CHECK(Patch::fromJson(j).cables.empty());
+}
+
 TEST(engine_recompile_keeps_sound_going) {
   Rig rig(sinePatch());
   rig.on(69);
@@ -370,6 +412,7 @@ TEST(engine_global_effects_chain_and_voice_sum) {
       .cable("dly", "r", "rev", "r")
       .cable("rev", "l", "out", "l")
       .cable("rev", "r", "out", "r");
+  CHECK(b.p.wireAllNoteInputs() >= 2);  // the string's pitch and gate
   Rig rig(b.p);
   for (int n : {48, 55, 60, 64}) rig.on(n);
   CHECK(rig.run(0.5f) > 0.05f);

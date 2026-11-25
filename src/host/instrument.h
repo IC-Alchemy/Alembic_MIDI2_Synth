@@ -23,6 +23,7 @@
 #include "ci/sysex7.h"
 #include "core/engine.h"
 #include "host/presets.h"
+#include "host/remote_devices.h"
 
 namespace alembic {
 
@@ -39,6 +40,8 @@ class Instrument : public ci::Delegate {
   Engine& engine() { return engine_; }
   PresetBank& presets() { return presets_; }
   ci::Responder& ci() { return *ci_; }
+  // MIDI-CI devices we drive as an Initiator (the Launchpad page).
+  RemoteDevices& devices() { return *devices_; }
   void setCiSend(CiSendFn fn);
 
   // --- MIDI in, any thread ---
@@ -101,6 +104,7 @@ class Instrument : public ci::Delegate {
   Engine engine_;
   PresetBank presets_;
   std::unique_ptr<ci::Responder> ci_;
+  std::unique_ptr<RemoteDevices> devices_;
   CiSendFn ciSend_;
   int program_ = -1;
   std::array<bool, kProfileCount> profileState_{false, true, true};

@@ -56,7 +56,9 @@ float runModule(const ModuleDef& d, const std::vector<float>& params, int blocks
     }
     for (int k = 0; k < kMaxPorts; ++k) {
       const bool has = k < int(d.inputs.size());
-      a.connected[k] = has && randomIn;
+      // Without random inputs the module is fed as if cabled from Note In.
+      a.connected[k] = has && (randomIn || (voice && d.inputs[size_t(k)].normal != Normal::Zero &&
+                                            d.inputs[size_t(k)].normal != Normal::One));
       for (int n = 0; n < kBlock; ++n) {
         float v = 0;
         if (has) {
@@ -162,7 +164,7 @@ TEST(every_module_survives_parameter_extremes) {
   }
 }
 
-TEST(sound_sources_make_sound_from_normals) {
+TEST(sound_sources_make_sound_when_cabled_to_note_in) {
   Rng rng;
   int checked = 0;
   for (const auto& d : moduleRegistry()) {
@@ -173,7 +175,7 @@ TEST(sound_sources_make_sound_from_normals) {
     for (size_t i = 0; i < d.params.size(); ++i) p[i] = d.params[i].def;
     const float peak = runModule(d, p, 400, true, rng, false);
     // Resonators need an exciter on "in"; they still strike on the gate.
-    CHECK_MSG(peak > 0.01f, "%s silent from normals (peak %g)", d.type.c_str(), peak);
+    CHECK_MSG(peak > 0.01f, "%s silent when cabled to Note In (peak %g)", d.type.c_str(), peak);
     ++checked;
   }
   CHECK(checked >= 15);

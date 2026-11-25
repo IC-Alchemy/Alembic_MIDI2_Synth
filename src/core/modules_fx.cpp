@@ -47,6 +47,20 @@ struct NoteIn final : ModuleDsp {
   }
 };
 
+// --- io.lastnote: the newest note, for global modules ---------------------------------
+struct LastNote final : ModuleDsp {
+  void prepare(float) override {}
+  void process(ProcessArgs& a) override {
+    const GlobalInfo* g = a.global;
+    for (int n = 0; n < a.frames; ++n) {
+      a.out[0][n] = g->lastPitchBlock ? g->lastPitchBlock[n] : 0.f;
+      a.out[1][n] = g->anyGateBlock ? g->anyGateBlock[n] : 0.f;
+      a.out[2][n] = g->lastVelocity;
+      a.out[3][n] = g->maxPressure;
+    }
+  }
+};
+
 // --- io.voice: per-voice level and pan, summed into the global L/R ------------------
 struct VoiceOut final : ModuleDsp {
   void prepare(float) override {}
@@ -86,11 +100,11 @@ struct Controls final : ModuleDsp {
   }
 };
 
-// --- io.macros: eight of the sixteen macros (page A or B) ------------------------------
+// --- io.macros: eight of the 32 macros (one page) ------------------------------------
 struct Macros final : ModuleDsp {
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
-    const int base = a.p[0] > 0.5f ? 8 : 0;
+    const int base = std::clamp(int(a.p[0] + 0.5f), 0, kMacroPages - 1) * 8;
     for (int k = 0; k < 8; ++k) {
       const float v = a.global->macros[size_t(base + k)];
       for (int n = 0; n < a.frames; ++n) a.out[k][n] = v;
@@ -497,6 +511,17 @@ void registerEffects(std::vector<ModuleDef>& r) {
     d.singleton = true;
     r.push_back(d);
   }
+  {
+    auto d = def<LastNote>("io.lastnote", "Last Note", IO, "(engine) newest note for global modules",
+                           "The most recent note as one signal: pitch, a gate that is high while any key is held, "
+                           "its velocity and the strongest pressure. For global modules such as a sequencer or a drone.",
+                           Rate::Global, {},
+                           {Out("pitch", "Pitch", PortKind::Pitch), Out("gate", "Any gate", PortKind::Gate),
+                            Out("vel", "Velocity", PortKind::Cv), Out("press", "Pressure", PortKind::Cv)},
+                           {});
+    d.singleton = true;
+    r.push_back(d);
+  }
   r.push_back(def<VoiceOut>("io.voice", "Voice Out", IO, "equalPowerPanLeft/Right",
                             "Per-voice level and pan, with MIDI 2.0 per-note volume and pan. Sum its outputs into effects.",
                             Rate::Voice, {In("in", "In"), In("pan", "Pan CV", PortKind::Cv), In("level", "Level CV", PortKind::Cv)},
@@ -509,13 +534,13 @@ void registerEffects(std::vector<ModuleDef>& r) {
                              Out("bend", "Bend (oct)", PortKind::Pitch), Out("sustain", "Sustain", PortKind::Gate),
                              Out("beat", "Beat ramp", PortKind::Cv), Out("run", "Running", PortKind::Gate)},
                             {}));
-  r.push_back(def<Macros>("io.macros", "Macros", IO, "KnobBank<2, 8>, PickupKnob (in the engine)",
-                          "Eight macros (page A or B). Driven by the UI, MIDI 2.0 assignable controllers and CC 16-23.",
+  r.push_back(def<Macros>("io.macros", "Macros", IO, "KnobBank<4, 8>, PickupKnob (in the engine)",
+                          "Eight macros (one of four pages). Driven by the UI, MIDI 2.0 assignable controllers and CC 16-23.",
                           Rate::Global, {},
                           {Out("m1", "M1", PortKind::Cv), Out("m2", "M2", PortKind::Cv), Out("m3", "M3", PortKind::Cv),
                            Out("m4", "M4", PortKind::Cv), Out("m5", "M5", PortKind::Cv), Out("m6", "M6", PortKind::Cv),
                            Out("m7", "M7", PortKind::Cv), Out("m8", "M8", PortKind::Cv)},
-                          {PE("page", "Page", {"A (1-8)", "B (9-16)"}, 0)}));
+                          {PE("page", "Page", {"A (1-8)", "B (9-16)", "C (17-24)", "D (25-32)"}, 0)}));
   {
     auto d = def<MasterOut>("io.out", "Output", IO, "RmsPeakMeter, softClip, dbToGain",
                             "Master output to the sound card.", Rate::Global, stereoIn(), stereoOut(),

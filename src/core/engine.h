@@ -117,6 +117,19 @@ class Engine {
   bool noteHeld(int note) const;
   uint64_t blocksProcessed() const { return blocks_.load(std::memory_order_relaxed); }
 
+  // Live views for the UI (control thread; values the audio thread refreshes every few blocks).
+  // "Focus" is the newest gated voice, else the newest sounding one.
+  int focusLane() const { return focusLaneView_.load(std::memory_order_relaxed); }
+  uint32_t gatedLanes() const { return gatedLanesView_.load(std::memory_order_relaxed); }
+  uint32_t activeLanes() const { return activeLanesView_.load(std::memory_order_relaxed); }
+  // Block mean / peak of an output on the focus voice (or the global instance). 0 if unknown.
+  float outputMean(const std::string& moduleId, int port) const;
+  float outputPeak(const std::string& moduleId, int port) const;
+  // Block mean of an output on one voice lane (global modules: lane is ignored).
+  float laneOutput(const std::string& moduleId, int port, int lane) const;
+  // Effective normalised value of a modulated parameter on the focus voice; NaN when nothing modulates it.
+  float paramModulated(const std::string& moduleId, int paramIndex) const;
+
   // Lane introspection for tests (audio thread data, read only when audio is not running).
   struct LaneView {
     bool active, gate;
@@ -129,6 +142,7 @@ class Engine {
   struct Lane;
   void publish(std::shared_ptr<Plan> plan);
   std::shared_ptr<Plan> compile(const Patch& p, const Plan* previous);
+  const Instance* viewInstance(const std::string& moduleId) const;
 
   // Audio thread.
   void processBlock(Plan& plan, float* left, float* right, int frames);
@@ -196,8 +210,10 @@ class Engine {
   float gainSmoothed_ = 1.f;
   GlobalInfo global_;
   std::array<float, kMacroCount> macros_{};
-  rpdsp::KnobBank<2, 8> knobs_;
+  rpdsp::KnobBank<kMacroPages, 8> knobs_;
   int page_ = 0;
+  std::atomic<int> focusLaneView_{-1};
+  std::atomic<uint32_t> gatedLanesView_{0}, activeLanesView_{0};
   bool knobsDirty_ = false;
   rpdsp::CallbackPerformanceMeter perf_;
   uint32_t perfBudget_ = 0;
