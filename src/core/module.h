@@ -20,7 +20,8 @@ inline constexpr int kBlock = 32;
 inline constexpr int kMaxLanes = 16;
 inline constexpr int kMaxPorts = 8;
 inline constexpr int kMaxParams = 16;
-inline constexpr int kMacroCount = 16;  // two pages of eight (rpdsp::KnobBank<2, 8>)
+inline constexpr int kMacroPages = 4;
+inline constexpr int kMacroCount = kMacroPages * 8;  // four pages of eight (rpdsp::KnobBank<4, 8>)
 inline constexpr float kC4Hz = 261.625565f;
 
 enum class Rate : uint8_t { Voice, Global };
@@ -49,9 +50,10 @@ struct ParamSpec {
 
 enum class PortKind : uint8_t { Audio, Cv, Gate, Pitch };
 
-// What an unconnected input reads. Voice-rate only: a global module reads zeros.
-// Normals are what make a two-cable patch play: an oscillator's pitch input is
-// normalled to the note's pitch, an envelope's gate to the note's gate.
+// What an unconnected input reads: Zero or One. Pitch, Gate and Velocity read
+// zero too; they only say which Note In output the input usually wants, so the
+// patch can cable it visibly when the module is added (Patch::wireNoteInputs).
+// Nothing reaches a module from MIDI unless a cable or a mod route shows it.
 enum class Normal : uint8_t { Zero, Pitch, Gate, Velocity, One };
 
 struct PortSpec {
@@ -95,6 +97,11 @@ struct GlobalInfo {
   bool running = false;     // transport (MIDI Start/Stop, or the internal clock)
   double beatPosition = 0;  // quarter notes since start, at block start
   int activeVoices = 0;
+  // The most recent note (for global modules, via Last Note).
+  const float* lastPitchBlock = nullptr;  // V/oct, per sample
+  const float* anyGateBlock = nullptr;    // 1 while any voice is gated
+  float lastVelocity = 0;
+  float maxPressure = 0;                  // highest per-note pressure among gated voices
 };
 
 struct ProcessArgs {

@@ -32,6 +32,8 @@ struct ParsedMessage;
 
 namespace alembic::ci {
 
+class Initiator;
+
 struct Identity {
   uint8_t manufacturer[3] = {0x7D, 0x00, 0x00};  // 0x7D: SysEx ID for non-commercial / educational use
   uint16_t family = 0x0002;
@@ -92,6 +94,9 @@ class Responder {
   Responder(Identity identity, Delegate& delegate, SendFn send, uint32_t muid = 0);
 
   void setLog(LogFn log) { log_ = std::move(log); }
+  // Replies addressed to us, and subscription updates from devices we
+  // subscribed to, go to this Initiator (which shares our MUID).
+  void setInitiator(Initiator* i) { initiator_ = i; }
 
   // One complete MIDI-CI payload received from `source` on `group`.
   void receive(uint16_t source, uint8_t group, const uint8_t* payload, size_t size);
@@ -152,6 +157,7 @@ class Responder {
   Delegate& delegate_;
   SendFn send_;
   LogFn log_;
+  Initiator* initiator_ = nullptr;
   uint32_t muid_ = 0;
   uint32_t rng_ = 0;
   std::map<uint32_t, Peer> peers_;

@@ -66,6 +66,7 @@ class B {
     return *this;
   }
   Patch done() {
+    p_.wireAllNoteInputs();  // MIDI reaches modules only through visible cables
     for (const auto& s : p_.sanitize()) problemLog().push_back(p_.name + ": " + s);
     autoLayout(p_);
     return p_;
@@ -348,6 +349,7 @@ std::vector<Patch> factoryPatches() {
 
   // 9. A self-playing drone: the gate sequencer clocks an envelope and a
   // quantised melody; sample-and-hold of a wandering CV tunes a comb; swarm.
+  // The last key you play transposes the sequence (Last Note + a mixer).
   v.push_back(B("Sequenced Pulse", "Sequences")
                   .mode(VoiceMode::Drone)
                   .tempo(108)
@@ -355,6 +357,8 @@ std::vector<Patch> factoryPatches() {
                   .m("wander", "mod.wander", {{"step", 0.05f}}, true)
                   .m("sh", "util.sh", {}, true)
                   .m("quant", "util.quant", {{"scale", 7}, {"transpose", -12}}, true)
+                  .m("last", "io.lastnote")
+                  .m("keys", "util.mix", {}, true)
                   .m("osc", "osc.bspline", {{"wave", 1}, {"pw", 0.35f}})
                   .m("env", "env.adsr", {{"a", 0.002f}, {"d", 0.18f}, {"s", 0.2f}, {"r", 0.2f}})
                   .m("amp", "util.vca")
@@ -362,7 +366,9 @@ std::vector<Patch> factoryPatches() {
                   .m("voice", "io.voice", {{"level", 0.4f}})
                   .m("swarm", "fx.swarm", {{"mix", 0.35f}})
                   .m("mac", "io.macros", {}, true)
-                  .c("seq.pitch", "quant.in")
+                  .c("seq.pitch", "keys.a")
+                  .c("last.pitch", "keys.b")
+                  .c("keys.out", "quant.in")
                   .c("seq.trig", "quant.clock")
                   .c("quant.out", "osc.pitch")
                   .c("seq.gate", "env.gate")

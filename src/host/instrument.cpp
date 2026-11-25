@@ -95,6 +95,18 @@ Instrument::Instrument(ci::Identity identity, uint32_t muid) : identity_(std::mo
     log_.push_back(e);
     while (log_.size() > kLogLimit) log_.pop_front();
   });
+  devices_ = std::make_unique<RemoteDevices>(
+      [this](uint16_t source, uint8_t group, const uint8_t* payload, size_t size) {
+        if (ciSend_) ciSend_(source, group, payload, size);
+      },
+      [this] { return ci_->muid(); }, identity_.maxSysEx);
+  devices_->initiator().setLog([this](bool out, uint16_t source, uint8_t subId2, uint32_t peer, const std::string& text) {
+    if (text.empty()) return;
+    std::lock_guard<std::mutex> lock(logMutex_);
+    log_.push_back(ci::LogEntry{out, source, subId2, peer, "[initiator] " + text});
+    while (log_.size() > kLogLimit) log_.pop_front();
+  });
+  ci_->setInitiator(&devices_->initiator());
 }
 
 Instrument::~Instrument() = default;
@@ -142,6 +154,7 @@ void Instrument::forgetSource(uint16_t source) {
     assembler_.reset();
   }
   ci_->forgetSource(source);
+  devices_->forgetSource(source);
 }
 
 void Instrument::tick() {
@@ -151,6 +164,7 @@ void Instrument::tick() {
     work.swap(inbox_);
   }
   for (const auto& m : work) ci_->receive(m.source, m.group, m.payload.data(), m.payload.size());
+  devices_->tick();
 
   EngineEvent e;
   while (engine_.popEvent(e)) {
@@ -260,7 +274,7 @@ Json Instrument::resourceList() const {
   add("X-ModuleCatalog", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
   add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch v1)"})j");
   add("X-ParamValues", false, "partial", true,
-      R"j({"type":"object","title":"Every parameter as module.param, and macro.1-macro.16"})j");
+      R"j({"type":"object","title":"Every parameter as module.param, and macro.1-macro.32"})j");
   return a;
 }
 
