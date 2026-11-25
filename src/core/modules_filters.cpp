@@ -1,0 +1,352 @@
+// Filters and shapers: every rpDSP filter class, the filter recipes, the comb
+// and allpass templates, and the waveshaping / ring-mod / octave recipes.
+
+#include <array>
+
+#include "core/modules_common.h"
+#include "rpdsp/DSPFunctions.h"
+#include "rpdsp/effects.h"
+#include "rpdsp/filter.h"
+#include "rpdsp/frequency_shifter.h"
+#include "rpdsp/ladder.h"
+
+namespace alembic::mods {
+namespace {
+
+// Filters update their coefficients every kSub samples from the mean of the
+// cutoff CV over that span: smooth enough for fast envelopes, cheap enough for
+// sixteen voices.
+constexpr int kSub = 8;
+
+// Shared cutoff law: base Hz * 2^(cv * cvAmt + keyTrack * notePitch).
+std::vector<PortSpec> filterInputs() {
+  return {In("in", "In"), In("cv", "Cutoff CV (oct)", PortKind::Cv), PitchIn(),
+          In("rcv", "Resonance CV", PortKind::Cv)};
+}
+std::vector<ParamSpec> cutoffParams(float defHz) {
+  return {P("cutoff", "Cutoff", 20, 20000, defHz, Curve::Exp, "Hz"), P("cvAmt", "CV amount", -8, 8, 4, Curve::Linear, "oct"),
+          P("track", "Key track", 0, 1, 0)};
+}
+inline float subMean(const float* x, int start, int len) {
+  float s = 0;
+  for (int i = 0; i < len; ++i) s += x[start + i];
+  return s / float(len);
+}
+inline float cutoffAt(const ProcessArgs& a, int start, int len) {
+  const float oct = subMean(a.in[1], start, len) * a.p[1] + a.p[2] * subMean(a.in[2], start, len);
+  return clampHz(a.p[0] * exp2Fast(oct), a.sampleRate);
+}
+
+// --- filt.ladder: LadderFilter --------------------------------------------------
+struct Ladder final : ModuleDsp {
+  rpdsp::LadderFilter f;
+  void prepare(float sr) override {
+    f.prepare(sr);
+    f.reset();
+  }
+  void reset() override { f.reset(); }
+  void process(ProcessArgs& a) override {
+    f.setMode(static_cast<rpdsp::LadderFilter::Mode>(int(a.p[3])));
+    f.setInputDrive(a.p[5]);
+    f.setPassbandGain(a.p[6]);
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      f.setFreq(cutoffAt(a, s, len));
+      f.setRes(std::clamp(a.p[4] + subMean(a.in[3], s, len), 0.f, 1.8f));
+      for (int n = s; n < s + len; ++n) a.out[0][n] = f.process(a.in[0][n]);
+    }
+  }
+};
+
+// --- filt.svf: StateVariableFilter (three outputs) ------------------------------------
+struct Svf final : ModuleDsp {
+  rpdsp::StateVariableFilter f;
+  void prepare(float sr) override {
+    f.prepare(sr);
+    f.reset();
+  }
+  void reset() override { f.reset(); }
+  void process(ProcessArgs& a) override {
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      f.setCutoffResonance(cutoffAt(a, s, len), std::clamp(a.p[3] + subMean(a.in[3], s, len), 0.f, 0.98f));
+      for (int n = s; n < s + len; ++n) {
+        const auto y = f.process(a.in[0][n]);
+        a.out[0][n] = y.lowpass;
+        a.out[1][n] = y.bandpass;
+        a.out[2][n] = y.highpass;
+      }
+    }
+  }
+};
+
+// --- filt.biquad: BiquadLowpass -----------------------------------------------------
+struct Biquad final : ModuleDsp {
+  rpdsp::BiquadLowpass f;
+  // Slewed log2 cutoff and Q: direct-form biquads can blow up under large coefficient jumps.
+  float logFc = -1, logQ = -100;
+  void prepare(float sr) override {
+    f.prepare(sr);
+    f.reset();
+  }
+  void reset() override {
+    f.reset();
+    logFc = -1;
+    logQ = -100;
+  }
+  void process(ProcessArgs& a) override {
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      const float target = std::log2(std::clamp(cutoffAt(a, s, len), 10.f, a.sampleRate * 0.4f));
+      logFc = logFc < 0 ? target : logFc + std::clamp(target - logFc, -0.25f, 0.25f);
+      f.setCutoff(std::exp2(logFc));
+      const float qT = std::log2(std::clamp(a.p[3] * exp2Fast(subMean(a.in[3], s, len) * 2.f), 0.1f, 20.f));
+      logQ = logQ < -50 ? qT : logQ + std::clamp(qT - logQ, -0.25f, 0.25f);
+      f.setQ(std::exp2(logQ));
+      for (int n = s; n < s + len; ++n) a.out[0][n] = f.process(a.in[0][n]);
+    }
+  }
+};
+
+// --- filt.onepole: OnePoleLowpass + DcBlocker ------------------------------------------
+struct OnePole final : ModuleDsp {
+  rpdsp::OnePoleLowpass lp;
+  rpdsp::DcBlocker hp;
+  void prepare(float sr) override {
+    lp.prepare(sr);
+    hp.prepare(sr);
+    reset();
+  }
+  void reset() override {
+    lp.reset();
+    hp.reset();
+  }
+  void process(ProcessArgs& a) override {
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      const float fc = cutoffAt(a, s, len);
+      lp.setCutoff(fc);
+      hp.setCutoff(fc);
+      for (int n = s; n < s + len; ++n) {
+        a.out[0][n] = lp.process(a.in[0][n]);
+        a.out[1][n] = hp.process(a.in[0][n]);
+      }
+    }
+  }
+};
+
+// --- filt.diode: filt_diodesvf ----------------------------------------------------------
+struct Diode final : ModuleDsp {
+  float st[2] = {};
+  void prepare(float) override { reset(); }
+  void reset() override { st[0] = st[1] = 0; }
+  void process(ProcessArgs& a) override {
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      const float w = std::clamp(rpdsp::kTwoPi * cutoffAt(a, s, len) / a.sampleRate, 0.f, 0.89f);
+      const float res = std::clamp(a.p[3] + subMean(a.in[3], s, len), 0.f, 1.f);
+      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_diodesvf(a.in[0][n], w, res, st);
+    }
+  }
+};
+
+// --- filt.vowel: filt_vowel -------------------------------------------------------------
+struct Vowel final : ModuleDsp {
+  float st[4] = {};
+  float sr = 48000;
+  void prepare(float s) override {
+    sr = s;
+    reset();
+  }
+  void reset() override { st[0] = st[1] = st[2] = st[3] = 0; }
+  void process(ProcessArgs& a) override {
+    for (int s = 0; s < a.frames; s += kSub) {
+      const int len = std::min(kSub, a.frames - s);
+      const float v = std::clamp(a.p[0] + subMean(a.in[1], s, len) * 4.f, 0.f, 4.f);
+      const auto c = rpdsp::make_filt_vowel_coefficients(v, sr);
+      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_vowel(a.in[0][n], c, st) * a.p[1];
+    }
+  }
+};
+
+// --- filt.comb: CombFilter + AllpassFilter, tuned to the note -------------------------------
+constexpr size_t kCombCapacity = 4096;
+struct Comb final : ModuleDsp {
+  rpdsp::CombFilter<kCombCapacity> comb;
+  rpdsp::AllpassFilter<kCombCapacity> allpass;
+  void prepare(float) override { reset(); }
+  void reset() override {
+    comb.reset();
+    allpass.reset();
+  }
+  void process(ProcessArgs& a) override {
+    const float hz = std::max(10.f, hzFromVoct(blockMean(a.in[1], a.frames) + a.p[0] / 12.f));
+    const size_t d = size_t(std::clamp(a.sampleRate / hz, 2.f, float(kCombCapacity - 1)));
+    comb.setDelaySamples(d);
+    comb.setFeedback(std::clamp(a.p[1] + blockMean(a.in[2], a.frames), -0.99f, 0.99f));
+    allpass.setDelaySamples(std::max<size_t>(1, size_t(float(d) * a.p[3])));
+    allpass.setFeedback(a.p[2]);
+    const float mix = a.p[4];
+    for (int n = 0; n < a.frames; ++n) {
+      const float wet = allpass.process(comb.process(a.in[0][n]));
+      a.out[0][n] = a.in[0][n] * (1.f - mix) + wet * mix;
+    }
+  }
+};
+
+// --- shape.drive: Waveshaper ----------------------------------------------------------------
+struct Drive final : ModuleDsp {
+  rpdsp::Waveshaper ws;
+  void prepare(float) override {}
+  void process(ProcessArgs& a) override {
+    ws.setDrive(std::max(0.1f, a.p[0] * exp2Fast(blockMean(a.in[1], a.frames) * 2.f)));
+    ws.setOutputGain(a.p[1]);
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = ws.process(a.in[0][n]);
+  }
+};
+
+// --- shape.fold: fx_memoryfold ------------------------------------------------------------
+struct Fold final : ModuleDsp {
+  float st[1] = {};
+  float sr = 48000;
+  void prepare(float s) override {
+    sr = s;
+    reset();
+  }
+  void reset() override { st[0] = 0; }
+  void process(ProcessArgs& a) override {
+    const float rate = rateForSeconds(a.p[2], sr);
+    for (int n = 0; n < a.frames; ++n) {
+      const float drive = std::clamp(a.p[0] + a.in[1][n] * 4.f, 1.f, 8.f);
+      a.out[0][n] = rpdsp::fx_memoryfold(a.in[0][n], drive, a.p[1], rate, st);
+    }
+  }
+};
+
+// --- shape.ring: ringmod_diode ----------------------------------------------------------
+struct Ring final : ModuleDsp {
+  void prepare(float) override {}
+  void process(ProcessArgs& a) override {
+    for (int n = 0; n < a.frames; ++n) {
+      const float bias = std::clamp(a.p[0] + a.in[2][n], 0.f, 1.f);
+      a.out[0][n] = rpdsp::ringmod_diode(a.in[0][n], a.in[1][n], bias) * a.p[1];
+    }
+  }
+};
+
+// --- shape.octdown: pitch_octdown --------------------------------------------------------
+struct OctDown final : ModuleDsp {
+  float st[3] = {};
+  void prepare(float) override { reset(); }
+  void reset() override { st[0] = st[1] = st[2] = 0; }
+  void process(ProcessArgs& a) override {
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::pitch_octdown(a.in[0][n], a.p[0], st);
+  }
+};
+
+// --- shape.shift: FrequencyShifter (control rate) or fx_freqshift (audio rate) -----------
+struct Shift final : ModuleDsp {
+  rpdsp::FrequencyShifter fixed;
+  float st[35] = {};
+  void prepare(float sr) override {
+    fixed.prepare(sr);
+    reset();
+  }
+  void reset() override {
+    fixed.reset();
+    for (float& s : st) s = 0;
+  }
+  void process(ProcessArgs& a) override {
+    // rpDSP's convention: positive shifts down. The module's knob shifts up for positive values.
+    const float mix = a.p[2];
+    if (a.connected[1]) {
+      for (int n = 0; n < a.frames; ++n) {
+        const float hz = a.p[0] + a.in[1][n] * a.p[1];
+        const float y = rpdsp::fx_freqshift(a.in[0][n], -hz / a.sampleRate, st);
+        a.out[0][n] = a.in[0][n] * (1.f - mix) + y * mix;
+      }
+    } else {
+      fixed.setShiftHz(-a.p[0]);
+      for (int n = 0; n < a.frames; ++n) a.out[0][n] = a.in[0][n] * (1.f - mix) + fixed.process(a.in[0][n]) * mix;
+    }
+  }
+};
+
+}  // namespace
+
+void registerFilters(std::vector<ModuleDef>& r) {
+  const char* F = "Filters";
+  const char* S = "Shapers";
+  {
+    auto params = cutoffParams(1200);
+    params.push_back(PE("mode", "Mode", {"LP24", "LP12", "BP24", "BP12", "HP24", "HP12"}, 0));
+    params.push_back(P("res", "Resonance", 0, 1.8f, 0.3f));
+    params.push_back(P("drive", "Drive", 0, 4, 1));
+    params.push_back(P("pbg", "Passband gain", 0, 0.5f, 0.25f));
+    r.push_back(def<Ladder>("filt.ladder", "Ladder", F, "LadderFilter",
+                            "4x oversampled ladder with six responses, drive and self-oscillation.", Rate::Voice,
+                            filterInputs(), {Out("out", "Out")}, params));
+  }
+  {
+    auto params = cutoffParams(1500);
+    params.push_back(P("res", "Resonance", 0, 0.98f, 0.3f));
+    r.push_back(def<Svf>("filt.svf", "State Variable", F, "StateVariableFilter",
+                         "Low, band and high outputs at once.", Rate::Voice, filterInputs(),
+                         {Out("lp", "Low"), Out("bp", "Band"), Out("hp", "High")}, params));
+  }
+  {
+    auto params = cutoffParams(2000);
+    params.push_back(P("q", "Q", 0.1f, 20, 0.707f, Curve::Exp));
+    r.push_back(def<Biquad>("filt.biquad", "Biquad LP", F, "BiquadLowpass", "Clean 12 dB low-pass.", Rate::Voice,
+                            filterInputs(), {Out("out", "Out")}, params));
+  }
+  {
+    auto d = def<OnePole>("filt.onepole", "One Pole", F, "OnePoleLowpass, DcBlocker",
+                          "Gentle 6 dB low-pass and high-pass (the DC blocker, tuned).", Rate::Voice, filterInputs(),
+                          {Out("lp", "Low"), Out("hp", "High")}, cutoffParams(800));
+    d.rateSelectable = true;
+    r.push_back(d);
+  }
+  {
+    auto params = cutoffParams(900);
+    params.push_back(P("res", "Resonance", 0, 1, 0.6f));
+    r.push_back(def<Diode>("filt.diode", "Diode SVF", F, "filt_diodesvf recipe",
+                           "Soft-clipped resonance: a mellow acid low-pass.", Rate::Voice, filterInputs(),
+                           {Out("out", "Out")}, params));
+  }
+  r.push_back(def<Vowel>("filt.vowel", "Vowel", F, "filt_vowel recipe", "Two formants that morph a-e-i-o-u.",
+                         Rate::Voice, {In("in", "In"), In("cv", "Vowel CV", PortKind::Cv)}, {Out("out", "Out")},
+                         {P("vowel", "Vowel", 0, 4, 1), P("gain", "Gain", 0, 4, 1.5f)}));
+  r.push_back(def<Comb>("filt.comb", "Tuned Comb", F, "CombFilter, AllpassFilter",
+                        "Comb tuned to the note with an allpass smear: metallic and flanged colours.", Rate::Voice,
+                        {In("in", "In"), PitchIn(), In("fbcv", "Feedback CV", PortKind::Cv)}, {Out("out", "Out")},
+                        {P("tune", "Tune", -24, 24, 0, Curve::Int, "st"), P("fb", "Feedback", -0.99f, 0.99f, 0.8f),
+                         P("apfb", "Allpass feedback", -0.9f, 0.9f, 0.4f), P("apLen", "Allpass length", 0.05f, 1, 0.37f),
+                         P("mix", "Mix", 0, 1, 1)}));
+  r.push_back(def<Drive>("shape.drive", "Drive", S, "Waveshaper", "Loudness-normalised tanh drive.", Rate::Voice,
+                         {In("in", "In"), In("cv", "Drive CV", PortKind::Cv)}, {Out("out", "Out")},
+                         {P("drive", "Drive", 0.1f, 20, 2, Curve::Exp), P("gain", "Output", 0, 2, 1)}));
+  r.push_back(def<Fold>("shape.fold", "Memory Fold", S, "fx_memoryfold recipe",
+                        "Wavefolder around a bias that remembers recent input.", Rate::Voice,
+                        {In("in", "In"), In("cv", "Drive CV", PortKind::Cv)}, {Out("out", "Out")},
+                        {P("drive", "Drive", 1, 8, 2.5f), P("memory", "Memory", 0, 1, 0.3f),
+                         P("tau", "Memory time", 0.0005f, 1, 0.02f, Curve::Exp, "s")}));
+  r.push_back(def<Ring>("shape.ring", "Diode Ring", S, "ringmod_diode recipe",
+                        "Transformer-style ring mod with carrier bleed.", Rate::Voice,
+                        {In("in", "In"), In("carrier", "Carrier"), In("bias", "Bias CV", PortKind::Cv)},
+                        {Out("out", "Out")}, {P("bias", "Bias", 0, 1, 0.3f), P("gain", "Gain", 0, 4, 1)}));
+  r.push_back(def<OctDown>("shape.octdown", "Octave Down", S, "pitch_octdown recipe",
+                           "Analog-style sub octave that follows the input's envelope.", Rate::Voice, {In("in", "In")},
+                           {Out("out", "Out")}, {P("mix", "Sub mix", 0, 1, 0.5f)}));
+  {
+    auto d = def<Shift>("shape.shift", "Frequency Shift", S, "FrequencyShifter, fx_freqshift recipe",
+                        "Single-sideband shift. Patch the CV input for audio-rate shifting.", Rate::Voice,
+                        {In("in", "In"), In("cv", "Shift CV", PortKind::Cv)}, {Out("out", "Out")},
+                        {P("hz", "Shift", -2000, 2000, 7, Curve::Linear, "Hz"), P("cvHz", "CV range", 0, 2000, 200, Curve::Linear, "Hz"),
+                         P("mix", "Mix", 0, 1, 1)});
+    d.rateSelectable = true;
+    r.push_back(d);
+  }
+}
+
+}  // namespace alembic::mods

@@ -1,0 +1,551 @@
+#include "host/instrument.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace alembic {
+
+namespace {
+
+constexpr size_t kLogLimit = 400;
+constexpr auto kNotifyInterval = std::chrono::milliseconds(100);
+
+const char* kindName(PortKind k) {
+  switch (k) {
+    case PortKind::Cv: return "cv";
+    case PortKind::Gate: return "gate";
+    case PortKind::Pitch: return "pitch";
+    default: return "audio";
+  }
+}
+
+const char* curveName(Curve c) {
+  switch (c) {
+    case Curve::Exp: return "exp";
+    case Curve::Int: return "int";
+    case Curve::Enum: return "enum";
+    case Curve::Toggle: return "toggle";
+    default: return "linear";
+  }
+}
+
+Json bytesArray(std::initializer_list<int> v) {
+  Json a = Json::array();
+  for (int b : v) a.push(b & 0x7F);
+  return a;
+}
+
+// Applies offset/limit to an array, the way M2-103 paginates a list.
+Json paginate(const Json& all, const Json& header, Json& extra) {
+  const int total = int(all.size());
+  const int offset = std::clamp(header["offset"].asInt(0), 0, total);
+  const int limit = header.has("limit") ? std::max(0, header["limit"].asInt(total)) : total;
+  Json page = Json::array();
+  for (int i = offset; i < total && i < offset + limit; ++i) page.push(all[size_t(i)]);
+  extra = Json::object();
+  extra.set("totalCount", total);
+  return page;
+}
+
+// "/osc.cutoff" (a JSON pointer) or "osc.cutoff" -> "osc.cutoff".
+std::string pointerKey(const std::string& k) {
+  std::string s = (!k.empty() && k[0] == '/') ? k.substr(1) : k;
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '~' && i + 1 < s.size() && (s[i + 1] == '0' || s[i + 1] == '1')) {
+      out += s[i + 1] == '0' ? '~' : '/';
+      ++i;
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
+}
+
+std::string pointerOf(const std::string& k) {
+  std::string out = "/";
+  for (char c : k) {
+    if (c == '~') out += "~0";
+    else if (c == '/') out += "~1";
+    else out += c;
+  }
+  return out;
+}
+
+int macroIndexOf(const std::string& key) {
+  if (key.rfind("macro.", 0) != 0) return -1;
+  const std::string n = key.substr(6);
+  if (n.empty() || n.size() > 2 || !std::all_of(n.begin(), n.end(), ::isdigit)) return -1;
+  const int i = std::stoi(n) - 1;
+  return i >= 0 && i < kMacroCount ? i : -1;
+}
+
+}  // namespace
+
+Instrument::Instrument(ci::Identity identity, uint32_t muid) : identity_(std::move(identity)) {
+  ci_ = std::make_unique<ci::Responder>(
+      identity_, *this,
+      [this](uint16_t source, uint8_t group, const uint8_t* payload, size_t size) {
+        if (ciSend_) ciSend_(source, group, payload, size);
+      },
+      muid);
+  ci_->setLog([this](const ci::LogEntry& e) {
+    std::lock_guard<std::mutex> lock(logMutex_);
+    if (e.text.empty()) return;  // continuation chunks
+    log_.push_back(e);
+    while (log_.size() > kLogLimit) log_.pop_front();
+  });
+}
+
+Instrument::~Instrument() = default;
+
+void Instrument::prepare(float sampleRate, int maxFrames) {
+  engine_.prepare(sampleRate, maxFrames);
+  for (size_t i = 0; i < kProfileCount; ++i) applyProfile(i, profileState_[i]);
+  if (program_ < 0 && presets_.size() > 0) loadProgram(0);
+}
+
+void Instrument::setCiSend(CiSendFn fn) { ciSend_ = std::move(fn); }
+
+void Instrument::receiveUmp(const Ump& p) {
+  switch (umpMt(p)) {
+    case 0x1:
+    case 0x2:
+    case 0x4:
+      engine_.sendUmp(p);
+      break;
+    case 0x3: {
+      std::vector<uint8_t> payload;
+      std::lock_guard<std::mutex> lock(inboxMutex_);
+      if (assembler_.feed(p, payload)) inbox_.push_back(Inbound{p.source, umpGroup(p), std::move(payload)});
+      break;
+    }
+    default:
+      break;  // utility, stream, flex data, data messages: not used
+  }
+}
+
+void Instrument::receiveSysEx(uint16_t source, uint8_t group, const uint8_t* data, size_t size) {
+  if (size && data[0] == 0xF0) {
+    ++data;
+    --size;
+  }
+  if (size && data[size - 1] == 0xF7) --size;
+  if (!size) return;
+  std::lock_guard<std::mutex> lock(inboxMutex_);
+  inbox_.push_back(Inbound{source, group, std::vector<uint8_t>(data, data + size)});
+}
+
+void Instrument::forgetSource(uint16_t source) {
+  {
+    std::lock_guard<std::mutex> lock(inboxMutex_);
+    assembler_.reset();
+  }
+  ci_->forgetSource(source);
+}
+
+void Instrument::tick() {
+  std::deque<Inbound> work;
+  {
+    std::lock_guard<std::mutex> lock(inboxMutex_);
+    work.swap(inbox_);
+  }
+  for (const auto& m : work) ci_->receive(m.source, m.group, m.payload.data(), m.payload.size());
+
+  EngineEvent e;
+  while (engine_.popEvent(e)) {
+    if (e.type == EventType::ProgramChange) {
+      const int index = std::max(0, e.bank) * 128 + e.value;
+      if (index < presets_.size()) loadProgram(index);
+    }
+  }
+  engine_.collectGarbage();
+  notifyChanges(false);
+}
+
+bool Instrument::loadProgram(int index) {
+  if (index < 0 || index >= presets_.size()) return false;
+  load(presets_.at(index).patch, index);
+  return true;
+}
+
+void Instrument::loadPatch(const Patch& p) { load(p, -1); }
+
+void Instrument::load(const Patch& p, int program) {
+  engine_.loadPatch(p);
+  program_ = program;
+  channelDirty_ = true;
+  notifyChanges(true);
+}
+
+void Instrument::commitEdit() {
+  engine_.commit();
+  notifyChanges(true);
+}
+
+bool Instrument::setParam(const std::string& moduleId, const std::string& key, float value) {
+  return engine_.setParam(moduleId, key, value);
+}
+
+void Instrument::setMacro(int index, float value) {
+  if (index < 0 || index >= kMacroCount || !std::isfinite(value)) return;
+  value = std::clamp(value, 0.f, 1.f);
+  engine_.edit().macros[size_t(index)] = value;  // saved with the patch
+  engine_.command(Command{CommandType::SetMacro, index, value});
+}
+
+void Instrument::applyProfile(size_t i, bool on) {
+  profileState_[i] = on;
+  switch (i) {
+    case kProfileMpe: engine_.command(Command{CommandType::SetMpe, on ? 1 : 0, 0}); break;
+    case kProfileMacroKnobs: engine_.command(Command{CommandType::SetMacroCcs, on ? 1 : 0, 0}); break;
+    case kProfileClock: engine_.command(Command{CommandType::SetClockFollow, on ? 1 : 0, 0}); break;
+    default: break;
+  }
+  channelDirty_ = true;
+}
+
+void Instrument::setProfileFromUi(size_t i, bool on) {
+  if (i >= kProfileCount || profileState_[i] == on) return;
+  applyProfile(i, on);
+  ci_->reportProfile(i, on);
+}
+
+std::vector<ci::LogEntry> Instrument::ciLog() const {
+  std::lock_guard<std::mutex> lock(logMutex_);
+  return {log_.begin(), log_.end()};
+}
+
+// ---------------------------------------------------------------- profiles
+
+std::vector<ci::Profile> Instrument::profiles() {
+  std::vector<ci::Profile> v(kProfileCount);
+  const char* names[kProfileCount] = {"Alembic MPE zone (lower zone, 15 member channels)",
+                                      "Alembic hardware macro knobs (CC 16-23, page on CC 24)",
+                                      "Alembic follows MIDI clock and transport"};
+  for (size_t i = 0; i < kProfileCount; ++i) {
+    std::copy(identity_.manufacturer, identity_.manufacturer + 3, v[i].id);
+    v[i].id[3] = 0x41;  // 'A'
+    v[i].id[4] = uint8_t(i + 1);
+    v[i].name = names[i];
+  }
+  return v;
+}
+
+bool Instrument::profileEnabled(size_t index) { return profileOn(index); }
+
+bool Instrument::setProfile(size_t index, bool on) {
+  if (index >= kProfileCount) return false;
+  applyProfile(index, on);
+  return on;
+}
+
+// ---------------------------------------------------------------- resources
+
+Json Instrument::resourceList() const {
+  Json a = Json::array();
+  auto add = [&](const char* name, bool paginate, const char* canSet, bool subscribe, const char* schema = nullptr) {
+    Json r = Json::object();
+    r.set("resource", name);
+    if (paginate) r.set("canPaginate", true);
+    if (canSet) r.set("canSet", canSet);
+    if (subscribe) r.set("canSubscribe", true);
+    if (schema) r.set("schema", Json::parse(schema));
+    a.push(std::move(r));
+  };
+  add("DeviceInfo", false, nullptr, false);
+  add("ChannelList", false, nullptr, true);
+  add("ProgramList", true, nullptr, false);
+  add("ChCtrlList", false, nullptr, false);
+  add("X-ModuleCatalog", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
+  add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch v1)"})j");
+  add("X-ParamValues", false, "partial", true,
+      R"j({"type":"object","title":"Every parameter as module.param, and macro.1-macro.16"})j");
+  return a;
+}
+
+Json Instrument::deviceInfo() const {
+  Json j = Json::object();
+  j.set("manufacturerId", bytesArray({identity_.manufacturer[0], identity_.manufacturer[1], identity_.manufacturer[2]}));
+  j.set("manufacturer", identity_.manufacturerName);
+  j.set("familyId", bytesArray({identity_.family & 0x7F, identity_.family >> 7}));
+  j.set("family", identity_.familyName);
+  j.set("modelId", bytesArray({identity_.model & 0x7F, identity_.model >> 7}));
+  j.set("model", identity_.modelName);
+  j.set("versionId", bytesArray({identity_.softwareRevision[0], identity_.softwareRevision[1],
+                                 identity_.softwareRevision[2], identity_.softwareRevision[3]}));
+  j.set("version", identity_.versionName);
+  return j;
+}
+
+Json Instrument::channelList() const {
+  Json a = Json::array();
+  Json c = Json::object();
+  c.set("title", "Alembic");
+  c.set("channel", 1);
+  if (profileState_[kProfileMpe]) {
+    c.set("clusterChannelStart", 1);
+    c.set("clusterLength", 16);
+    c.set("clusterType", "mpe");
+  }
+  const Patch& p = engine_.patch();
+  c.set("programTitle", p.name);
+  if (program_ >= 0) {
+    Json b = Json::array();
+    b.push((program_ / 128) >> 7);
+    b.push((program_ / 128) & 0x7F);
+    b.push(program_ % 128);
+    c.set("bankPC", std::move(b));
+  }
+  a.push(std::move(c));
+  return a;
+}
+
+Json Instrument::programList() const {
+  Json a = Json::array();
+  for (int i = 0; i < presets_.size(); ++i) {
+    const Preset& pr = presets_.at(i);
+    Json p = Json::object();
+    p.set("title", pr.patch.name);
+    Json b = Json::array();
+    b.push((i / 128) >> 7);
+    b.push((i / 128) & 0x7F);
+    b.push(i % 128);
+    p.set("bankPC", std::move(b));
+    Json cat = Json::array();
+    cat.push(pr.patch.category);
+    if (!pr.factory) cat.push("User");
+    p.set("category", std::move(cat));
+    a.push(std::move(p));
+  }
+  return a;
+}
+
+Json Instrument::controllerList() const {
+  Json a = Json::array();
+  auto ctrl = [&](const std::string& title, const char* type, std::initializer_list<int> index, double def = 0) {
+    Json c = Json::object();
+    c.set("title", title);
+    c.set("ctrlType", type);
+    Json idx = Json::array();
+    for (int i : index) idx.push(i);
+    c.set("ctrlIndex", std::move(idx));
+    c.set("default", def);
+    a.push(std::move(c));
+  };
+  ctrl("Modulation", "cc", {1});
+  ctrl("Breath", "cc", {2});
+  ctrl("Volume", "cc", {7}, 1.0);
+  ctrl("Expression", "cc", {11}, 1.0);
+  ctrl("Sustain", "cc", {64});
+  ctrl("Timbre", "cc", {74}, 0.5);
+  if (profileState_[kProfileMacroKnobs]) {
+    for (int k = 0; k < 8; ++k) ctrl("Macro knob " + std::to_string(k + 1), "cc", {16 + k});
+    ctrl("Macro page", "cc", {24});
+  }
+  const Patch& p = engine_.patch();
+  for (int i = 0; i < kMacroCount; ++i) {
+    const std::string& n = p.macroNames[size_t(i)];
+    ctrl(n.empty() ? "Macro " + std::to_string(i + 1) : n, "nrpn", {1, i}, p.macros[size_t(i)]);
+  }
+  ctrl("Per-note pitch", "pnrc", {3});
+  ctrl("Per-note volume", "pnrc", {7}, 1.0);
+  ctrl("Per-note pan", "pnrc", {10}, 0.5);
+  ctrl("Per-note timbre", "pnrc", {74}, 0.5);
+  ctrl("Per-note pressure", "pPress", {});
+  ctrl("Per-note bend", "pnp", {});
+  return a;
+}
+
+Json Instrument::moduleCatalog() const {
+  Json a = Json::array();
+  for (const auto& d : moduleRegistry()) {
+    Json m = Json::object();
+    m.set("type", d.type);
+    m.set("name", d.name);
+    m.set("category", d.category);
+    m.set("wraps", d.wraps);
+    m.set("help", d.help);
+    m.set("rate", d.rate == Rate::Voice ? "voice" : "global");
+    if (d.rateSelectable) m.set("rateSelectable", true);
+    if (d.singleton) m.set("singleton", true);
+    auto ports = [](const std::vector<PortSpec>& v) {
+      Json ps = Json::array();
+      for (const auto& p : v) {
+        Json o = Json::object();
+        o.set("key", p.key);
+        o.set("name", p.name);
+        o.set("kind", kindName(p.kind));
+        ps.push(std::move(o));
+      }
+      return ps;
+    };
+    m.set("inputs", ports(d.inputs));
+    m.set("outputs", ports(d.outputs));
+    Json ps = Json::array();
+    for (const auto& p : d.params) {
+      Json o = Json::object();
+      o.set("key", p.key);
+      o.set("name", p.name);
+      o.set("min", p.min);
+      o.set("max", p.max);
+      o.set("default", p.def);
+      o.set("curve", curveName(p.curve));
+      if (!p.unit.empty()) o.set("unit", p.unit);
+      if (!p.labels.empty()) {
+        Json l = Json::array();
+        for (const auto& s : p.labels) l.push(s);
+        o.set("labels", std::move(l));
+      }
+      ps.push(std::move(o));
+    }
+    m.set("params", std::move(ps));
+    a.push(std::move(m));
+  }
+  return a;
+}
+
+Json Instrument::paramValues() const {
+  Json j = Json::object();
+  const Patch& p = engine_.patch();
+  for (const auto& m : p.modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d) continue;
+    for (size_t i = 0; i < d->params.size(); ++i) j.set(m.id + "." + d->params[i].key, m.param(*d, int(i)));
+  }
+  // Once audio runs, the engine's view includes hardware knob moves.
+  const bool live = engine_.blocksProcessed() > 0;
+  for (int i = 0; i < kMacroCount; ++i)
+    j.set("macro." + std::to_string(i + 1), live ? engine_.macro(i) : p.macros[size_t(i)]);
+  return j;
+}
+
+ci::PeReply Instrument::get(const std::string& resource, const Json& header) {
+  ci::PeReply r;
+  if (resource == "ResourceList") r.body = resourceList().dump();
+  else if (resource == "DeviceInfo") r.body = deviceInfo().dump();
+  else if (resource == "ChannelList") r.body = channelList().dump();
+  else if (resource == "ProgramList") r.body = paginate(programList(), header, r.extraHeader).dump();
+  else if (resource == "ChCtrlList") r.body = controllerList().dump();
+  else if (resource == "X-ModuleCatalog") r.body = paginate(moduleCatalog(), header, r.extraHeader).dump();
+  else if (resource == "X-Patch") r.body = engine_.patch().toJson().dump();
+  else if (resource == "X-ParamValues") r.body = paramValues().dump();
+  else return ci::PeReply{404, "", "unknown resource " + resource, {}};
+  return r;
+}
+
+ci::PeReply Instrument::set(const std::string& resource, const Json& header, const std::string& body) {
+  (void)header;
+  std::string err;
+  if (resource == "X-Patch") {
+    const Json j = Json::parse(body, &err);
+    if (!err.empty() || !j.isObject()) return ci::PeReply{400, "", "body is not a JSON object", {}};
+    std::vector<std::string> problems;
+    Patch p = Patch::fromJson(j, &problems);
+    if (p.modules.empty()) return ci::PeReply{400, "", "patch has no usable modules", {}};
+    loadPatch(p);
+    ci::PeReply r;
+    if (!problems.empty()) {
+      r.message = std::to_string(problems.size()) + " item(s) dropped: " + problems.front();
+    }
+    return r;
+  }
+  if (resource == "X-ParamValues") {
+    const Json j = Json::parse(body, &err);
+    if (!err.empty() || !j.isObject()) return ci::PeReply{400, "", "body is not a JSON object", {}};
+    // Validate everything first, then apply: a set is all or nothing.
+    struct Change {
+      std::string module, key;
+      int macro;
+      float value;
+    };
+    std::vector<Change> changes;
+    for (const auto& kv : j.members()) {
+      const std::string key = pointerKey(kv.first);
+      if (!kv.second.isNumber() && !kv.second.isBool()) return ci::PeReply{400, "", "value of " + key + " is not a number", {}};
+      const float v = float(kv.second.asNumber());
+      if (!std::isfinite(v)) return ci::PeReply{400, "", "value of " + key + " is not finite", {}};
+      const int mi = macroIndexOf(key);
+      if (mi >= 0) {
+        changes.push_back(Change{"", "", mi, v});
+        continue;
+      }
+      const auto dot = key.rfind('.');
+      const PatchModule* m = dot == std::string::npos ? nullptr : engine_.patch().find(key.substr(0, dot));
+      const ModuleDef* d = m ? findModule(m->type) : nullptr;
+      if (!d || d->paramIndex(key.substr(dot + 1)) < 0) return ci::PeReply{400, "", "no parameter " + key, {}};
+      changes.push_back(Change{key.substr(0, dot), key.substr(dot + 1), -1, v});
+    }
+    for (const auto& c : changes) {
+      if (c.macro >= 0) setMacro(c.macro, c.value);
+      else setParam(c.module, c.key, c.value);
+    }
+    return ci::PeReply{};
+  }
+  if (resource == "ResourceList" || resource == "DeviceInfo" || resource == "ChannelList" || resource == "ProgramList" ||
+      resource == "ChCtrlList" || resource == "X-ModuleCatalog")
+    return ci::PeReply{405, "", resource + " is read-only", {}};
+  return ci::PeReply{404, "", "unknown resource " + resource, {}};
+}
+
+bool Instrument::canSubscribe(const std::string& resource) {
+  return resource == "X-Patch" || resource == "X-ParamValues" || resource == "ChannelList";
+}
+
+void Instrument::notifyChanges(bool force) {
+  // A new X-ParamValues subscriber: take the baseline now, so the first change
+  // after subscribing is reported even inside the throttle window.
+  if (lastParams_.empty() && ci_->subscriberCount("X-ParamValues")) {
+    const Json values = paramValues();
+    for (const auto& kv : values.members()) lastParams_[kv.first] = float(kv.second.asNumber());
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (!force && now - lastNotify_ < kNotifyInterval) return;
+  lastNotify_ = now;
+
+  if (channelDirty_) {
+    channelDirty_ = false;
+    if (ci_->subscriberCount("ChannelList")) ci_->notify("ChannelList", "full", channelList().dump());
+  }
+
+  // Structure: the patch without parameter values.
+  Json shape = engine_.patch().toJson();
+  Json mods = Json::array();
+  for (const auto& m : shape["modules"].items()) {
+    Json copy = Json::object();
+    for (const auto& kv : m.members())
+      if (kv.first != "params") copy.set(kv.first, kv.second);
+    mods.push(std::move(copy));
+  }
+  shape.set("modules", std::move(mods));
+  shape.set("macros", Json::array());
+  const std::string shapeText = shape.dump();
+  const bool structural = shapeText != lastPatchJson_;
+  lastPatchJson_ = shapeText;
+  if (structural && ci_->subscriberCount("X-Patch")) ci_->notify("X-Patch", "full", engine_.patch().toJson().dump());
+
+  if (!ci_->subscriberCount("X-ParamValues")) {
+    lastParams_.clear();
+    return;
+  }
+  const Json values = paramValues();
+  std::map<std::string, float> current;
+  for (const auto& kv : values.members()) current[kv.first] = float(kv.second.asNumber());
+  if (lastParams_.empty()) {
+    lastParams_ = std::move(current);  // a new subscriber reads the whole resource itself
+    return;
+  }
+  if (structural) {
+    ci_->notify("X-ParamValues", "full", values.dump());
+  } else {
+    Json changed = Json::object();
+    for (const auto& kv : current) {
+      const auto it = lastParams_.find(kv.first);
+      if (it == lastParams_.end() || it->second != kv.second) changed.set(pointerOf(kv.first), kv.second);
+    }
+    if (changed.size()) ci_->notify("X-ParamValues", "partial", changed.dump());
+  }
+  lastParams_ = std::move(current);
+}
+
+}  // namespace alembic

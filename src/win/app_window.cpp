@@ -1,0 +1,1773 @@
+// AppWindow: Win32 window, Direct2D HWND render target, display-paced frame
+// loop (DwmFlush), input -> immediate-mode Ui, and every panel of the editor.
+// The window plumbing follows MIDI2Sound's MainWindow; the panels are new.
+
+#include "win/app_window.h"
+
+#include <dwmapi.h>
+#include <wincodec.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <set>
+
+#include "core/module.h"
+#include "core/patch.h"
+#include "host/instrument.h"
+#include "win/audio_out.h"
+#include "win/gfx.h"
+#include "win/midi_io.h"
+#include "win/ui.h"
+
+namespace alembic::win {
+
+using namespace ui;
+
+namespace {
+
+constexpr wchar_t kClassName[] = L"Alembic_MainWindow";
+constexpr float kDesignW = 1600.f, kDesignH = 960.f;
+constexpr float kMinW = 1280.f, kMinH = 760.f;
+
+constexpr float kTopH = 54.f, kBottomH = 170.f, kPaletteW = 196.f, kInspectorW = 360.f;
+constexpr float kCardW = 176.f, kHeadH = 24.f, kRowH = 18.f, kJackR = 5.f;
+
+std::wstring W(const std::string& s) { return widen(s); }
+
+std::wstring fmt(const wchar_t* f, double v) {
+  wchar_t b[64];
+  std::swprintf(b, 64, f, v);
+  return b;
+}
+
+Color kindColor(PortKind k) {
+  switch (k) {
+    case PortKind::Audio: return th::cableAudio;
+    case PortKind::Cv: return th::cableCv;
+    case PortKind::Gate: return th::cableGate;
+    case PortKind::Pitch: return th::cablePitch;
+  }
+  return th::cableAudio;
+}
+
+const wchar_t* kindName(PortKind k) {
+  switch (k) {
+    case PortKind::Audio: return L"audio";
+    case PortKind::Cv: return L"CV";
+    case PortKind::Gate: return L"gate";
+    case PortKind::Pitch: return L"pitch (V/oct)";
+  }
+  return L"";
+}
+
+// What each module's readouts mean (see the module definitions).
+std::wstring readoutLabel(const std::string& type, int i) {
+  if (type == "io.out") {
+    static const wchar_t* n[] = {L"RMS L", L"RMS R", L"Peak L", L"Peak R"};
+    return i < 4 ? n[i] : L"";
+  }
+  if (type == "io.analyzer") {
+    static const wchar_t* n[] = {L"YIN pitch", L"Confidence", L"Zero-cross pitch", L"RMS", L"Peak"};
+    return i < 5 ? n[i] : L"";
+  }
+  if (type == "seq.motion") {
+    static const wchar_t* n[] = {L"State", L"Length"};
+    return i < 2 ? n[i] : L"";
+  }
+  return L"Readout " + std::to_wstring(i + 1);
+}
+
+std::wstring readoutValue(const std::string& type, int i, float v) {
+  if (type == "io.out") {
+    const float db = 20.f * std::log10(std::max(v, 1e-6f));
+    return v < 1e-5f ? L"-inf dB" : fmt(L"%.1f dB", db);
+  }
+  if (type == "io.analyzer") {
+    if (i == 0 || i == 2) return v > 0 ? fmt(L"%.1f Hz", v) : L"-";
+    if (i == 1) return fmt(L"%.2f", v);
+    const float db = 20.f * std::log10(std::max(v, 1e-6f));
+    return v < 1e-5f ? L"-inf dB" : fmt(L"%.1f dB", db);
+  }
+  if (type == "seq.motion") {
+    if (i == 0) return v < 0.5f ? L"idle" : (v < 1.5f ? L"recording" : L"playing");
+    return fmt(L"%.0f steps", v);
+  }
+  return fmt(L"%.3f", v);
+}
+
+float cardHeight(const ModuleDef& d) {
+  const size_t rows = std::max<size_t>(std::max(d.inputs.size(), d.outputs.size()), 1);
+  return kHeadH + float(rows) * kRowH + 8.f;
+}
+
+D2D1_POINT_2F pt(float x, float y) { return D2D1::Point2F(x, y); }
+
+void cableCurve(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F& c1, D2D1_POINT_2F& c2) {
+  const float dx = std::max(40.f, std::fabs(b.x - a.x) * 0.5f);
+  c1 = pt(a.x + dx, a.y);
+  c2 = pt(b.x - dx, b.y);
+}
+
+float bezierDistance(D2D1_POINT_2F a, D2D1_POINT_2F b, float px, float py) {
+  D2D1_POINT_2F c1, c2;
+  cableCurve(a, b, c1, c2);
+  float best = 1e9f;
+  for (int i = 0; i <= 32; ++i) {
+    const float t = float(i) / 32.f, u = 1 - t;
+    const float x = u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x;
+    const float y = u * u * u * a.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.y;
+    best = std::min(best, std::hypot(x - px, y - py));
+  }
+  return best;
+}
+
+const char* kCategories[] = {"I/O",       "Sources",    "Physical", "Filters",    "Shapers", "Envelopes",
+                             "Modulation", "Utility",    "Sequencing", "Effects", "Dynamics"};
+
+int pcKeyOffset(WPARAM vk) {
+  switch (vk) {
+    case 'A': return 0;
+    case 'W': return 1;
+    case 'S': return 2;
+    case 'E': return 3;
+    case 'D': return 4;
+    case 'F': return 5;
+    case 'T': return 6;
+    case 'G': return 7;
+    case 'Y': return 8;
+    case 'H': return 9;
+    case 'U': return 10;
+    case 'J': return 11;
+    case 'K': return 12;
+    default: return -1;
+  }
+}
+
+bool isBlackKey(int note) {
+  const int n = note % 12;
+  return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+}
+
+}  // namespace
+
+struct AppWindow::Impl {
+  AppServices sv;
+  Instrument& inst;
+  HWND hwnd = nullptr;
+  Gfx gfx;
+  Ui ui{gfx};
+  ComPtr<ID2D1HwndRenderTarget> rt;
+  ComPtr<ID2D1SolidColorBrush> brush;
+  ID2D1RenderTarget* cur = nullptr;  // target being drawn this frame
+  UINT dpi = 96;
+  bool sizeMoving = false;
+  bool comInit = false;
+  UiTestOptions test;
+  bool testMode = false;
+  int framesRendered = 0;
+  int exitCode = 0;
+  double lastFrameTime = 0;
+
+  // ---- editor state ----
+  float panX = 30, panY = 20, zoom = 1.f;
+  std::string selected;
+  int selectedCable = -1;
+  int tab = 0;  // 0 Module, 1 Patch, 2 MIDI-CI
+  float inspectorScroll = 0, paletteScroll = 0;
+  float inspectorContentH = 0, paletteContentH = 0;
+  bool deferCommit = false;
+
+  enum class Drag { None, Pan, Module, Cable, CableFromInput };
+  Drag drag = Drag::None;
+  std::string dragModule;
+  float grabX = 0, grabY = 0;
+  PortRef dragPort;          // output (Cable) or input (CableFromInput)
+  int detachedCable = -1;    // cable lifted off its input, applied on release
+  float panStartX = 0, panStartY = 0;
+  bool dragMoved = false;
+
+  struct Jack {
+    std::string module, port;
+    bool input;
+    PortKind kind;
+    float x, y;  // canvas units
+  };
+  std::vector<Jack> jacks;
+  struct ParamRow {
+    Rect r;
+    std::string module, key;
+  };
+  std::vector<ParamRow> paramRows;  // last frame's inspector rows (mod-route drop targets)
+  Rect canvasRect, inspectorRect, inspectorBody;
+
+  // Meters.
+  float peakL = 0, peakR = 0, cpuShown = 0;
+
+  // Devices.
+  std::vector<AudioDevice> audioDevices;
+  std::vector<MidiEndpoint> midiEndpoints;
+  double devicesAt = -100;
+
+  // Keyboard.
+  int kbBase = 48;
+  std::array<int, 256> pcNote{};
+  int mouseNote = -1;
+  float mouseNoteX = 0, mouseNoteY = 0;
+
+  // Text editing (patch name).
+  struct TextEdit {
+    bool active = false;
+    std::wstring text;
+    std::function<void(const std::wstring&)> commit;
+    uint64_t wid = 0;
+  } edit;
+
+  // Toast.
+  std::wstring toast;
+  double toastUntil = 0;
+  double deleteArmedUntil = 0;
+
+  // Offline audio (screenshot mode / no device).
+  std::vector<float> offL, offR;
+
+  explicit Impl(AppServices s) : sv(std::move(s)), inst(*sv.inst) { pcNote.fill(-1); }
+
+  Engine& engine() { return inst.engine(); }
+  const Patch& patch() { return inst.engine().patch(); }
+
+  void say(std::wstring s, double seconds = 3.5) {
+    toast = std::move(s);
+    toastUntil = ui.time + seconds;
+  }
+
+  // ---------------------------------------------------------------- target
+  bool createTarget() {
+    if (rt) return true;
+    if (!hwnd) return false;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const auto props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+        float(dpi), float(dpi));
+    const auto hprops = D2D1::HwndRenderTargetProperties(
+        hwnd, D2D1::SizeU(UINT32(std::max<LONG>(1, rc.right)), UINT32(std::max<LONG>(1, rc.bottom))),
+        D2D1_PRESENT_OPTIONS_IMMEDIATELY);
+    if (FAILED(gfx.factory()->CreateHwndRenderTarget(props, hprops, &rt))) return false;
+    if (FAILED(rt->CreateSolidColorBrush(th::text, &brush))) {
+      rt.Reset();
+      return false;
+    }
+    return true;
+  }
+
+  void discardTarget() {
+    gfx.resetDeviceResources();
+    brush.Reset();
+    rt.Reset();
+  }
+
+  float toDip(int px) const { return float(px) * 96.f / float(dpi); }
+
+  // ---------------------------------------------------------------- frame
+  void update() {
+    const double now = double(nowMicros()) / 1e6;
+    ui.dt = float(std::clamp(now - lastFrameTime, 0.001, 0.1));
+    lastFrameTime = now;
+    ui.time = now;
+
+    inst.tick();
+    // No audio thread (screenshot mode, or the device is stopped or lost):
+    // render here so MIDI, meters and MIDI-CI keep working.
+    if (sv.offlineAudio || !sv.audio || !sv.audio->status().running) {
+      const int frames = int(std::lround(engine().sampleRate() * ui.dt));
+      offL.resize(size_t(std::max(frames, 1)));
+      offR.resize(offL.size());
+      engine().process(offL.data(), offR.data(), int(offL.size()));
+    }
+    if (now - devicesAt > 4.0) refreshDevices(now);
+
+    // Output meter from the Output module's peak readouts.
+    float pl = 0, pr = 0;
+    for (const auto& m : patch().modules)
+      if (m.type == "io.out") {
+        pl = engine().readout(m.id, 2);
+        pr = engine().readout(m.id, 3);
+      }
+    const float decay = std::exp(-ui.dt / 0.35f);
+    peakL = std::max(pl, peakL * decay);
+    peakR = std::max(pr, peakR * decay);
+    cpuShown += (engine().cpuLoad() - cpuShown) * 0.15f;
+  }
+
+  void refreshDevices(double now) {
+    devicesAt = now;
+    if (sv.audio) audioDevices = AudioOut::devices();
+    if (sv.midi) midiEndpoints = sv.midi->endpoints();
+  }
+
+  HRESULT drawAll(ID2D1RenderTarget* target, ID2D1SolidColorBrush* b, float Wd, float Hd, bool capture) {
+    cur = target;
+    gfx.setTarget(target, b);
+    gfx.beginFrame(uint64_t(framesRendered));
+    target->BeginDraw();
+    target->SetTransform(D2D1::Matrix3x2F::Identity());
+    target->Clear(th::bg);
+    if (!capture) ui.beginFrame();
+    layout(Wd, Hd);
+    if (!capture) {
+      ui.endFrame();
+      if (deferCommit && !ui.anyActive()) {
+        deferCommit = false;
+        inst.commitEdit();
+      }
+    }
+    target->SetTransform(D2D1::Matrix3x2F::Identity());
+    return target->EndDraw();
+  }
+
+  void render() {
+    if (!hwnd || !createTarget()) return;
+    update();
+    const D2D1_SIZE_F sz = rt->GetSize();
+    const HRESULT hr = drawAll(rt.Get(), brush.Get(), sz.width, sz.height, false);
+    if (hr == HRESULT(D2DERR_RECREATE_TARGET)) discardTarget();
+    ++framesRendered;
+    if (testMode && framesRendered == test.frames) {
+      exitCode = capture() ? 0 : 3;
+      DestroyWindow(hwnd);
+    }
+  }
+
+  bool capture() {
+    const UINT Wp = UINT(test.width), Hp = UINT(test.height);
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
+      return false;
+    ComPtr<IWICBitmap> bmp;
+    if (FAILED(wic->CreateBitmap(Wp, Hp, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp))) return false;
+    const auto props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.f, 96.f);
+    ComPtr<ID2D1RenderTarget> wrt;
+    if (FAILED(gfx.factory()->CreateWicBitmapRenderTarget(bmp.Get(), props, &wrt))) return false;
+    ComPtr<ID2D1SolidColorBrush> b;
+    if (FAILED(wrt->CreateSolidColorBrush(th::text, &b))) return false;
+    gfx.resetDeviceResources();
+    const float mx = ui.in.mx, my = ui.in.my;
+    ui.in.mx = ui.in.my = -10000;
+    const HRESULT hr = drawAll(wrt.Get(), b.Get(), float(Wp), float(Hp), true);
+    ui.in.mx = mx;
+    ui.in.my = my;
+    gfx.resetDeviceResources();
+    if (rt) gfx.setTarget(rt.Get(), brush.Get());
+    if (FAILED(hr)) return false;
+
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(&stream))) return false;
+    if (FAILED(stream->InitializeFromFilename(test.screenshotPath.c_str(), GENERIC_WRITE))) return false;
+    ComPtr<IWICBitmapEncoder> enc;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc))) return false;
+    if (FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) return false;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr))) return false;
+    if (FAILED(frame->Initialize(nullptr))) return false;
+    if (FAILED(frame->SetSize(Wp, Hp))) return false;
+    WICPixelFormatGUID fmtGuid = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetPixelFormat(&fmtGuid))) return false;
+    ComPtr<IWICBitmapSource> src = bmp;
+    if (fmtGuid != GUID_WICPixelFormat32bppPBGRA) {
+      ComPtr<IWICBitmapSource> conv;
+      if (SUCCEEDED(WICConvertBitmapSource(fmtGuid, bmp.Get(), &conv))) src = conv;
+    }
+    if (FAILED(frame->WriteSource(src.Get(), nullptr))) return false;
+    if (FAILED(frame->Commit())) return false;
+    return SUCCEEDED(enc->Commit());
+  }
+
+  // ---------------------------------------------------------------- layout
+  void layout(float Wd, float Hd) {
+    Rect all{0, 0, Wd, Hd};
+    Rect top = cutTop(all, kTopH);
+    Rect bottom = cutBottom(all, kBottomH);
+    Rect left = cutLeft(all, kPaletteW);
+    Rect right = cutRight(all, kInspectorW);
+    canvasRect = all;
+    inspectorRect = right;
+
+    drawCanvas(all);
+    drawPalette(left);
+    drawInspector(right);
+    drawBottom(bottom);
+    drawTopBar(top);  // last: its drop-downs open over everything
+    drawToast(all);
+  }
+
+  // ---------------------------------------------------------------- top bar
+  void drawTopBar(Rect r) {
+    gfx.fill(r, th::panel);
+    gfx.line(r.x, r.b() - 0.5f, r.r(), r.b() - 0.5f, th::border);
+    Rect row = r.inset(12, 11);
+
+    // Brand.
+    Rect brand = cutLeft(row, 96, 10);
+    gfx.fillCircle(brand.x + 9, brand.cy(), 6, th::copper);
+    gfx.fillCircle(brand.x + 9, brand.cy(), 2.5f, th::panel);
+    gfx.text(L"ALEMBIC", Rect{brand.x + 22, brand.y, brand.w - 22, brand.h}, Font::Bold, th::text);
+
+    // Presets.
+    PresetBank& bank = inst.presets();
+    const int n = bank.size();
+    const int prog = inst.program();
+    if (ui.button(id("prev"), cutLeft(row, 28, 4), L"‹") && n > 0) inst.loadProgram((prog - 1 + n) % n);
+    std::vector<std::wstring> names;
+    names.reserve(size_t(n));
+    for (int i = 0; i < n; ++i) {
+      wchar_t num[16];
+      std::swprintf(num, 16, L"%03d  ", i + 1);
+      const Preset& p = bank.at(i);
+      names.push_back(num + W(p.patch.name) + (p.factory ? L"" : L"   (user)"));
+    }
+    std::wstring label = W(patch().name);
+    if (prog >= 0 && prog < n && bank.at(prog).patch.name != patch().name) label += L"  (edited)";
+    const int pick = ui.dropdown(id("presets"), cutLeft(row, 210, 4), label, names, prog);
+    if (pick >= 0) inst.loadProgram(pick);
+    if (ui.button(id("next"), cutLeft(row, 28, 8), L"›") && n > 0) inst.loadProgram((prog + 1) % n);
+    if (ui.button(id("save"), cutLeft(row, 52, 16), L"Save", true)) savePreset();
+    if (ui.isHot(id("save"))) ui.tooltip(L"Save as a user preset (Ctrl+S)");
+
+    // Voice mode.
+    static const std::vector<std::wstring> modes = {L"Poly", L"Mono", L"Legato", L"Drone"};
+    const int mode = ui.segmented(id("mode"), cutLeft(row, 200, 16), modes, int(patch().voiceMode));
+    if (mode >= 0 && mode != int(patch().voiceMode)) {
+      engine().edit().voiceMode = VoiceMode(mode);
+      inst.commitEdit();
+    }
+
+    // Right side, right to left. Device pickers need ~310 DIPs; the meter
+    // and the stats give way first on narrow windows.
+    const float core = 68 + 180, pickers = 310;
+    const bool showMeter = row.w >= core + pickers + 102, showStats = row.w >= core + pickers + 102 + 142;
+    if (ui.button(id("panic"), cutRight(row, 60, 8), L"Panic")) {
+      engine().command(Command{CommandType::Panic, 0, 0});
+      say(L"All notes off, every module reset");
+    }
+    if (ui.isHot(id("panic"))) ui.tooltip(L"All notes off and reset every module");
+    if (showMeter) drawStereoMeter(cutRight(row, 90, 12));
+    static const wchar_t* profileNames[] = {L"MPE", L"Knobs", L"Clock"};
+    static const wchar_t* profileTips[] = {
+        L"MPE profile: lower zone, 15 member channels, 48-semitone note bend",
+        L"Hardware knob profile: CC 16-23 drive the macros, CC 24 flips the page",
+        L"Clock profile: follow incoming MIDI clock, start and stop"};
+    for (int i = 2; i >= 0; --i) {
+      Rect c = cutRight(row, i == 0 ? 52 : 58, 4);
+      const bool on = inst.profileOn(size_t(i));
+      if (ui.chip(id("profile", uint64_t(i)), c, profileNames[i], on, th::ci)) inst.setProfileFromUi(size_t(i), !on);
+      if (ui.isHot(id("profile", uint64_t(i)))) ui.tooltip(profileTips[i]);
+    }
+    cutRight(row, 0, 8);
+    if (showStats) drawStats(cutRight(row, 130, 12));
+
+    // Devices fill what is left.
+    const float half = (row.w - 8) * 0.5f;
+    if (half > 60) {
+      Rect midiR = cutLeft(row, half, 8);
+      Rect audioR = row;
+      drawMidiPicker(midiR);
+      drawAudioPicker(audioR);
+    }
+  }
+
+  void drawStats(Rect r) {
+    const int lanes = patch().lanes();
+    const int voices = engine().activeVoices();
+    Rect a = cutTop(r, r.h * 0.5f);
+    const float cpu = cpuShown * 100.f;
+    gfx.text(L"CPU", Rect{a.x, a.y, 34, a.h}, Font::Tiny, th::faint);
+    Rect bar{a.x + 36, a.cy() - 2, a.w - 84, 4};
+    gfx.fill(bar, th::ghost);
+    gfx.fill(Rect{bar.x, bar.y, bar.w * std::clamp(cpuShown, 0.f, 1.f), bar.h},
+             cpuShown > 0.8f ? th::bad : (cpuShown > 0.5f ? th::warn : th::ok));
+    gfx.text(fmt(L"%.0f%%", cpu), Rect{a.r() - 44, a.y, 44, a.h}, Font::MonoSmall, th::dim, HA::R);
+    gfx.text(L"VOICES", Rect{r.x, r.y, 44, r.h}, Font::Tiny, th::faint);
+    for (int i = 0; i < std::min(lanes, 16); ++i)
+      gfx.fill(Rect{r.x + 46 + float(i) * 5.5f, r.cy() - 3, 4, 6}, i < voices ? th::copper : th::ghost);
+    const uint32_t ov = engine().overruns();
+    if (ov > 0) gfx.text(fmt(L"%.0f late", double(ov)), Rect{r.r() - 50, r.y, 50, r.h}, Font::Tiny, th::warn, HA::R);
+  }
+
+  void drawStereoMeter(Rect r) {
+    gfx.text(L"OUT", Rect{r.x, r.y, 26, r.h}, Font::Tiny, th::faint);
+    Rect m{r.x + 28, r.y + 4, r.w - 28, r.h - 8};
+    auto bar = [&](Rect b, float v) {
+      gfx.fill(b, th::inset);
+      const float db = 20.f * std::log10(std::max(v, 1e-5f));
+      const float x = std::clamp((db + 60.f) / 63.f, 0.f, 1.f);
+      gfx.fillGradientH(Rect{b.x, b.y, b.w * x, b.h}, th::ok, v > 0.89f ? th::bad : (v > 0.5f ? th::warn : th::ok));
+    };
+    bar(Rect{m.x, m.y, m.w, m.h * 0.5f - 1}, peakL);
+    bar(Rect{m.x, m.cy() + 1, m.w, m.h * 0.5f - 1}, peakR);
+  }
+
+  void drawMidiPicker(Rect r) {
+    if (!sv.midi) {
+      gfx.text(L"MIDI unavailable", r, Font::Small, th::faint);
+      return;
+    }
+    std::vector<std::wstring> items{L"All MIDI inputs"};
+    int checked = sv.midiId.empty() ? 0 : -1;
+    for (size_t i = 0; i < midiEndpoints.size(); ++i) {
+      const auto& e = midiEndpoints[i];
+      items.push_back(e.name + L"   " + (e.nativeUmp ? L"MIDI 2.0" : L"MIDI 1.0") + (e.canSend ? L"" : L", no reply port"));
+      if (e.id == sv.midiId) checked = int(i) + 1;
+    }
+    std::wstring label = L"MIDI: ";
+    if (sv.midiId.empty()) {
+      label += L"all inputs (" + std::to_wstring(midiEndpoints.size()) + L")";
+    } else {
+      std::wstring name = sv.midiId;
+      for (const auto& e : midiEndpoints)
+        if (e.id == sv.midiId) name = e.name;
+      label += name;
+    }
+    const int pick = ui.dropdown(id("midi"), r, label, items, checked);
+    if (ui.isHot(id("midi"))) ui.tooltip(L"Backend: " + sv.midi->backendName());
+    if (pick >= 0) {
+      const std::wstring idw = pick == 0 ? L"" : midiEndpoints[size_t(pick - 1)].id;
+      std::wstring err;
+      if (sv.switchMidi && !sv.switchMidi(idw, &err)) say(L"MIDI: " + err, 6);
+      sv.midiId = idw;
+    }
+  }
+
+  void drawAudioPicker(Rect r) {
+    if (!sv.audio) {
+      gfx.text(L"Audio unavailable", r, Font::Small, th::faint);
+      return;
+    }
+    std::vector<std::wstring> items{L"System default output"};
+    int checked = sv.audioId.empty() ? 0 : -1;
+    for (size_t i = 0; i < audioDevices.size(); ++i) {
+      items.push_back(audioDevices[i].name);
+      if (audioDevices[i].id == sv.audioId) checked = int(i) + 1;
+    }
+    const AudioStatus st = sv.audio->status();
+    std::wstring label = L"Audio: " + (st.running ? st.deviceName : std::wstring(L"stopped"));
+    const int pick = ui.dropdown(id("audio"), r, label, items, checked);
+    if (ui.isHot(id("audio"))) {
+      wchar_t b[200];
+      std::swprintf(b, 200, L"%ls, %.0f Hz, period %d frames, %llu glitches", st.format.c_str(), double(st.sampleRate),
+                    st.periodFrames, static_cast<unsigned long long>(st.glitches));
+      ui.tooltip(st.error.empty() ? std::wstring(b) : st.error);
+    }
+    if (pick >= 0) {
+      const std::wstring idw = pick == 0 ? L"" : audioDevices[size_t(pick - 1)].id;
+      std::wstring err;
+      if (sv.switchAudio && !sv.switchAudio(idw, &err)) say(L"Audio: " + err, 6);
+      sv.audioId = idw;
+    }
+  }
+
+  void savePreset() {
+    std::string err;
+    const int at = inst.presets().saveUser(patch(), &err);
+    if (at < 0)
+      say(L"Couldn't save: " + W(err), 6);
+    else
+      say(L"Saved “" + W(patch().name) + L"” to " + inst.presets().userFolder().wstring());
+  }
+
+  // ---------------------------------------------------------------- canvas
+  float cx(float x) const { return canvasRect.x + panX + x * zoom; }
+  float cy(float y) const { return canvasRect.y + panY + y * zoom; }
+  float toCanvasX(float sx) const { return (sx - canvasRect.x - panX) / zoom; }
+  float toCanvasY(float sy) const { return (sy - canvasRect.y - panY) / zoom; }
+
+  const Jack* jackAt(float sx, float sy, bool wantInput) const {
+    const float x = toCanvasX(sx), y = toCanvasY(sy);
+    const Jack* best = nullptr;
+    float bestD = 11.f;
+    for (const auto& j : jacks) {
+      if (j.input != wantInput) continue;
+      const float d = std::hypot(j.x - x, j.y - y);
+      if (d < bestD) {
+        bestD = d;
+        best = &j;
+      }
+    }
+    return best;
+  }
+
+  const Jack* findJack(const std::string& module, const std::string& port, bool input) const {
+    for (const auto& j : jacks)
+      if (j.input == input && j.module == module && j.port == port) return &j;
+    return nullptr;
+  }
+
+  void buildJacks() {
+    jacks.clear();
+    for (const auto& m : patch().modules) {
+      const ModuleDef* d = findModule(m.type);
+      if (!d) continue;
+      for (size_t i = 0; i < d->inputs.size(); ++i)
+        jacks.push_back({m.id, d->inputs[i].key, true, d->inputs[i].kind, m.x, m.y + kHeadH + kRowH * (float(i) + 0.5f)});
+      for (size_t i = 0; i < d->outputs.size(); ++i)
+        jacks.push_back(
+            {m.id, d->outputs[i].key, false, d->outputs[i].kind, m.x + kCardW, m.y + kHeadH + kRowH * (float(i) + 0.5f)});
+    }
+  }
+
+  void drawGrid(const Rect& r) {
+    const float step = 40.f * zoom;
+    if (step < 8) return;
+    const float ox = std::fmod(panX, step), oy = std::fmod(panY, step);
+    for (float x = r.x + ox; x < r.r(); x += step) gfx.line(x, r.y, x, r.b(), th::grid);
+    for (float y = r.y + oy; y < r.b(); y += step) gfx.line(r.x, y, r.r(), y, th::grid);
+  }
+
+  void drawCanvas(Rect r) {
+    const uint64_t cid = id("canvas");
+    const bool hot = ui.hit(cid, r);
+    buildJacks();
+    const Patch& p = patch();
+
+    // ---- input ----
+    if (hot && ui.in.wheel != 0 && drag == Drag::None) {
+      const float before = zoom;
+      zoom = std::clamp(zoom * std::pow(1.12f, ui.in.wheel), 0.35f, 2.0f);
+      // Keep the point under the mouse still.
+      const float mx = ui.in.mx - r.x, my = ui.in.my - r.y;
+      panX = mx - (mx - panX) * zoom / before;
+      panY = my - (my - panY) * zoom / before;
+      ui.in.wheel = 0;
+    }
+    if (ui.pressedOn(cid)) beginCanvasDrag(p);
+    if (ui.isActive(cid) && ui.in.down) continueCanvasDrag();
+    if (drag != Drag::None && (ui.in.released || !ui.in.down)) endCanvasDrag();
+    if (ui.rightClickedOn(cid)) rightClick(p);
+    if (hot && drag == Drag::None) {
+      if (jackAt(ui.in.mx, ui.in.my, false) || jackAt(ui.in.mx, ui.in.my, true)) {
+        ui.cursor = IDC_HAND;
+        const Jack* j = jackAt(ui.in.mx, ui.in.my, false);
+        if (!j) j = jackAt(ui.in.mx, ui.in.my, true);
+        const PatchModule* m = p.find(j->module);
+        const ModuleDef* d = m ? findModule(m->type) : nullptr;
+        if (d) {
+          const auto& ports = j->input ? d->inputs : d->outputs;
+          for (const auto& ps : ports)
+            if (ps.key == j->port)
+              ui.tooltip(W(ps.name) + L"  ·  " + kindName(ps.kind) + (j->input ? L" in" : L" out"));
+        }
+      }
+    }
+
+    // ---- draw ----
+    gfx.fill(r, th::bg);
+    gfx.pushClip(r);
+    drawGrid(r);
+    cur->SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom) *
+                      D2D1::Matrix3x2F::Translation(r.x + panX, r.y + panY));
+
+    // Modulation routes: dashed, from the source output to the target card's top edge.
+    for (const auto& mr : p.mods) {
+      const Jack* a = findJack(mr.from.module, mr.from.port, false);
+      const PatchModule* tm = p.find(mr.to.module);
+      if (!a || !tm) continue;
+      const D2D1_POINT_2F p0 = pt(a->x, a->y), p3 = pt(tm->x + kCardW * 0.5f, tm->y);
+      const D2D1_POINT_2F c1 = pt(p0.x + 60, p0.y), c2 = pt(p3.x, p3.y - 60);
+      const bool sel = mr.to.module == selected || mr.from.module == selected;
+      gfx.bezier(p0, c1, c2, p3, alpha(th::mod, sel ? 0.9f : 0.45f), sel ? 2.f : 1.5f, gfx.dashed());
+      gfx.fillCircle(p3.x, p3.y, 3, th::mod);
+    }
+
+    // Cards.
+    for (const auto& m : p.modules) drawCard(m, m.id == selected);
+
+    // Cables over the cards so they stay visible.
+    const float flowPhase = float(std::fmod(ui.time * 0.8, 1.0));
+    for (size_t i = 0; i < p.cables.size(); ++i) {
+      if (int(i) == detachedCable && dragMoved) continue;
+      const Cable& c = p.cables[i];
+      const Jack* a = findJack(c.from.module, c.from.port, false);
+      const Jack* b = findJack(c.to.module, c.to.port, true);
+      if (!a || !b) continue;
+      D2D1_POINT_2F c1, c2;
+      cableCurve(pt(a->x, a->y), pt(b->x, b->y), c1, c2);
+      const Color col = kindColor(a->kind);
+      const bool sel = int(i) == selectedCable;
+      gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), alpha(th::bg, 0.8f), sel ? 6.f : 4.5f);
+      gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), sel ? th::text : alpha(col, 0.9f), sel ? 3.f : 2.f);
+      if (a->kind == PortKind::Audio && engine().activeVoices() > 0)
+        gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), alpha(th::text, 0.25f), 1.f, gfx.flow(flowPhase));
+    }
+
+    // Cable being dragged.
+    if (drag == Drag::Cable || drag == Drag::CableFromInput) {
+      const Jack* fixed = findJack(dragPort.module, dragPort.port, drag == Drag::CableFromInput);
+      if (fixed) {
+        const D2D1_POINT_2F m = pt(toCanvasX(ui.in.mx), toCanvasY(ui.in.my));
+        const D2D1_POINT_2F a = drag == Drag::Cable ? pt(fixed->x, fixed->y) : m;
+        const D2D1_POINT_2F b = drag == Drag::Cable ? m : pt(fixed->x, fixed->y);
+        D2D1_POINT_2F c1, c2;
+        cableCurve(a, b, c1, c2);
+        const bool overInspector = inspectorRect.contains(ui.in.mx, ui.in.my);
+        gfx.bezier(a, c1, c2, b, overInspector ? th::mod : kindColor(fixed->kind), 2.5f);
+      }
+    }
+
+    cur->SetTransform(D2D1::Matrix3x2F::Identity());
+
+    // Canvas overlay: hints and tools.
+    Rect tools{r.x + 10, r.b() - 34, 360, 24};
+    if (ui.button(id("tidy"), cutLeft(tools, 60, 6), L"Tidy")) {
+      autoLayout(engine().edit());
+      inst.commitEdit();
+    }
+    if (ui.isHot(id("tidy"))) ui.tooltip(L"Lay the modules out left to right by signal flow");
+    if (ui.button(id("fit"), cutLeft(tools, 60, 6), L"Fit")) fitView();
+    gfx.text(fmt(L"%.0f%%", zoom * 100), cutLeft(tools, 44, 6), Font::MonoSmall, th::faint);
+    if (p.modules.empty())
+      gfx.text(L"Click a module on the left to add it", r, Font::Normal, th::faint, HA::C);
+    else
+      gfx.text(L"Drag from an output to an input to patch · drop on a parameter to modulate · Delete removes",
+               Rect{r.x + 220, r.b() - 34, r.w - 230, 24}, Font::Tiny, th::faint, HA::R);
+    gfx.popClip();
+  }
+
+  void drawCard(const PatchModule& m, bool sel) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d) return;
+    const float h = cardHeight(*d);
+    const Rect r{m.x, m.y, kCardW, h};
+    const Color cat = th::category(d->category);
+    gfx.fillRound(Rect{r.x + 2, r.y + 3, r.w, r.h}, 6, rgb(0x000000, 0.35f));
+    gfx.fillRound(r, 6, th::panel);
+    gfx.strokeRound(r, 6, sel ? th::copper : th::border, sel ? 2.f : 1.f);
+    Rect head{r.x, r.y, r.w, kHeadH};
+    gfx.fillRound(head, 6, alpha(cat, 0.16f));
+    gfx.fill(Rect{r.x + 1, r.y + kHeadH - 6, r.w - 2, 6}, alpha(cat, 0.16f));
+    gfx.fill(Rect{r.x + 1, r.y + 6, 3, kHeadH - 12}, cat);
+    const bool global = p_rateGlobal(m);
+    gfx.text(W(d->name), Rect{r.x + 10, r.y, r.w - 60, kHeadH}, Font::Label, th::text);
+    gfx.text(W(m.id), Rect{r.x + r.w - 76, r.y, 70, kHeadH}, Font::Tiny, th::faint, HA::R);
+    if (global) gfx.text(L"●", Rect{r.x + r.w - 14, r.y - 9, 12, 12}, Font::Tiny, th::glass, HA::R);
+
+    const Patch& p = patch();
+    for (size_t i = 0; i < d->inputs.size(); ++i) {
+      const auto& ps = d->inputs[i];
+      const float y = r.y + kHeadH + kRowH * (float(i) + 0.5f);
+      bool connected = false;
+      for (const auto& c : p.cables)
+        if (c.to.module == m.id && c.to.port == ps.key) connected = true;
+      gfx.fillCircle(r.x, y, kJackR, th::inset);
+      gfx.strokeCircle(r.x, y, kJackR, kindColor(ps.kind), 1.5f);
+      if (connected) gfx.fillCircle(r.x, y, 2.5f, kindColor(ps.kind));
+      gfx.text(W(ps.name), Rect{r.x + 10, y - kRowH * 0.5f, kCardW * 0.5f, kRowH}, Font::Tiny,
+               connected ? th::text : th::dim);
+    }
+    for (size_t i = 0; i < d->outputs.size(); ++i) {
+      const auto& ps = d->outputs[i];
+      const float y = r.y + kHeadH + kRowH * (float(i) + 0.5f);
+      gfx.fillCircle(r.r(), y, kJackR, kindColor(ps.kind));
+      gfx.fillCircle(r.r(), y, 2, th::bg);
+      gfx.text(W(ps.name), Rect{r.x + kCardW * 0.45f, y - kRowH * 0.5f, kCardW * 0.55f - 10, kRowH}, Font::Tiny,
+               th::dim, HA::R);
+    }
+    // Modulated parameters on this card: a small count badge.
+    int mods = 0;
+    for (const auto& mr : p.mods)
+      if (mr.to.module == m.id) ++mods;
+    if (mods > 0) {
+      Rect b{r.x + r.w - 30, r.b() - 14, 24, 11};
+      gfx.fillRound(b, 5, alpha(th::mod, 0.25f));
+      gfx.text(L"∿" + std::to_wstring(mods), b, Font::Tiny, th::mod, HA::C);
+    }
+  }
+
+  bool p_rateGlobal(const PatchModule& m) { return patch().rateOf(m) == Rate::Global; }
+
+  const PatchModule* cardAt(float sx, float sy, bool headerOnly) {
+    const float x = toCanvasX(sx), y = toCanvasY(sy);
+    const Patch& p = patch();
+    for (auto it = p.modules.rbegin(); it != p.modules.rend(); ++it) {
+      const ModuleDef* d = findModule(it->type);
+      if (!d) continue;
+      const float h = headerOnly ? kHeadH : cardHeight(*d);
+      if (x >= it->x && x < it->x + kCardW && y >= it->y && y < it->y + h) return &*it;
+    }
+    return nullptr;
+  }
+
+  int cableAt(float sx, float sy) {
+    const Patch& p = patch();
+    const float x = toCanvasX(sx), y = toCanvasY(sy);
+    int best = -1;
+    float bestD = 6.f / zoom;
+    for (size_t i = 0; i < p.cables.size(); ++i) {
+      const Jack* a = findJack(p.cables[i].from.module, p.cables[i].from.port, false);
+      const Jack* b = findJack(p.cables[i].to.module, p.cables[i].to.port, true);
+      if (!a || !b) continue;
+      const float d = bezierDistance(pt(a->x, a->y), pt(b->x, b->y), x, y);
+      if (d < bestD) {
+        bestD = d;
+        best = int(i);
+      }
+    }
+    return best;
+  }
+
+  void beginCanvasDrag(const Patch& p) {
+    dragMoved = false;
+    if (const Jack* j = jackAt(ui.in.mx, ui.in.my, false)) {
+      drag = Drag::Cable;
+      dragPort = {j->module, j->port};
+      return;
+    }
+    if (const Jack* j = jackAt(ui.in.mx, ui.in.my, true)) {
+      for (size_t i = 0; i < p.cables.size(); ++i)
+        if (p.cables[i].to.module == j->module && p.cables[i].to.port == j->port) {
+          // Lift the cable off this input and carry it from its source.
+          detachedCable = int(i);
+          drag = Drag::Cable;
+          dragPort = p.cables[i].from;
+          return;
+        }
+      drag = Drag::CableFromInput;
+      dragPort = {j->module, j->port};
+      return;
+    }
+    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my, false)) {
+      selected = m->id;
+      selectedCable = -1;
+      tab = 0;
+      inspectorScroll = 0;
+      drag = Drag::Module;
+      dragModule = m->id;
+      grabX = toCanvasX(ui.in.mx) - m->x;
+      grabY = toCanvasY(ui.in.my) - m->y;
+      return;
+    }
+    const int c = cableAt(ui.in.mx, ui.in.my);
+    if (c >= 0) {
+      selectedCable = c;
+      return;
+    }
+    selectedCable = -1;
+    drag = Drag::Pan;
+    panStartX = panX - ui.in.mx;
+    panStartY = panY - ui.in.my;
+  }
+
+  void continueCanvasDrag() {
+    if (std::hypot(ui.in.mx - ui.dragStartX, ui.in.my - ui.dragStartY) > 3) dragMoved = true;
+    switch (drag) {
+      case Drag::Pan:
+        panX = panStartX + ui.in.mx;
+        panY = panStartY + ui.in.my;
+        ui.cursor = IDC_SIZEALL;
+        break;
+      case Drag::Module: {
+        if (!dragMoved) break;
+        PatchModule* m = engine().edit().find(dragModule);
+        if (m) {
+          // Positions are layout only: no recompile while dragging.
+          m->x = std::round((toCanvasX(ui.in.mx) - grabX) / 5.f) * 5.f;
+          m->y = std::round((toCanvasY(ui.in.my) - grabY) / 5.f) * 5.f;
+        }
+        ui.cursor = IDC_SIZEALL;
+        break;
+      }
+      default: ui.cursor = IDC_HAND; break;
+    }
+  }
+
+  void endCanvasDrag() {
+    const Drag d = drag;
+    drag = Drag::None;
+    Patch& p = engine().edit();
+    bool changed = false;
+    if (d == Drag::Module && dragMoved) changed = true;
+    if (d == Drag::Cable || d == Drag::CableFromInput) {
+      // A click on a patched input without dragging leaves the cable where it is.
+      if (detachedCable >= 0 && detachedCable < int(p.cables.size()) && dragMoved) {
+        p.cables.erase(p.cables.begin() + detachedCable);
+        changed = true;
+      }
+      detachedCable = -1;
+      if (d == Drag::Cable && inspectorRect.contains(ui.in.mx, ui.in.my)) {
+        for (const auto& row : paramRows)
+          if (row.r.contains(ui.in.mx, ui.in.my)) {
+            bool exists = false;
+            for (const auto& mr : p.mods)
+              if (mr.from == dragPort && mr.to.module == row.module && mr.to.port == row.key) exists = true;
+            if (!exists) {
+              p.mods.push_back(ModRoute{dragPort, PortRef{row.module, row.key}, 0.25f});
+              say(L"Modulating " + W(row.module) + L" › " + W(row.key) + L" from " + W(dragPort.module) +
+                  L" (depth 25%)");
+              changed = true;
+            }
+          }
+      } else {
+        const Jack* j = jackAt(ui.in.mx, ui.in.my, d == Drag::Cable);
+        if (j) {
+          const PortRef from = d == Drag::Cable ? dragPort : PortRef{j->module, j->port};
+          const PortRef to = d == Drag::Cable ? PortRef{j->module, j->port} : dragPort;
+          // An input takes one cable: the new one replaces any already there.
+          p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(), [&](const Cable& c) { return c.to == to; }),
+                         p.cables.end());
+          p.cables.push_back(Cable{from, to});
+          changed = true;
+        }
+      }
+    }
+    if (changed) inst.commitEdit();
+    detachedCable = -1;
+  }
+
+  void rightClick(const Patch& p) {
+    const int c = cableAt(ui.in.mx, ui.in.my);
+    if (c >= 0 && c < int(p.cables.size())) {
+      engine().edit().cables.erase(engine().edit().cables.begin() + c);
+      selectedCable = -1;
+      inst.commitEdit();
+      say(L"Cable removed");
+    }
+  }
+
+  void fitView() {
+    const Patch& p = patch();
+    if (p.modules.empty()) return;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const auto& m : p.modules) {
+      const ModuleDef* d = findModule(m.type);
+      x0 = std::min(x0, m.x);
+      y0 = std::min(y0, m.y);
+      x1 = std::max(x1, m.x + kCardW);
+      y1 = std::max(y1, m.y + (d ? cardHeight(*d) : 60));
+    }
+    const float pad = 40;
+    zoom = std::clamp(std::min((canvasRect.w - 2 * pad) / (x1 - x0), (canvasRect.h - 2 * pad - 30) / (y1 - y0)), 0.35f,
+                      1.4f);
+    panX = pad - x0 * zoom + ((canvasRect.w - 2 * pad) - (x1 - x0) * zoom) * 0.5f;
+    panY = pad - y0 * zoom;
+  }
+
+  void deleteSelection() {
+    Patch& p = engine().edit();
+    if (selectedCable >= 0 && selectedCable < int(p.cables.size())) {
+      p.cables.erase(p.cables.begin() + selectedCable);
+      selectedCable = -1;
+      inst.commitEdit();
+      return;
+    }
+    if (selected.empty() || !p.find(selected)) return;
+    removeModule(selected);
+  }
+
+  void removeModule(const std::string& mid) {
+    Patch& p = engine().edit();
+    p.modules.erase(std::remove_if(p.modules.begin(), p.modules.end(), [&](const PatchModule& m) { return m.id == mid; }),
+                    p.modules.end());
+    p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(),
+                                  [&](const Cable& c) { return c.from.module == mid || c.to.module == mid; }),
+                   p.cables.end());
+    p.mods.erase(std::remove_if(p.mods.begin(), p.mods.end(),
+                                [&](const ModRoute& r) { return r.from.module == mid || r.to.module == mid; }),
+                 p.mods.end());
+    if (selected == mid) selected.clear();
+    inst.commitEdit();
+    say(L"Removed " + W(mid));
+  }
+
+  void addModule(const ModuleDef& d) {
+    Patch& p = engine().edit();
+    if (d.singleton)
+      for (const auto& m : p.modules)
+        if (m.type == d.type) {
+          selected = m.id;
+          tab = 0;
+          say(W(d.name) + L" can only appear once; selected the one in the patch");
+          return;
+        }
+    PatchModule m;
+    const size_t dot = d.type.find('.');
+    m.id = p.uniqueId(dot == std::string::npos ? d.type : d.type.substr(dot + 1));
+    m.type = d.type;
+    // Drop it at the middle of the view, nudged so repeated adds don't stack.
+    const float n = float(p.modules.size() % 5) * 18.f;
+    m.x = std::round((toCanvasX(canvasRect.x + canvasRect.w * 0.5f) - kCardW * 0.5f + n) / 5.f) * 5.f;
+    m.y = std::round((toCanvasY(canvasRect.y + canvasRect.h * 0.4f) + n) / 5.f) * 5.f;
+    p.modules.push_back(m);
+    selected = m.id;
+    selectedCable = -1;
+    tab = 0;
+    inspectorScroll = 0;
+    inst.commitEdit();
+  }
+
+  // ---------------------------------------------------------------- palette
+  void drawPalette(Rect r) {
+    gfx.fill(r, th::panel);
+    gfx.line(r.r() - 0.5f, r.y, r.r() - 0.5f, r.b(), th::border);
+    Rect head = cutTop(r, 30);
+    gfx.text(L"MODULES", head.inset(14, 0), Font::Header, th::dim);
+    gfx.text(std::to_wstring(moduleRegistry().size()), head.inset(14, 0), Font::MonoSmall, th::faint, HA::R);
+    const bool over = r.contains(ui.in.mx, ui.in.my) && !ui.mouseBlocked();
+    gfx.pushClip(r);
+    ui.setHitClip(r);
+    float y = r.y - paletteScroll;
+    for (const char* cat : kCategories) {
+      const Color col = th::category(cat);
+      gfx.fill(Rect{r.x + 14, y + 9, 6, 6}, col);
+      gfx.text(W(cat), Rect{r.x + 26, y, r.w - 30, 24}, Font::Small, th::faint);
+      y += 24;
+      for (const auto& d : moduleRegistry()) {
+        if (d.category != cat) continue;
+        const Rect row{r.x + 8, y, r.w - 16, 21};
+        if (row.b() > r.y && row.y < r.b()) {
+          const uint64_t wid = id(d.type, 77);
+          const bool hov = ui.hit(wid, row);
+          ui.pressedOn(wid);
+          if (hov) {
+            gfx.fillRound(row, 3, th::panelHi);
+            ui.tooltip(W(d.help.empty() ? d.name : d.help) + L"   [rpDSP: " + W(d.wraps) + L"]");
+            ui.cursor = IDC_HAND;
+          }
+          gfx.text(W(d.name), Rect{row.x + 18, row.y, row.w - 22, row.h}, Font::Normal, hov ? th::text : th::dim);
+          if (d.rate == Rate::Global && !d.rateSelectable)
+            gfx.text(L"●", Rect{row.r() - 16, row.y, 12, row.h}, Font::Tiny, alpha(th::glass, 0.6f), HA::R);
+          if (ui.clickedOn(wid)) addModule(d);
+        }
+        y += 21;
+      }
+      y += 6;
+    }
+    gfx.popClip();
+    ui.clearHitClip();
+    paletteContentH = y + paletteScroll - r.y;
+    if (over && ui.in.wheel != 0) {
+      paletteScroll = std::clamp(paletteScroll - ui.in.wheel * 60.f, 0.f, std::max(0.f, paletteContentH - r.h));
+      ui.in.wheel = 0;
+    }
+    paletteScroll = std::clamp(paletteScroll, 0.f, std::max(0.f, paletteContentH - r.h));
+  }
+
+  // ---------------------------------------------------------------- inspector
+  void drawInspector(Rect r) {
+    gfx.fill(r, th::panel);
+    gfx.line(r.x + 0.5f, r.y, r.x + 0.5f, r.b(), th::border);
+    Rect tabs = cutTop(r, 40).inset(12, 8);
+    static const std::vector<std::wstring> names = {L"Module", L"Patch", L"MIDI-CI"};
+    const int t = ui.segmented(id("tabs"), tabs, names, tab);
+    if (t >= 0 && t != tab) {
+      tab = t;
+      inspectorScroll = 0;
+    }
+    const bool over = r.contains(ui.in.mx, ui.in.my) && !ui.mouseBlocked();
+    paramRows.clear();
+    inspectorBody = r;
+    gfx.pushClip(r);
+    ui.setHitClip(r);
+    Rect body{r.x + 14, r.y - inspectorScroll, r.w - 28, 100000};
+    const float start = body.y;
+    if (tab == 0)
+      moduleTab(body);
+    else if (tab == 1)
+      patchTab(body);
+    else
+      ciTab(body);
+    inspectorContentH = body.y - start + 20;
+    gfx.popClip();
+    ui.clearHitClip();
+    if (over && ui.in.wheel != 0) {
+      inspectorScroll -= ui.in.wheel * 60.f;
+      ui.in.wheel = 0;
+    }
+    inspectorScroll = std::clamp(inspectorScroll, 0.f, std::max(0.f, inspectorContentH - r.h));
+  }
+
+  void section(Rect& body, std::wstring_view title) {
+    cutTop(body, 8);
+    Rect h = cutTop(body, 20);
+    gfx.text(title, h, Font::Header, th::faint);
+    gfx.line(h.x, h.b() - 1, h.r(), h.b() - 1, th::border);
+    cutTop(body, 6);
+  }
+
+  void moduleTab(Rect& body) {
+    const Patch& p = patch();
+    const PatchModule* m = p.find(selected);
+    const ModuleDef* d = m ? findModule(m->type) : nullptr;
+    if (!m || !d) {
+      cutTop(body, 20);
+      gfx.text(L"Select a module on the canvas.", cutTop(body, 20), Font::Normal, th::dim);
+      gfx.text(L"Each one is an rpDSP block or recipe;", cutTop(body, 18), Font::Small, th::faint);
+      gfx.text(L"hover the list on the left to see which.", cutTop(body, 18), Font::Small, th::faint);
+      return;
+    }
+    const std::string mid = m->id;
+    const Color cat = th::category(d->category);
+    cutTop(body, 6);
+    Rect t = cutTop(body, 26);
+    gfx.fill(Rect{t.x, t.y + 6, 3, 14}, cat);
+    gfx.text(W(d->name), Rect{t.x + 10, t.y, t.w - 10, t.h}, Font::Title, th::text);
+    gfx.text(W(mid) + L"  ·  " + W(d->type), cutTop(body, 18), Font::MonoSmall, th::faint);
+    if (!d->help.empty()) gfx.text(W(d->help), cutTop(body, 18), Font::Small, th::dim);
+    Rect wraps = cutTop(body, 18);
+    gfx.text(L"rpDSP: " + W(d->wraps), wraps, Font::Small, alpha(th::copper, 0.85f));
+
+    if (d->rateSelectable) {
+      cutTop(body, 8);
+      static const std::vector<std::wstring> rates = {L"Per voice", L"Once (global)"};
+      const int cur = m->global ? 1 : 0;
+      const int pick = ui.segmented(id("rate", std::hash<std::string>{}(mid)), cutTop(body, 24), rates, cur);
+      if (pick >= 0 && pick != cur) {
+        engine().edit().find(mid)->global = pick == 1;
+        inst.commitEdit();
+      }
+    } else {
+      gfx.text(d->rate == Rate::Global ? L"Runs once for the whole patch" : L"Runs per voice", cutTop(body, 18),
+               Font::Tiny, th::faint);
+    }
+
+    if (!d->params.empty()) {
+      section(body, L"PARAMETERS");
+      for (const auto& spec : d->params) {
+        Rect row = cutTop(body, 26, 4);
+        const float v = engine().param(mid, spec.key);
+        float norm = spec.toNorm(v);
+        float modDepth = 0;
+        for (const auto& mr : p.mods)
+          if (mr.to.module == mid && mr.to.port == spec.key) modDepth += mr.depth;
+        const uint64_t wid = id(mid + "/" + spec.key, 3);
+        if (ui.slider(wid, row, norm, spec.toNorm(spec.def), W(spec.name), W(spec.format(spec.fromNorm(norm))),
+                      th::glass, modDepth))
+          inst.setParam(mid, spec.key, spec.fromNorm(norm));
+        if (row.y >= inspectorBody.y && row.b() <= inspectorBody.b()) paramRows.push_back({row, mid, spec.key});
+        if (drag == Drag::Cable && row.contains(ui.in.mx, ui.in.my)) gfx.strokeRound(row, 3, th::mod, 1.5f);
+      }
+      gfx.text(L"Double-click resets · Shift drags finely · Ctrl+wheel nudges", cutTop(body, 18), Font::Tiny,
+               th::faint);
+    }
+
+    if (d->readouts > 0) {
+      section(body, L"READOUTS");
+      for (int i = 0; i < d->readouts; ++i) {
+        Rect row = cutTop(body, 20);
+        gfx.text(readoutLabel(d->type, i), row, Font::Small, th::dim);
+        gfx.text(readoutValue(d->type, i, engine().readout(mid, i)), row, Font::Mono, th::text, HA::R);
+      }
+    }
+
+    // Modulation into and out of this module.
+    std::vector<size_t> routes;
+    for (size_t i = 0; i < p.mods.size(); ++i)
+      if (p.mods[i].to.module == mid || p.mods[i].from.module == mid) routes.push_back(i);
+    section(body, L"MODULATION");
+    if (routes.empty()) {
+      gfx.text(L"Drag a cable from any output onto a parameter above.", cutTop(body, 18), Font::Small, th::faint);
+    }
+    int removeAt = -1;
+    for (size_t i : routes) {
+      const ModRoute& mr = p.mods[i];
+      Rect row = cutTop(body, 24, 4);
+      Rect x = cutRight(row, 22, 4);
+      float norm = (mr.depth + 1.f) * 0.5f;
+      const std::wstring label = W(mr.from.module) + L"." + W(mr.from.port) + L" › " +
+                                 (mr.to.module == mid ? W(mr.to.port) : W(mr.to.module) + L"." + W(mr.to.port));
+      if (ui.slider(id("mod", i * 977 + std::hash<std::string>{}(mr.to.port)), row, norm, 0.5f, label,
+                    fmt(L"%+.0f%%", (norm * 2 - 1) * 100), th::mod)) {
+        engine().edit().mods[i].depth = std::clamp(norm * 2.f - 1.f, -1.f, 1.f);
+        deferCommit = true;
+      }
+      if (ui.button(id("modx", i), x, L"×")) removeAt = int(i);
+    }
+    if (removeAt >= 0) {
+      engine().edit().mods.erase(engine().edit().mods.begin() + removeAt);
+      inst.commitEdit();
+    }
+
+    section(body, L"");
+    if (ui.button(id("remove", std::hash<std::string>{}(mid)), cutTop(body, 26), L"Remove module")) removeModule(mid);
+  }
+
+  void patchTab(Rect& body) {
+    Patch& p = engine().edit();
+    section(body, L"PATCH");
+    // Name: click to edit in place.
+    Rect nameR = cutTop(body, 28, 6);
+    const uint64_t nameId = id("name");
+    if (edit.active && edit.wid == nameId) {
+      gfx.fillRound(nameR, 4, th::inset);
+      gfx.strokeRound(nameR, 4, th::copper);
+      const bool caret = std::fmod(ui.time, 1.0) < 0.6;
+      gfx.text(edit.text + (caret ? L"│" : L""), nameR.inset(8, 0), Font::Bold, th::text);
+    } else {
+      if (ui.button(nameId, nameR, W(p.name))) {
+        edit.active = true;
+        edit.wid = nameId;
+        edit.text = W(p.name);
+        edit.commit = [this](const std::wstring& s) {
+          if (s.empty()) return;
+          engine().edit().name = narrow(s);
+          inst.commitEdit();
+        };
+      }
+      if (ui.isHot(nameId)) ui.tooltip(L"Click to rename (Enter to keep, Esc to cancel)");
+    }
+    gfx.text(L"Category: " + W(p.category) + L"   ·   " + std::to_wstring(p.modules.size()) + L" modules, " +
+                 std::to_wstring(p.cables.size()) + L" cables, " + std::to_wstring(p.mods.size()) + L" mod routes",
+             cutTop(body, 18), Font::Small, th::faint);
+
+    section(body, L"VOICES");
+    {
+      float n = float(p.polyphony - 1) / float(kMaxLanes - 1);
+      if (ui.slider(id("poly"), cutTop(body, 26, 4), n, 7.f / 15.f, L"Polyphony", std::to_wstring(p.polyphony))) {
+        p.polyphony = 1 + int(std::lround(n * float(kMaxLanes - 1)));
+        deferCommit = true;
+      }
+      float g = std::sqrt(std::clamp(p.glide / 2.f, 0.f, 1.f));
+      if (ui.slider(id("glide"), cutTop(body, 26, 4), g, 0, L"Glide", fmt(L"%.0f ms", p.glide * 1000))) {
+        p.glide = g * g * 2.f;
+        engine().command(Command{CommandType::SetGlide, 0, p.glide});
+        deferCommit = true;
+      }
+      float b = (p.bendRange - 1.f) / 47.f;
+      if (ui.slider(id("bend"), cutTop(body, 26, 4), b, 1.f / 47.f, L"Pitch bend range",
+                    fmt(L"±%.0f st", p.bendRange))) {
+        p.bendRange = std::round(1.f + b * 47.f);
+        engine().command(Command{CommandType::SetBendRange, 0, p.bendRange});
+        deferCommit = true;
+      }
+    }
+
+    section(body, L"CLOCK");
+    {
+      float t = (p.tempo - 20.f) / 280.f;
+      const bool ext = engine().externalClock();
+      if (ui.slider(id("tempo"), cutTop(body, 26, 4), t, 100.f / 280.f, ext ? L"Tempo (following MIDI clock)" : L"Tempo",
+                    fmt(L"%.1f BPM", ext ? engine().tempo() : p.tempo))) {
+        p.tempo = std::round((20.f + t * 280.f) * 2.f) / 2.f;
+        engine().command(Command{CommandType::SetTempo, 0, p.tempo});
+        deferCommit = true;
+      }
+      Rect row = cutTop(body, 26, 4);
+      const bool running = engine().running();
+      if (ui.button(id("transport"), cutLeft(row, 90, 8), running ? L"Stop" : L"Play", !running))
+        engine().command(Command{running ? CommandType::TransportStop : CommandType::TransportPlay, 0, 0});
+      gfx.text(fmt(L"beat %.2f", engine().beatPosition()), row, Font::MonoSmall, th::dim);
+    }
+
+    section(body, L"PRESET FILES");
+    {
+      Rect row = cutTop(body, 26, 6);
+      if (ui.button(id("save2"), cutLeft(row, 150, 8), L"Save as user preset", true)) savePreset();
+      const int prog = inst.program();
+      const bool user = prog >= 0 && prog < inst.presets().size() && !inst.presets().at(prog).factory;
+      const bool armed = ui.time < deleteArmedUntil;
+      if (ui.button(id("deluser"), row, armed ? L"Click again to delete" : L"Delete user preset", false, user)) {
+        if (!armed) {
+          deleteArmedUntil = ui.time + 3;
+        } else {
+          std::string err;
+          deleteArmedUntil = 0;
+          if (inst.presets().removeUser(prog, &err))
+            say(L"Deleted the preset file");
+          else
+            say(L"Couldn't delete: " + W(err), 6);
+        }
+      }
+      gfx.text(inst.presets().userFolder().wstring(), cutTop(body, 18), Font::Tiny, th::faint);
+    }
+  }
+
+  void ciTab(Rect& body) {
+    ci::Responder& r = inst.ci();
+    section(body, L"MIDI-CI RESPONDER");
+    auto kv = [&](const std::wstring& k, const std::wstring& v) {
+      Rect row = cutTop(body, 20);
+      gfx.text(k, row, Font::Small, th::dim);
+      gfx.text(v, row, Font::Mono, th::text, HA::R);
+    };
+    wchar_t muid[32];
+    std::swprintf(muid, 32, L"0x%07X", r.muid());
+    kv(L"MUID", muid);
+    kv(L"Device", L"7D 00 00 · family 0002 · model 0001");
+    kv(L"Peers seen", std::to_wstring(r.peerCount()));
+    kv(L"Messages received", std::to_wstring(r.received()));
+    kv(L"Rejected (NAK)", std::to_wstring(r.rejected()));
+    kv(L"Subscribers: parameters", std::to_wstring(r.subscriberCount("X-ParamValues")));
+    kv(L"Subscribers: patch", std::to_wstring(r.subscriberCount("X-Patch")));
+    kv(L"Subscribers: program list", std::to_wstring(r.subscriberCount("ProgramList")));
+    if (sv.midi) kv(L"Transport", sv.midi->backendName());
+
+    section(body, L"PROFILES");
+    static const wchar_t* names[] = {L"MPE (lower zone)", L"Hardware macro knobs", L"Follow MIDI clock"};
+    for (int i = 0; i < 3; ++i) {
+      Rect row = cutTop(body, 26, 4);
+      const bool on = inst.profileOn(size_t(i));
+      if (ui.chip(id("ciprof", uint64_t(i)), cutLeft(row, 200, 8), names[i], on, th::ci))
+        inst.setProfileFromUi(size_t(i), !on);
+      gfx.text(on ? L"enabled" : L"disabled", row, Font::Small, on ? th::ok : th::faint, HA::R);
+    }
+
+    section(body, L"PROPERTY EXCHANGE RESOURCES");
+    for (const wchar_t* res : {L"ResourceList", L"DeviceInfo", L"ChannelList", L"ProgramList", L"ChCtrlList",
+                               L"X-ModuleCatalog", L"X-Patch", L"X-ParamValues"})
+      gfx.text(res, cutTop(body, 17), Font::MonoSmall, th::dim);
+
+    section(body, L"TRAFFIC");
+    const auto log = inst.ciLog();
+    if (log.empty()) gfx.text(L"Nothing yet. A MIDI-CI initiator will show up here.", cutTop(body, 18), Font::Small, th::faint);
+    const size_t first = log.size() > 60 ? log.size() - 60 : 0;
+    for (size_t i = log.size(); i-- > first;) {
+      const auto& e = log[i];
+      Rect row = cutTop(body, 18);
+      gfx.text(e.outgoing ? L"→" : L"←", Rect{row.x, row.y, 14, row.h}, Font::Small,
+               e.outgoing ? th::copper : th::ci);
+      wchar_t pre[32];
+      std::swprintf(pre, 32, L"%02X  %07X", e.subId2, e.peerMuid);
+      gfx.text(pre, Rect{row.x + 16, row.y, 92, row.h}, Font::MonoSmall, th::faint);
+      gfx.text(W(e.text), Rect{row.x + 110, row.y, row.w - 110, row.h}, Font::Small, th::dim);
+    }
+  }
+
+  // ---------------------------------------------------------------- bottom
+  void drawBottom(Rect r) {
+    gfx.fill(r, th::panel);
+    gfx.line(r.x, r.y + 0.5f, r.r(), r.y + 0.5f, th::border);
+    Rect macros = cutTop(r, 78).inset(14, 6);
+    drawMacros(macros);
+    drawKeyboard(r.inset(14, 4));
+  }
+
+  void drawMacros(Rect r) {
+    const Patch& p = patch();
+    Rect head = cutLeft(r, 92, 8);
+    gfx.text(L"MACROS", Rect{head.x, head.y + 4, head.w, 16}, Font::Header, th::dim);
+    const int page = engine().macroPage();
+    static const std::vector<std::wstring> pages = {L"1-8", L"9-16"};
+    const int pick = ui.segmented(id("page"), Rect{head.x, head.y + 26, 84, 22}, pages, page);
+    if (pick >= 0 && pick != page) engine().command(Command{CommandType::SetMacroPage, pick, 0});
+    if (ui.isHot(id("page") ^ 0x1000) || ui.isHot(id("page") ^ 0x1001))
+      ui.tooltip(L"Which eight macros the hardware knobs (CC 16-23) control; CC 24 flips it too");
+    const float w = r.w / float(kMacroCount);
+    for (int i = 0; i < kMacroCount; ++i) {
+      Rect c{r.x + w * float(i), r.y, w, r.h};
+      const bool onPage = (i / 8) == page;
+      if (onPage) gfx.fill(Rect{c.x + 4, c.b() - 2, c.w - 8, 2}, alpha(th::copper, 0.6f));
+      float v = engine().macro(i);
+      const bool picked = engine().macroPickedUp(i);
+      if (ui.knob(id("macro", uint64_t(i)), c.x + c.w * 0.5f, c.y + 22, 16, v, 0, th::copper, !picked))
+        inst.setMacro(i, v);
+      const std::string& nm = p.macroNames[size_t(i)];
+      gfx.text(nm.empty() ? L"M" + std::to_wstring(i + 1) : W(nm), Rect{c.x, c.y + 42, c.w, 14}, Font::Tiny,
+               nm.empty() ? th::faint : th::dim, HA::C);
+      gfx.text(fmt(L"%.0f", v * 100), Rect{c.x, c.y + 55, c.w, 12}, Font::Tiny, th::faint, HA::C);
+      if (ui.isHot(id("macro", uint64_t(i))) && !picked)
+        ui.tooltip(L"Waiting for the hardware knob to reach this value (pickup)");
+    }
+  }
+
+  void drawKeyboard(Rect r) {
+    Rect info = cutLeft(r, 92, 8);
+    gfx.text(L"KEYS", Rect{info.x, info.y + 4, info.w, 16}, Font::Header, th::dim);
+    gfx.text(L"Octave " + std::to_wstring(kbBase / 12 - 1), Rect{info.x, info.y + 24, info.w, 14}, Font::Small,
+             th::faint);
+    gfx.text(L"Z X shift", Rect{info.x, info.y + 40, info.w, 14}, Font::Tiny, th::faint);
+    gfx.text(engine().mpe() ? L"MPE on" : L"MIDI 2.0", Rect{info.x, info.y + 54, info.w, 14}, Font::Tiny, th::ci);
+
+    const int first = kbBase - 12, last = kbBase + 36;  // four octaves around the PC-key octave
+    int whites = 0;
+    for (int n = first; n <= last; ++n)
+      if (!isBlackKey(n)) ++whites;
+    const float ww = r.w / float(whites);
+    std::vector<std::pair<int, Rect>> keys;
+    int wi = 0;
+    for (int n = first; n <= last; ++n) {
+      if (isBlackKey(n)) continue;
+      keys.push_back({n, Rect{r.x + float(wi) * ww, r.y, ww - 1, r.h}});
+      ++wi;
+    }
+    wi = 0;
+    for (int n = first; n <= last; ++n) {
+      if (isBlackKey(n)) {
+        keys.push_back({n, Rect{r.x + float(wi) * ww - ww * 0.32f, r.y, ww * 0.64f, r.h * 0.6f}});
+      } else {
+        ++wi;
+      }
+    }
+    const uint64_t kid = id("keyboard");
+    ui.hit(kid, r);
+    // Black keys are drawn last, so test them first.
+    auto noteAt = [&](float x, float y) {
+      for (auto it = keys.rbegin(); it != keys.rend(); ++it)
+        if (it->second.contains(x, y)) return it->first;
+      return -1;
+    };
+    if (ui.pressedOn(kid)) {
+      const int n = noteAt(ui.in.mx, ui.in.my);
+      if (n >= 0 && n <= 127) {
+        Rect kr;
+        for (auto& k : keys)
+          if (k.first == n) kr = k.second;
+        const float vel = std::clamp(0.3f + 0.7f * (ui.in.my - kr.y) / kr.h, 0.05f, 1.f);
+        mouseNote = n;
+        mouseNoteX = ui.in.mx;
+        mouseNoteY = ui.in.my;
+        inst.receiveUmp(m2NoteOn(0, uint8_t(n), uint16_t(vel * 65535)));
+      }
+    }
+    if (mouseNote >= 0 && ui.isActive(kid) && ui.in.down) {
+      // Per-note expression: up = pressure, sideways = per-note pitch (2 semitones per key width).
+      const float pressure = std::clamp((mouseNoteY - ui.in.my) / 60.f, 0.f, 1.f);
+      const float semis = std::clamp((ui.in.mx - mouseNoteX) / ww * 2.f, -48.f, 48.f);
+      inst.receiveUmp(m2PolyPressure(0, uint8_t(mouseNote), fromUnit(pressure)));
+      inst.receiveUmp(m2PerNoteBend(0, uint8_t(mouseNote), fromBipolar(semis / 48.f)));
+      ui.cursor = IDC_SIZEALL;
+    }
+    if (mouseNote >= 0 && (!ui.in.down || ui.in.released)) {
+      inst.receiveUmp(m2PerNoteBend(0, uint8_t(mouseNote), fromBipolar(0)));
+      inst.receiveUmp(m2NoteOff(0, uint8_t(mouseNote)));
+      mouseNote = -1;
+    }
+
+    for (const auto& [n, kr] : keys) {
+      const bool held = engine().noteHeld(n);
+      const bool black = isBlackKey(n);
+      Color c = black ? rgb(0x1B1F27) : rgb(0xC9CED8);
+      if (held) c = black ? th::copper : mix(c, th::copper, 0.7f);
+      gfx.fillRound(kr, 3, c);
+      if (!black) gfx.strokeRound(kr, 3, th::border);
+      if (n % 12 == 0 && !black)
+        gfx.text(L"C" + std::to_wstring(n / 12 - 1), Rect{kr.x, kr.b() - 16, kr.w, 14}, Font::Tiny, th::faint, HA::C);
+      if (n >= kbBase && n <= kbBase + 12 && !black)
+        gfx.fill(Rect{kr.x + kr.w * 0.5f - 2, kr.b() - 22, 4, 4}, alpha(th::copper, 0.7f));
+    }
+  }
+
+  void drawToast(Rect canvas) {
+    const std::wstring msg = !toast.empty() && ui.time < toastUntil ? toast : std::wstring();
+    if (msg.empty()) return;
+    const float w = std::min(canvas.w - 40, gfx.textWidth(msg, Font::Normal) + 32);
+    Rect t{canvas.x + (canvas.w - w) * 0.5f, canvas.y + 14, w, 32};
+    gfx.fillRound(t, 6, th::panelHi);
+    gfx.strokeRound(t, 6, alpha(th::copper, 0.7f));
+    gfx.text(msg, t.inset(16, 0), Font::Normal, th::text, HA::C);
+  }
+
+  // ---------------------------------------------------------------- input
+  void mouseAt(LPARAM lp, WPARAM wp) {
+    ui.in.mx = toDip(GET_X_LPARAM(lp));
+    ui.in.my = toDip(GET_Y_LPARAM(lp));
+    ui.in.shift = (wp & MK_SHIFT) != 0;
+    ui.in.ctrl = (wp & MK_CONTROL) != 0;
+  }
+
+  void keyboardNote(int note, bool on) {
+    if (note < 0 || note > 127) return;
+    inst.receiveUmp(on ? m2NoteOn(0, uint8_t(note), uint16_t(0.75f * 65535)) : m2NoteOff(0, uint8_t(note)));
+  }
+
+  void releaseAllKeys() {
+    for (int& n : pcNote)
+      if (n >= 0) {
+        keyboardNote(n, false);
+        n = -1;
+      }
+    if (mouseNote >= 0) {
+      keyboardNote(mouseNote, false);
+      mouseNote = -1;
+    }
+  }
+
+  bool keyDown(WPARAM wp, LPARAM lp) {
+    if (edit.active) {
+      if (wp == VK_RETURN) {
+        edit.active = false;
+        if (edit.commit) edit.commit(edit.text);
+      } else if (wp == VK_ESCAPE) {
+        edit.active = false;
+      }
+      return true;
+    }
+    if (wp == VK_ESCAPE) {
+      drag = Drag::None;
+      detachedCable = -1;
+      selectedCable = -1;
+      return true;
+    }
+    const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+    if (ctrl && wp == 'S') {
+      savePreset();
+      return true;
+    }
+    if (wp == VK_DELETE || wp == VK_BACK) {
+      deleteSelection();
+      return true;
+    }
+    if (lp & (1 << 30)) return true;  // auto-repeat never retriggers
+    if (ctrl || GetKeyState(VK_MENU) < 0) return false;
+    const int off = pcKeyOffset(wp);
+    if (off >= 0 && wp < 256 && pcNote[wp] < 0) {
+      const int note = kbBase + off;
+      if (note <= 127) {
+        keyboardNote(note, true);
+        pcNote[wp] = note;
+      }
+    } else if (wp == 'Z' && kbBase >= 24) {
+      kbBase -= 12;
+    } else if (wp == 'X' && kbBase + 36 <= 127) {
+      kbBase += 12;
+    }
+    return true;
+  }
+
+  LRESULT handle(UINT msg, WPARAM wp, LPARAM lp) {
+    const bool inputOk = !testMode;
+    switch (msg) {
+      case WM_SIZE:
+        if (rt) rt->Resize(D2D1::SizeU(LOWORD(lp), HIWORD(lp)));
+        if (sizeMoving) render();
+        return 0;
+      case WM_DPICHANGED: {
+        dpi = HIWORD(wp);
+        if (rt) rt->SetDpi(float(dpi), float(dpi));
+        const RECT* s = reinterpret_cast<const RECT*>(lp);
+        SetWindowPos(hwnd, nullptr, s->left, s->top, s->right - s->left, s->bottom - s->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+      }
+      case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        const UINT d = hwnd ? GetDpiForWindow(hwnd) : dpi;
+        RECT r{0, 0, LONG(kMinW * float(d) / 96.f), LONG(kMinH * float(d) / 96.f)};
+        AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, d);
+        mmi->ptMinTrackSize.x = r.right - r.left;
+        mmi->ptMinTrackSize.y = r.bottom - r.top;
+        return 0;
+      }
+      case WM_ENTERSIZEMOVE:
+        sizeMoving = true;
+        SetTimer(hwnd, 1, 16, nullptr);
+        return 0;
+      case WM_EXITSIZEMOVE:
+        sizeMoving = false;
+        KillTimer(hwnd, 1);
+        return 0;
+      case WM_TIMER:
+        if (sizeMoving) render();
+        return 0;
+      case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (sizeMoving) render();
+        return 0;
+      }
+      case WM_ERASEBKGND: return 1;
+      case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+          SetCursor(LoadCursorW(nullptr, ui.cursor));
+          return TRUE;
+        }
+        break;
+      case WM_MOUSEMOVE:
+        if (inputOk) mouseAt(lp, wp);
+        return 0;
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONDBLCLK:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        SetCapture(hwnd);
+        SetFocus(hwnd);
+        if (edit.active) {  // clicking elsewhere keeps the edit
+          edit.active = false;
+          if (edit.commit) edit.commit(edit.text);
+        }
+        ui.in.down = true;
+        ui.in.pressed = true;
+        if (msg == WM_LBUTTONDBLCLK) ui.in.dbl = true;
+        return 0;
+      case WM_LBUTTONUP:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        ui.in.down = false;
+        ui.in.released = true;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        return 0;
+      case WM_RBUTTONDOWN:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        ui.in.rpressed = true;
+        return 0;
+      case WM_CAPTURECHANGED:
+        if (ui.in.down) {
+          ui.in.down = false;
+          ui.in.released = true;
+        }
+        return 0;
+      case WM_MOUSEWHEEL: {
+        if (!inputOk) return 0;
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &p);
+        ui.in.mx = toDip(p.x);
+        ui.in.my = toDip(p.y);
+        ui.in.shift = (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0;
+        ui.in.ctrl = (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) != 0;
+        ui.in.wheel += float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+        return 0;
+      }
+      case WM_KEYDOWN:
+        if (!inputOk) return 0;
+        ui.in.shift = GetKeyState(VK_SHIFT) < 0;
+        ui.in.ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (keyDown(wp, lp)) return 0;
+        break;
+      case WM_CHAR:
+        if (edit.active) {
+          if (wp == 8) {
+            if (!edit.text.empty()) edit.text.pop_back();
+          } else if (wp >= 32 && edit.text.size() < 48) {
+            edit.text.push_back(wchar_t(wp));
+          }
+        }
+        return 0;
+      case WM_KEYUP:
+        if (!inputOk) return 0;
+        ui.in.shift = GetKeyState(VK_SHIFT) < 0;
+        ui.in.ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (wp < 256 && pcNote[wp] >= 0) {
+          keyboardNote(pcNote[wp], false);
+          pcNote[wp] = -1;
+        }
+        return 0;
+      case WM_KILLFOCUS:
+        releaseAllKeys();
+        return 0;
+      case WM_CLOSE:
+        releaseAllKeys();
+        DestroyWindow(hwnd);
+        return 0;
+      case WM_DESTROY:
+        discardTarget();
+        hwnd = nullptr;
+        PostQuitMessage(exitCode);
+        return 0;
+      default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+
+  static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    Impl* self = nullptr;
+    if (msg == WM_NCCREATE) {
+      self = static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+      SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+      self->hwnd = h;
+    } else {
+      self = reinterpret_cast<Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    }
+    if (self && self->hwnd) return self->handle(msg, wp, lp);
+    return DefWindowProcW(h, msg, wp, lp);
+  }
+};
+
+AppWindow::AppWindow(AppServices services) : impl_(std::make_unique<Impl>(std::move(services))) {}
+
+AppWindow::~AppWindow() {
+  if (impl_->hwnd) {
+    SetWindowLongPtrW(impl_->hwnd, GWLP_USERDATA, 0);
+    DestroyWindow(impl_->hwnd);
+  }
+  impl_->discardTarget();
+  if (impl_->comInit) CoUninitialize();
+}
+
+bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions& test) {
+  Impl& d = *impl_;
+  d.comInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+  if (!d.gfx.init()) return false;
+  d.test = test;
+  d.testMode = !test.screenshotPath.empty();
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_DBLCLKS;
+  wc.lpfnWndProc = &Impl::wndProc;
+  wc.hInstance = instance;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+  if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  wc.lpszClassName = kClassName;
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+  if (!CreateWindowExW(0, kClassName, L"Alembic", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, nullptr,
+                       nullptr, instance, &d))
+    return false;
+  HWND hwnd = d.hwnd;
+  d.dpi = GetDpiForWindow(hwnd);
+  BOOL dark = TRUE;
+  DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
+
+  const float s = float(d.dpi) / 96.f;
+  RECT wr{0, 0, LONG(kDesignW * s), LONG(kDesignH * s)};
+  AdjustWindowRectExForDpi(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0, d.dpi);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+  const RECT& work = mi.rcWork;
+  const int workW = work.right - work.left, workH = work.bottom - work.top;
+  const int ww = std::min<int>(wr.right - wr.left, workW), wh = std::min<int>(wr.bottom - wr.top, workH);
+  SetWindowPos(hwnd, nullptr, work.left + (workW - ww) / 2, work.top + (workH - wh) / 2, ww, wh,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+
+  d.lastFrameTime = double(nowMicros()) / 1e6;
+  d.ui.time = d.lastFrameTime;
+  if (d.testMode) {
+    // Lay the canvas out for the capture size, select what was asked and play a chord so meters move.
+    d.canvasRect = Rect{kPaletteW, kTopH, float(test.width) - kPaletteW - kInspectorW, float(test.height) - kTopH - kBottomH};
+    d.fitView();
+    d.tab = std::clamp(test.tab, 0, 2);
+    if (!test.select.empty()) d.selected = test.select;
+    if (test.playChord)
+      for (int n : {48, 55, 60, 64}) d.keyboardNote(n, true);
+  }
+  if (!d.sv.startupMessage.empty()) d.say(d.sv.startupMessage, 6);
+  ShowWindow(hwnd, d.testMode ? SW_SHOWNOACTIVATE : showCommand);
+  UpdateWindow(hwnd);
+  return true;
+}
+
+int AppWindow::run() {
+  Impl& d = *impl_;
+  MSG msg{};
+  bool fitted = false;
+  for (;;) {
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_QUIT) return int(msg.wParam);
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    if (!d.hwnd) {
+      WaitMessage();
+      continue;
+    }
+    if (IsIconic(d.hwnd)) {
+      d.update();  // keep MIDI-CI and the engine's queues moving
+      MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+      continue;
+    }
+    d.render();
+    if (!fitted && !d.testMode && d.framesRendered == 2) {
+      d.fitView();  // the canvas size is known after the first frame
+      fitted = true;
+    }
+    if (FAILED(DwmFlush())) Sleep(8);
+  }
+}
+
+}  // namespace alembic::win

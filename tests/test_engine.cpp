@@ -1,0 +1,424 @@
+// Engine: patch compile, voice allocation, MIDI 2.0 / 1.0 handling, macros,
+// clock, hot recompiles and patch serialisation.
+#include <cmath>
+
+#include "core/engine.h"
+#include "core/patch.h"
+#include "test_main.h"
+
+using namespace alembic;
+
+namespace {
+
+constexpr float kSr = 48000;
+
+struct PatchBuilder {
+  Patch p;
+  PatchBuilder& mod(const char* id, const char* type, std::map<std::string, float> params = {}, bool global = false) {
+    PatchModule m;
+    m.id = id;
+    m.type = type;
+    m.params = std::move(params);
+    m.global = global;
+    p.modules.push_back(std::move(m));
+    return *this;
+  }
+  PatchBuilder& cable(const char* fm, const char* fp, const char* tm, const char* tp) {
+    p.cables.push_back(Cable{{fm, fp}, {tm, tp}});
+    return *this;
+  }
+  PatchBuilder& route(const char* fm, const char* fp, const char* tm, const char* param, float depth) {
+    p.mods.push_back(ModRoute{{fm, fp}, {tm, param}, depth});
+    return *this;
+  }
+};
+
+// Sine -> VCA (ADSR) -> Voice Out -> Output, with an analyzer on the voice sum.
+Patch sinePatch(int poly = 4, VoiceMode mode = VoiceMode::Poly) {
+  PatchBuilder b;
+  b.p.polyphony = poly;
+  b.p.voiceMode = mode;
+  b.mod("osc", "osc.basic", {{"wave", 0}})
+      .mod("env", "env.adsr", {{"a", 0.002f}, {"d", 0.05f}, {"s", 1.f}, {"r", 0.03f}})
+      .mod("vca", "util.vca")
+      .mod("vo", "io.voice", {{"level", 1.f}, {"spread", 0.f}})
+      .mod("out", "io.out", {{"vol", 0.f}, {"clip", 0}})
+      .mod("tuner", "io.analyzer")
+      .cable("osc", "out", "vca", "in")
+      .cable("env", "env", "vca", "cv")
+      .cable("vca", "out", "vo", "in")
+      .cable("vo", "l", "out", "l")
+      .cable("vo", "r", "out", "r")
+      .cable("vca", "out", "tuner", "in");
+  return b.p;
+}
+
+struct Rig {
+  Engine e;
+  std::vector<float> l, r;
+  explicit Rig(const Patch& p) {
+    e.prepare(kSr, 512);
+    e.loadPatch(p);
+  }
+  // Renders `seconds`; returns peak |L|.
+  float run(float seconds) {
+    const int total = int(seconds * kSr);
+    float peak = 0;
+    l.assign(256, 0);
+    r.assign(256, 0);
+    for (int done = 0; done < total; done += 256) {
+      const int n = std::min(256, total - done);
+      e.process(l.data(), r.data(), n);
+      for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(l[size_t(i)]) || !std::isfinite(r[size_t(i)])) return -1;
+        peak = std::max(peak, std::fabs(l[size_t(i)]));
+      }
+      e.collectGarbage();
+    }
+    return peak;
+  }
+  void on(int note, int ch = 0, uint16_t vel = 0xC000) { e.sendUmp(m2NoteOn(uint8_t(ch), uint8_t(note), vel)); }
+  void off(int note, int ch = 0) { e.sendUmp(m2NoteOff(uint8_t(ch), uint8_t(note))); }
+};
+
+int activeLanes(const Engine& e) {
+  int n = 0;
+  for (int i = 0; i < kMaxLanes; ++i) n += e.laneView(i).active ? 1 : 0;
+  return n;
+}
+
+float noteHz(float note) { return 440.f * std::exp2((note - 69.f) / 12.f); }
+float lanePitchHz(const Engine& e, int lane) { return voctToHz(e.laneView(lane).pitchVoct); }
+
+}  // namespace
+
+TEST(engine_is_silent_without_notes) {
+  Rig rig(sinePatch());
+  CHECK(rig.run(0.2f) < 1e-6f);
+  CHECK(rig.e.activeVoices() == 0);
+}
+
+TEST(engine_note_sounds_at_the_right_pitch_and_frees_its_voice) {
+  Rig rig(sinePatch());
+  rig.on(69);
+  const float peak = rig.run(0.5f);
+  CHECK_MSG(peak > 0.3f, "peak %g", peak);
+  CHECK(rig.e.activeVoices() == 1);
+  CHECK(rig.e.noteHeld(69));
+  const float hz = rig.e.readout("tuner", 0);
+  CHECK_MSG(std::fabs(hz - 440.f) < 2.f, "tuner %g Hz", hz);
+  rig.off(69);
+  rig.run(0.3f);
+  CHECK(!rig.e.noteHeld(69));
+  CHECK_MSG(rig.e.activeVoices() == 0, "voices %d", rig.e.activeVoices());
+  CHECK(rig.run(0.05f) < 1e-5f);
+}
+
+TEST(engine_polyphony_limit_and_stealing) {
+  Rig rig(sinePatch(4));
+  for (int n : {60, 62, 64, 65, 67, 69}) rig.on(n);
+  rig.run(0.1f);
+  CHECK(rig.e.activeVoices() == 4);
+  // The two oldest notes were stolen.
+  CHECK(!rig.e.noteHeld(60));
+  CHECK(!rig.e.noteHeld(62));
+  CHECK(rig.e.noteHeld(69));
+}
+
+TEST(engine_short_note_still_opens_the_gate) {
+  Rig rig(sinePatch());
+  rig.on(60);
+  rig.off(60);  // same block
+  const float peak = rig.run(0.05f);
+  CHECK_MSG(peak > 0.01f, "peak %g", peak);
+}
+
+TEST(engine_midi2_per_note_bend_moves_one_note_only) {
+  Rig rig(sinePatch());
+  rig.on(60);
+  rig.on(64);
+  rig.run(0.05f);
+  rig.e.sendUmp(m2PerNoteBend(0, 64, fromBipolar(1.f / 48.f)));  // +1 semitone of 48
+  rig.run(0.05f);
+  int l60 = -1, l64 = -1;
+  for (int i = 0; i < 4; ++i) {
+    if (rig.e.laneView(i).note == 60 && rig.e.laneView(i).active) l60 = i;
+    if (rig.e.laneView(i).note == 64 && rig.e.laneView(i).active) l64 = i;
+  }
+  CHECK(l60 >= 0 && l64 >= 0);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, l60) - noteHz(60)) < 0.5f, "%g", lanePitchHz(rig.e, l60));
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, l64) - noteHz(65)) < 0.5f, "%g", lanePitchHz(rig.e, l64));
+}
+
+TEST(engine_midi2_pitch_attribute_and_registered_pitch) {
+  Rig rig(sinePatch());
+  // Note 60 with attribute type 3: pitch 7.9 = 60.5 semitones.
+  rig.e.sendUmp(m2NoteOn(0, 60, 0xC000, 3, uint16_t(60 * 512 + 256)));
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(60.5f)) < 0.5f, "%g", lanePitchHz(rig.e, 0));
+  // Registered per-note controller #3 (pitch 7.25) retunes it to 62.25.
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 3, uint32_t(62.25 * 33554432.0)));
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(62.25f)) < 0.5f, "%g", lanePitchHz(rig.e, 0));
+  // Per-note management reset (S) restores the note number's pitch.
+  rig.e.sendUmp(m2PerNoteMgmt(0, 60, false, true));
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(60)) < 0.5f, "%g", lanePitchHz(rig.e, 0));
+}
+
+TEST(engine_midi2_pressure_and_timbre_per_note) {
+  Rig rig(sinePatch());
+  rig.on(60);
+  rig.on(67);
+  rig.run(0.02f);
+  rig.e.sendUmp(m2PolyPressure(0, 67, 0xFFFFFFFFu));
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 67, 74, 0x20000000u));
+  rig.run(0.05f);
+  for (int i = 0; i < 2; ++i) {
+    const auto v = rig.e.laneView(i);
+    if (v.note == 67) {
+      CHECK_MSG(v.pressure > 0.99f, "%g", v.pressure);
+      CHECK_MSG(std::fabs(v.timbre - 0.125f) < 0.01f, "%g", v.timbre);
+    } else {
+      CHECK(v.pressure < 0.01f);
+      CHECK(std::fabs(v.timbre - 0.5f) < 0.01f);
+    }
+  }
+}
+
+TEST(engine_midi1_bytes_play_too) {
+  Rig rig(sinePatch());
+  Midi1ToUmp conv;
+  auto feed = [&](std::initializer_list<uint8_t> bytes) {
+    for (uint8_t b : bytes) conv.feed(b, 0, 0, [&](const Ump& u) { rig.e.sendUmp(u); });
+  };
+  feed({0x90, 69, 100});
+  CHECK(rig.run(0.1f) > 0.2f);
+  feed({0xE0, 0x7F, 0x7F});  // bend up 2 semitones
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(71)) < 1.f, "%g", lanePitchHz(rig.e, 0));
+  feed({0xB0, 101, 0, 0xB0, 100, 0, 0xB0, 6, 12});  // RPN 0: bend range 12
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(81)) < 2.f, "%g", lanePitchHz(rig.e, 0));
+  feed({0x90, 69, 0});  // velocity 0 = note off
+  rig.run(0.3f);
+  CHECK(rig.e.activeVoices() == 0);
+}
+
+TEST(engine_sustain_pedal_holds_notes) {
+  Rig rig(sinePatch());
+  rig.e.sendUmp(m2ControlChange(0, 64, 0xFFFFFFFFu));
+  rig.on(60);
+  rig.run(0.05f);
+  rig.off(60);
+  rig.run(0.3f);
+  CHECK(rig.e.activeVoices() == 1);
+  rig.e.sendUmp(m2ControlChange(0, 64, 0));
+  rig.run(0.3f);
+  CHECK(rig.e.activeVoices() == 0);
+}
+
+TEST(engine_mono_and_legato_note_stack) {
+  for (VoiceMode m : {VoiceMode::Mono, VoiceMode::Legato}) {
+    Rig rig(sinePatch(8, m));
+    rig.on(60);
+    rig.run(0.05f);
+    rig.on(64);
+    rig.run(0.05f);
+    CHECK(rig.e.laneView(0).note == 64);
+    CHECK(activeLanes(rig.e) == 1);
+    rig.off(64);
+    rig.run(0.05f);
+    CHECK(rig.e.laneView(0).note == 60);
+    CHECK(rig.e.laneView(0).gate);
+    rig.off(60);
+    rig.run(0.3f);
+    CHECK(rig.e.activeVoices() == 0);
+  }
+}
+
+TEST(engine_drone_always_sounds) {
+  Rig rig(sinePatch(8, VoiceMode::Drone));
+  CHECK(rig.run(0.2f) > 0.2f);
+  rig.on(72);
+  rig.run(0.05f);
+  CHECK(rig.e.laneView(0).note == 72);
+  rig.off(72);
+  CHECK(rig.run(0.3f) > 0.2f);
+}
+
+TEST(engine_mpe_member_channel_bend) {
+  Rig rig(sinePatch());
+  // MPE Configuration Message on the master channel: 15 member channels.
+  rig.e.sendUmp(m2Controller(true, 0, 0, 6, uint32_t(15) << 25));
+  rig.run(0.01f);
+  CHECK(rig.e.mpe());
+  rig.on(60, 1);
+  rig.on(64, 2);
+  rig.run(0.02f);
+  rig.e.sendUmp(m2PitchBend(2, fromBipolar(2.f / 48.f)));  // +2 semitones on channel 2 only
+  rig.run(0.05f);
+  for (int i = 0; i < 2; ++i) {
+    const auto v = rig.e.laneView(i);
+    const float want = v.note == 64 ? noteHz(66) : noteHz(60);
+    CHECK_MSG(std::fabs(voctToHz(v.pitchVoct) - want) < 1.f, "note %d %g", v.note, voctToHz(v.pitchVoct));
+  }
+}
+
+TEST(engine_program_change_is_reported) {
+  Rig rig(sinePatch());
+  rig.e.sendUmp(m2ProgramChange(3, 17, true, 0, 2));
+  rig.run(0.01f);
+  EngineEvent ev;
+  CHECK(rig.e.popEvent(ev));
+  CHECK(ev.type == EventType::ProgramChange && ev.value == 17 && ev.channel == 3 && ev.bank == 2);
+}
+
+TEST(engine_macros_and_knob_pickup) {
+  Rig rig(sinePatch());
+  rig.e.command(Command{CommandType::SetMacro, 0, 0.8f});
+  rig.run(0.01f);
+  CHECK(std::fabs(rig.e.macro(0) - 0.8f) < 1e-6f);
+  // A hardware knob far from 0.8 does not grab the macro ...
+  rig.e.sendUmp(m2ControlChange(0, 16, fromUnit(0.1f)));
+  rig.run(0.01f);
+  CHECK(std::fabs(rig.e.macro(0) - 0.8f) < 1e-6f);
+  CHECK(!rig.e.macroPickedUp(0));
+  // ... until it passes through it, then it follows.
+  rig.e.sendUmp(m2ControlChange(0, 16, fromUnit(0.805f)));
+  rig.e.sendUmp(m2ControlChange(0, 16, fromUnit(0.5f)));
+  rig.run(0.01f);
+  CHECK_MSG(std::fabs(rig.e.macro(0) - 0.5f) < 1e-3f, "%g", rig.e.macro(0));
+  // Page B through the assignable controller bank 1 (macros directly).
+  rig.e.sendUmp(m2Controller(false, 0, 1, 9, fromUnit(0.25f)));
+  rig.run(0.01f);
+  CHECK_MSG(std::fabs(rig.e.macro(9) - 0.25f) < 1e-3f, "%g", rig.e.macro(9));
+}
+
+TEST(engine_modulation_route_moves_a_parameter) {
+  // Macro 1 opens a low-pass on a saw; the voice gets louder/brighter.
+  PatchBuilder b;
+  b.mod("osc", "osc.basic", {{"wave", 2}})
+      .mod("flt", "filt.svf", {{"cutoff", 60.f}, {"cvAmt", 0.f}})
+      .mod("mac", "io.macros")
+      .mod("vo", "io.voice", {{"level", 1.f}, {"spread", 0.f}})
+      .mod("out", "io.out", {{"vol", 0.f}, {"clip", 0}})
+      .cable("osc", "out", "flt", "in")
+      .cable("flt", "lp", "vo", "in")
+      .cable("vo", "l", "out", "l")
+      .cable("vo", "r", "out", "r")
+      .route("mac", "m1", "flt", "cutoff", 1.f);
+  Rig rig(b.p);
+  rig.on(48);
+  const float dark = rig.run(0.2f);
+  rig.e.command(Command{CommandType::SetMacro, 0, 1.f});
+  rig.run(0.05f);
+  const float bright = rig.run(0.2f);
+  CHECK_MSG(bright > dark * 1.5f, "dark %g bright %g", dark, bright);
+}
+
+TEST(engine_recompile_keeps_sound_going) {
+  Rig rig(sinePatch());
+  rig.on(69);
+  rig.run(0.2f);
+  // Add a module and a cable while the note sounds.
+  PatchModule m;
+  m.id = "lfo";
+  m.type = "mod.lfo";
+  rig.e.edit().modules.push_back(m);
+  rig.e.commit();
+  float minPeak = 1;
+  for (int i = 0; i < 10; ++i) minPeak = std::min(minPeak, rig.run(0.01f));
+  CHECK_MSG(minPeak > 0.3f, "dropped to %g", minPeak);
+  CHECK(rig.e.activeVoices() == 1);
+  // Parameter change without a recompile.
+  CHECK(rig.e.setParam("osc", "semi", 12));
+  rig.run(0.2f);
+  const float hz = rig.e.readout("tuner", 0);
+  CHECK_MSG(std::fabs(hz - 880.f) < 4.f, "tuner %g", hz);
+  CHECK(!rig.e.setParam("osc", "nope", 1));
+  CHECK(!rig.e.setParam("nope", "semi", 1));
+}
+
+TEST(engine_feedback_cycle_is_allowed) {
+  PatchBuilder b;
+  b.mod("a", "osc.fbfm")
+      .mod("b", "osc.basic", {{"wave", 0}})
+      .mod("vo", "io.voice")
+      .mod("out", "io.out")
+      .cable("a", "out", "b", "fm")
+      .cable("b", "out", "a", "mod")
+      .cable("a", "out", "vo", "in")
+      .cable("vo", "l", "out", "l");
+  Rig rig(b.p);
+  rig.on(57);
+  const float peak = rig.run(0.3f);
+  CHECK_MSG(peak > 0.01f && peak < 10.f, "%g", peak);
+}
+
+TEST(engine_global_effects_chain_and_voice_sum) {
+  PatchBuilder b;
+  b.mod("ks", "phys.ks")
+      .mod("vo", "io.voice")
+      .mod("dly", "fx.delay", {{"sync", 0}, {"ms", 100}})
+      .mod("rev", "fx.dark")
+      .mod("out", "io.out")
+      .cable("ks", "out", "vo", "in")
+      .cable("vo", "l", "dly", "l")
+      .cable("vo", "r", "dly", "r")
+      .cable("dly", "l", "rev", "l")
+      .cable("dly", "r", "rev", "r")
+      .cable("rev", "l", "out", "l")
+      .cable("rev", "r", "out", "r");
+  Rig rig(b.p);
+  for (int n : {48, 55, 60, 64}) rig.on(n);
+  CHECK(rig.run(0.5f) > 0.05f);
+  for (int n : {48, 55, 60, 64}) rig.off(n);
+  rig.run(1.0f);
+  // The reverb tail outlives the voices.
+  CHECK(rig.e.activeVoices() == 0);
+  CHECK(rig.run(0.1f) > 1e-4f);
+}
+
+TEST(engine_external_midi_clock_sets_tempo) {
+  Rig rig(sinePatch());
+  rig.e.sendUmp(umpSystem(0xFA));
+  // 100 BPM: 24 clocks per beat, one every 25 ms.
+  const int samplesPerClock = int(kSr * 60.f / (100.f * 24.f));
+  std::vector<float> l(static_cast<size_t>(samplesPerClock)), r(static_cast<size_t>(samplesPerClock));
+  for (int i = 0; i < 24 * 8; ++i) {
+    rig.e.sendUmp(umpSystem(0xF8));
+    rig.e.process(l.data(), r.data(), samplesPerClock);
+  }
+  CHECK(rig.e.externalClock());
+  CHECK_MSG(std::fabs(rig.e.tempo() - 100.f) < 3.f, "%g", rig.e.tempo());
+  CHECK_MSG(std::fabs(rig.e.beatPosition() - 8.0) < 0.2, "%g", rig.e.beatPosition());
+  rig.e.sendUmp(umpSystem(0xFC));
+  rig.run(0.01f);
+  CHECK(!rig.e.running());
+}
+
+TEST(patch_json_round_trip_and_sanitize) {
+  Patch p = sinePatch();
+  p.name = "Round trip";
+  p.macros[3] = 0.4f;
+  p.macroNames[3] = "Bright";
+  p.mods.push_back(ModRoute{{"env", "env"}, {"osc", "fine"}, -0.5f});
+  const std::string text = p.toJson().dump(true);
+  std::vector<std::string> problems;
+  Patch q = Patch::fromJson(Json::parse(text), &problems);
+  CHECK(problems.empty());
+  CHECK(q.toJson().dump() == p.toJson().dump());
+  CHECK(q.name == "Round trip" && q.macroNames[3] == "Bright");
+
+  Patch bad = p;
+  bad.modules.push_back(PatchModule{"x", "no.such", 0, 0, false, {}});
+  bad.modules.push_back(PatchModule{"out2", "io.out", 0, 0, false, {}});
+  bad.cables.push_back(Cable{{"osc", "out"}, {"vca", "in"}});  // input already used
+  bad.cables.push_back(Cable{{"osc", "nope"}, {"vo", "pan"}});
+  bad.mods.push_back(ModRoute{{"osc", "out"}, {"vca", "nope"}, 0.5f});
+  bad.modules[0].params["semi"] = 1000;
+  const auto dropped = bad.sanitize();
+  CHECK_MSG(dropped.size() == 5, "%zu", dropped.size());
+  CHECK(bad.modules[0].params["semi"] <= 48);
+}

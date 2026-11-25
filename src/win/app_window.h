@@ -1,0 +1,72 @@
+#pragma once
+// The Alembic window: Win32 + Direct2D, display-paced, immediate-mode UI over
+// the Instrument. Layout (DIPs):
+//
+//   +------------------------------------------------------------------+
+//   | top bar: preset, voice mode, MIDI, audio, meters, profiles, panic |
+//   +----------+-------------------------------------+-----------------+
+//   | module   | patch canvas: cards, jacks, cables, | inspector:      |
+//   | palette  | modulation routes (pan / zoom)      | Module | Patch  |
+//   |          |                                     | | MIDI-CI       |
+//   +----------+-------------------------------------+-----------------+
+//   | 16 macro knobs (two hardware pages)  |  on-screen MPE keyboard    |
+//   +------------------------------------------------------------------+
+//
+// The window runs on the control thread: it calls Instrument::tick() every
+// frame, which is also where MIDI-CI replies are sent.
+
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "win/win_common.h"
+
+namespace alembic {
+class Instrument;
+}
+
+namespace alembic::win {
+
+class MidiIo;
+class AudioOut;
+
+struct AppServices {
+  Instrument* inst = nullptr;
+  MidiIo* midi = nullptr;   // may be null (no MIDI)
+  AudioOut* audio = nullptr;  // may be null (no audio)
+  // Switch devices; main stops/starts audio and saves the choice.
+  std::function<bool(const std::wstring& id, std::wstring* error)> switchAudio;
+  std::function<bool(const std::wstring& id, std::wstring* error)> switchMidi;
+  std::wstring audioId, midiId;   // current selection ("" = default / all inputs)
+  std::wstring startupMessage;    // shown as a toast once (backend, errors)
+  // No audio device: the window renders the engine itself, one block per
+  // frame (screenshot mode, or when the audio device failed to open).
+  bool offlineAudio = false;
+};
+
+// Verification hook: draw N frames and save a PNG (see README).
+struct UiTestOptions {
+  std::wstring screenshotPath;
+  int frames = 20;
+  int width = 1600, height = 960;
+  std::string select;  // module id to select
+  int tab = 0;         // 0 Module, 1 Patch, 2 MIDI-CI
+  bool playChord = false;
+};
+
+class AppWindow {
+ public:
+  explicit AppWindow(AppServices services);
+  ~AppWindow();
+  AppWindow(const AppWindow&) = delete;
+  AppWindow& operator=(const AppWindow&) = delete;
+
+  bool create(HINSTANCE instance, int showCommand, const UiTestOptions& test);
+  int run();  // message loop; returns the exit code
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace alembic::win
