@@ -167,6 +167,34 @@ TEST(engine_midi2_pitch_attribute_and_registered_pitch) {
   CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(60)) < 0.5f, "%g", lanePitchHz(rig.e, 0));
 }
 
+TEST(engine_note_table_tunes_plain_notes_only) {
+  Rig rig(sinePatch());
+  // A quarter-tone table: note n plays 60 + (n - 60) / 2.
+  std::array<float, 128> t{};
+  for (int n = 0; n < 128; ++n) t[size_t(n)] = 60.f + float(n - 60) * 0.5f;
+  rig.e.setNoteTable(t);
+  rig.on(64);
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(lanePitchHz(rig.e, 0) - noteHz(62.f)) < 0.5f, "%g", lanePitchHz(rig.e, 0));
+  // A pitch attribute still wins: the sender already tuned the note.
+  rig.e.sendUmp(m2NoteOn(0, 70, 0xC000, 3, uint16_t(66 * 512 + 256)));
+  rig.run(0.05f);
+  bool seen = false;
+  for (int i = 0; i < kMaxLanes; ++i)
+    if (rig.e.laneView(i).active && rig.e.laneView(i).note == 70) {
+      seen = true;
+      CHECK_MSG(std::fabs(lanePitchHz(rig.e, i) - noteHz(66.5f)) < 0.5f, "%g", lanePitchHz(rig.e, i));
+    }
+  CHECK(seen);
+  // A new table moves the held plain note.
+  for (int n = 0; n < 128; ++n) t[size_t(n)] = float(n);
+  rig.e.setNoteTable(t);
+  rig.run(0.05f);
+  for (int i = 0; i < kMaxLanes; ++i)
+    if (rig.e.laneView(i).active && rig.e.laneView(i).note == 64)
+      CHECK_MSG(std::fabs(lanePitchHz(rig.e, i) - noteHz(64.f)) < 0.5f, "%g", lanePitchHz(rig.e, i));
+}
+
 TEST(engine_midi2_pressure_and_timbre_per_note) {
   Rig rig(sinePatch());
   rig.on(60);

@@ -91,6 +91,13 @@ class Engine {
   void collectGarbage();
   bool popEvent(EngineEvent& e) { return events_.pop(e); }
 
+  // Control thread. The pitch, in 12-EDO semitones, that each MIDI note plays
+  // when no pitch attribute or per-note pitch says otherwise (the tuning;
+  // core/intonation.h fills it). Starts as the identity. The audio thread picks
+  // it up at its next block; held notes move with it.
+  void setNoteTable(const std::array<float, 128>& semis);
+  const std::array<float, 128>& noteTable() const { return tuneWanted_; }
+
   // Any thread.
   bool sendUmp(const Ump& p) { return umpIn_.push(p); }
   bool command(const Command& c) { return commands_.push(c); }
@@ -177,6 +184,12 @@ class Engine {
 
   // Hand-over.
   std::atomic<Plan*> pending_{nullptr};
+  // The note table: the control thread writes tuneMail_ only while tuneReady_
+  // is false; the audio thread copies it out and clears tuneReady_.
+  std::array<float, 128> tuneWanted_{}, tuneMail_{};
+  bool tunePending_ = false;
+  std::atomic<bool> tuneReady_{false};
+  void flushNoteTable();
   std::atomic<uint64_t> activeSerial_{0};
   MpscQueue<Ump, 2048> umpIn_;
   MpscQueue<Command, 256> commands_;
@@ -198,6 +211,7 @@ class Engine {
   bool clockFollow_ = true;
   float mpeBendRange_ = 48.f;
   float perNoteBendRange_ = 48.f;
+  std::array<float, 128> tune_{};  // note -> semitones (audio thread)
   float bendRange_ = 2.f;
   float glide_ = 0.f;
   std::array<float, 16> chBend_{};      // -1..1 per channel

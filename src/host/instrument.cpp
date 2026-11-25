@@ -165,6 +165,7 @@ void Instrument::tick() {
   }
   for (const auto& m : work) ci_->receive(m.source, m.group, m.payload.data(), m.payload.size());
   devices_->tick();
+  syncIntonation();
 
   EngineEvent e;
   while (engine_.popEvent(e)) {
@@ -175,6 +176,83 @@ void Instrument::tick() {
   }
   engine_.collectGarbage();
   notifyChanges(false);
+}
+
+void Instrument::applyIntonation(const intonation::Setting& s) {
+  const intonation::Setting next = intonation::sanitize(s);
+  if (next == intonation_) return;
+  intonation_ = next;
+  ++intonationRevision_;
+  std::array<float, 128> table;
+  intonation::fillTable(intonation_, table);
+  engine_.setNoteTable(table);
+}
+
+void Instrument::setIntonation(const intonation::Setting& s) {
+  const intonation::Setting before = intonation_;
+  applyIntonation(s);
+  if (intonation_ != before) pushPending_ = true;
+}
+
+void Instrument::setIntonationLink(bool on) {
+  if (on == link_) return;
+  link_ = on;
+  haveRemote_ = false;
+  pushOnLink_ = on;
+  ++intonationRevision_;
+  syncIntonation();
+}
+
+void Instrument::syncIntonation() {
+  const RemoteView* v = link_ ? devices_->firstLaunchpad() : nullptr;
+  const Link before = linkState_;
+  if (!v) {
+    linkState_ = link_ ? Link::NoDevice : Link::Off;
+    linkMuid_ = 0;
+    haveRemote_ = false;
+  } else if (!v->scale.isObject()) {
+    linkState_ = Link::Waiting;
+  } else if (!v->scale["tuning"].isNumber()) {
+    linkState_ = Link::OldFirmware;  // firmware from before intonation: nothing to share
+    linkMuid_ = v->muid;
+  } else {
+    intonation::Setting remote;
+    remote.tuningId = v->scale["tuning"].asInt(0);
+    remote.tonic = v->scale["root"].asInt(0);
+    remote.a4Tenths = v->scale["a4Tenths"].asInt(intonation::kA4Default);
+    remote.scale = v->scale["scale"].asInt(0);
+    const bool fresh = !haveRemote_ || v->muid != linkMuid_;
+    linkState_ = Link::Linked;
+    linkMuid_ = v->muid;
+    auto push = [&] {
+      Json m = Json::object();
+      m.set("tuning", Json(intonation_.tuningId));
+      m.set("root", Json(intonation_.tonic));
+      m.set("a4Tenths", Json(intonation_.a4Tenths));
+      m.set("scale", Json(intonation_.scale));
+      // The cached copy shows the new values at once, so the next pass sees
+      // them as the device's and doesn't adopt anything.
+      devices_->changeMembers(v->muid, RemoteDevices::kScale, m);
+      lastRemote_ = intonation_;
+    };
+    if (fresh) {
+      haveRemote_ = true;
+      lastRemote_ = remote;
+      if (pushOnLink_) {
+        if (remote != intonation_) push();
+      } else {
+        applyIntonation(remote);
+      }
+      pushOnLink_ = pushPending_ = false;
+    } else if (pushPending_) {
+      pushPending_ = false;
+      if (remote != intonation_) push();
+    } else if (remote != lastRemote_) {
+      lastRemote_ = remote;
+      applyIntonation(remote);
+    }
+  }
+  if (linkState_ != before) ++intonationRevision_;
 }
 
 bool Instrument::loadProgram(int index) {

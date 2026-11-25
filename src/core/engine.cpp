@@ -137,6 +137,7 @@ Engine::Engine() {
     lanes_.back()->index = i;
   }
   ones_.fill(1.f);
+  for (int n = 0; n < 128; ++n) tune_[size_t(n)] = tuneWanted_[size_t(n)] = float(n);
   knobs_.reset(0.f, 0.02f);
   for (auto& b : macroPicked_) b.store(true);
   prepare(48000, 4096);
@@ -188,6 +189,22 @@ void Engine::publish(std::shared_ptr<Plan> plan) {
 void Engine::collectGarbage() {
   const uint64_t active = activeSerial_.load(std::memory_order_acquire);
   while (plans_.size() > 1 && plans_.front()->serial < active) plans_.pop_front();
+  flushNoteTable();
+}
+
+void Engine::setNoteTable(const std::array<float, 128>& semis) {
+  tuneWanted_ = semis;
+  tunePending_ = true;
+  flushNoteTable();
+}
+
+void Engine::flushNoteTable() {
+  // The mailbox is free once the audio thread has taken the last table; if
+  // not, collectGarbage() tries again.
+  if (!tunePending_ || tuneReady_.load(std::memory_order_acquire)) return;
+  tuneMail_ = tuneWanted_;
+  tunePending_ = false;
+  tuneReady_.store(true, std::memory_order_release);
 }
 
 std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
@@ -412,6 +429,10 @@ void Engine::process(float* left, float* right, int frames) {
   }
   perf_.beginBlock(t0);
 
+  if (tuneReady_.load(std::memory_order_acquire)) {
+    tune_ = tuneMail_;
+    tuneReady_.store(false, std::memory_order_release);
+  }
   if (Plan* p = pending_.exchange(nullptr, std::memory_order_acq_rel)) {
     const bool reconfigure = !cur_ || p->lanes != laneCount_ || p->mode != mode_;
     cur_ = p;
@@ -1030,7 +1051,7 @@ void Engine::handleUmp(const Ump& p) {
 }
 
 float Engine::lanePitchSemis(const Lane& l) const {
-  float semis = l.pitchOverride >= 0 ? l.pitchOverride : float(l.note);
+  float semis = l.pitchOverride >= 0 ? l.pitchOverride : (l.note >= 0 && l.note < 128 ? tune_[size_t(l.note)] : float(l.note));
   semis += l.pnBend * perNoteBendRange_;
   if (mpeOn_) {
     if (l.channel != 0) semis += chBend_[size_t(l.channel)] * mpeBendRange_;
