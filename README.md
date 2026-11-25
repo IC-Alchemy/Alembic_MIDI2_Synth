@@ -23,6 +23,10 @@ goes the other way on everything above it:
 - **And an initiator too.** Alembic finds MIDI-CI devices on its MIDI ports
   and edits them over Property Exchange: a Launchpad Pro MIDI 2.0 running the
   IC-Alchemy firmware gets its scale and pad settings on their own page.
+- **Tuned, not just twelve-tone.** Pico2Seq's library of 29 tunings (equal
+  divisions, just intonation, historical temperaments, the Indian shrutis and
+  xenharmonic systems) with each tuning's own scales. Pick one on the
+  Intonation page and a linked Launchpad follows, and the other way round.
 - **Nothing is wired behind your back.** MIDI reaches a voice only through a
   cable or a modulation route you can see. Adding a module cables the note into
   it (pitch, gate, velocity) as ordinary cables you can pull out or re-route.
@@ -37,10 +41,11 @@ dark glass with a copper accent.
 | Engine | `src/core` | Patch compiler, 32-sample blocks, voice lanes, mod routes, lock-free queues |
 | Modules | `src/core/modules_*.cpp` | 69 types; table below and `alembic-render --modules` |
 | MIDI-CI responder and initiator | `src/ci` | Built on Microsoft's `MidiCiMessage.h` (vendored, MIT) |
+| Intonation | `src/core/intonation.*` | Pico2Seq's tuning library (vendored, MIT, `src/third_party/pico2seq`) and the Launchpad's 61-scale numbering |
 | Instrument | `src/host` | Engine + presets + MIDI-CI; what MIDI, UI and Property Exchange talk to |
 | Windows app | `src/win` | WASAPI, Windows MIDI Services / WinMM in and out, Direct2D editor |
 | Renderer | `src/cli` | `alembic-render`: plays a preset or patch file to a WAV, on any OS |
-| Tests | `tests` | 38 unit tests, a thread test for sanitizers, MIDI2Sound and Launchpad interop |
+| Tests | `tests` | 44 unit tests, a thread test for sanitizers, MIDI2Sound and Launchpad interop |
 
 Twelve factory presets ship in the app, and between them they use every
 module type (a test checks this).
@@ -92,7 +97,7 @@ interop test.
 
 ## Using it
 
-The window has pages along the top; F2 to F8 switch between them.
+The window has pages along the top; F2 to F9 switch between them.
 
 | Page | What it's for |
 |---|---|
@@ -100,6 +105,7 @@ The window has pages along the top; F2 to F8 switch between them.
 | **Expression** | What each note does: pick velocity, pressure, timbre, per-note mod, release velocity or random, and route it to any parameter with a depth. Cables from the note show too and can be unplugged, so velocity can drive a filter instead of the level |
 | **Mod** | Modulators with live scopes, and every route from them and from the 32 macros |
 | **FX** | Effects, dynamics and the output |
+| **Intonation** | The tuning library by family, the tonic, A4 (415 to 466 Hz), and the scales the chosen tuning offers; a circle shows one period with the scale's degrees and the notes you hold, and a list gives each degree in cents. **Link to Launchpad** keeps it and the Launchpad's tuning in step both ways |
 | **Launchpad** | A Launchpad Pro MIDI 2.0's scale (root, scale, octave, layout) and pad settings (velocity, pressure mode and threshold, smoothing, channel) over MIDI-CI, kept in sync both ways |
 | **MIDI-CI** | Alembic's responder, the devices it found with every resource they offer, and the traffic |
 | **Patch** | The node canvas: every module, cable and route, for building patches by hand |
@@ -133,6 +139,15 @@ The window has pages along the top; F2 to F8 switch between them.
 - **Launchpad:** pick the Launchpad (or All inputs) under MIDI; Alembic sends
   MIDI-CI Discovery to every open port that can answer and fills the
   Launchpad page when the firmware replies. **Find devices** asks again.
+- **Intonation:** pick a tuning and the scale moves to the tuning's default if
+  the old one isn't offered. Plain MIDI notes play the chosen pitches: in a
+  twelve-note tuning each key keeps its name and only its pitch moves; in any
+  other tuning consecutive keys are consecutive degrees from the tonic (note
+  60 + tonic). A MIDI 2.0 note that carries its own pitch attribute (the
+  Launchpad over USB) keeps that pitch. With **Link to Launchpad** on, the
+  Launchpad's setting is adopted when it connects, and a change on either side
+  then shows on the other; turning the link on pushes Alembic's setting. The
+  setting and the link are kept in `settings.json`.
 - **Devices:** MIDI and audio pickers in the top bar; the choice is kept in
   `%APPDATA%\Alembic\settings.json`.
 
@@ -142,7 +157,7 @@ Command line:
 Alembic.exe --no-audio --no-midi      the editor alone (it renders the engine itself)
 Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
             [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
-            [--page play|expression|mod|fx|launchpad|ci|patch]
+            [--page play|expression|mod|fx|intonation|launchpad|ci|patch]
 ```
 
 `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
@@ -170,6 +185,11 @@ Launchpad Pro MIDI 2.0 firmware) it reads and subscribes to both, plus
 `X-ScaleList` for the scale names, and edits them from each resource's own
 schema, so a setting the firmware adds later shows up without an Alembic
 change. A Set the device refuses puts its value back on screen.
+
+Firmware with intonation adds `tuning` and `a4Tenths` to `X-ScaleSettings`
+and offers `X-TuningList` (the library, with each tuning's scales). Alembic
+reads it, and while the link is on it sends tuning, root, A4 and scale in one
+Set so the device never sees a tuning with a scale it doesn't offer.
 
 ## Modules and the rpDSP code inside them
 
@@ -274,7 +294,8 @@ memory saver for microcontrollers.
 
 Verified here (Linux and a MinGW cross-build): the unit tests, sanitizer runs,
 the interop test against MIDI2Sound's own MIDI-CI initiator, the interop test
-that drives the Launchpad firmware's own MIDI-CI code, offline renders of every
+that drives the Launchpad firmware's own MIDI-CI code (including the intonation
+link and a pitch-by-pitch check of every tuning against the firmware's), offline renders of every
 preset, and a full link of the Windows app. Not yet run on Windows: the app
 itself (so the new pages have not been seen on screen), WASAPI, both MIDI
 backends, MIDI-CI against hardware, and the Windows MIDI Services build (it

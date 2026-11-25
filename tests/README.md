@@ -57,11 +57,18 @@ cmake -B build -G Ninja -DALEMBIC_LAUNCHPAD_DIR=/path/to/launchpad-pro-MIDI2
 cmake --build build && ctest --test-dir build -R launchpad --output-on-failure
 ```
 
-It checks Discovery, the resource list and schemas (25 scale names, ranges),
+It checks Discovery, the resource list and schemas (25 scale names, or 61 with intonation, and ranges),
 both subscriptions, a Set of the root and the velocity curve reaching the
 firmware's settings, a change on the device arriving through the subscription,
 the "instant" pressure threshold where the firmware offers it, and that a value
 the firmware refuses (channel 17) is put back on screen.
+When the firmware tree has intonation (`src/scales/tuning.c`), it also checks
+that the 61 scales and every tuning's name, default and offered scales match
+Alembic's, that every note's pitch for every tuning, tonic and four A4 values
+agrees with the firmware's MIDI 2.0 pitch attribute (within 1/512 semitone),
+and the intonation link: adopting the device's setting on connect, a change
+from Alembic reaching the firmware, one from the firmware reaching Alembic,
+and turning the link back on pushing Alembic's setting.
 `ALEMBIC_SHOW_LOG=1` prints the whole exchange.
 
 ## Offline renders

@@ -122,6 +122,7 @@ void RemoteDevices::readResourceList(uint32_t muid) {
     v->ready = true;
     v->status.clear();
     if (v->resource(kScaleList)) refresh(muid, kScaleList);
+    if (v->resource(kTuningList)) refresh(muid, kTuningList);
     for (const char* res : {kScale, kPlay}) {
       const RemoteResource* rr = v->resource(res);
       if (!rr) continue;
@@ -147,6 +148,7 @@ void RemoteDevices::absorb(uint32_t muid, const std::string& resource, const std
   if (!err.empty()) return;
   if (resource == kScale && j.isObject()) v->scale = std::move(j);
   else if (resource == kPlay && j.isObject()) v->play = std::move(j);
+  else if (resource == kTuningList && j.isArray()) v->tuningList = std::move(j);
   else if (resource == kScaleList && j.isArray()) {
     v->scaleNames.clear();
     for (const auto& s : j.items()) v->scaleNames.push_back(s.asString("?"));
@@ -165,8 +167,14 @@ bool RemoteDevices::refresh(uint32_t muid, const std::string& resource) {
 }
 
 bool RemoteDevices::change(uint32_t muid, const std::string& resource, const std::string& member, const Json& value) {
+  Json one = Json::object();
+  one.set(member, value);
+  return changeMembers(muid, resource, one);
+}
+
+bool RemoteDevices::changeMembers(uint32_t muid, const std::string& resource, const Json& members) {
   RemoteView* v = find(muid);
-  if (!v) return false;
+  if (!v || !members.isObject()) return false;
   const RemoteResource* rr = v->resource(resource);
   if (!rr || !rr->canSet) return false;
   Json* cached = resource == kScale ? &v->scale : resource == kPlay ? &v->play : nullptr;
@@ -174,7 +182,11 @@ bool RemoteDevices::change(uint32_t muid, const std::string& resource, const std
   if (cached && cached->isObject()) {
     for (const auto& kv : cached->members()) body.set(kv.first, kv.second);
   }
-  body.set(member, value);
+  std::string member;
+  for (const auto& kv : members.members()) {
+    body.set(kv.first, kv.second);
+    member += (member.empty() ? "" : ", ") + kv.first;
+  }
   if (cached) *cached = body;  // show it now
   ++revision_;
   const std::string text = body.dump();

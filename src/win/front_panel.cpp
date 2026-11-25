@@ -1,11 +1,13 @@
 #include "win/front_panel.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 
 #include "host/instrument.h"
+#include "core/intonation.h"
 #include "host/remote_devices.h"
 #include "win/win_common.h"
 
@@ -108,7 +110,7 @@ const NoteSrc kCtlSrcs[] = {{"mod", L"Mod wheel"},   {"breath", L"Breath"},  {"e
 
 // ------------------------------------------------------------------ pages
 const wchar_t* FrontPanel::pageName(int p) {
-  static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Launchpad", L"MIDI-CI", L"Patch"};
+  static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch"};
   return p >= 0 && p < PageCount ? n[p] : L"";
 }
 
@@ -172,7 +174,7 @@ void FrontPanel::drawPageStrip(Rect r) {
   gfx.fill(r, th::panel);
   gfx.line(r.x, r.b() - 0.5f, r.r(), r.b() - 0.5f, th::border);
   Rect row = r.inset(12, 5);
-  const float tabW = 104.f;
+  const float tabW = 96.f;
   for (int p = 0; p < PageCount; ++p) {
     Rect t = cutLeft(row, tabW, 4);
     const uint64_t wid = id("page", uint64_t(p) + 1);
@@ -189,7 +191,7 @@ void FrontPanel::drawPageStrip(Rect r) {
     gfx.text(pageName(p), t, Font::Label, on ? th::text : th::dim, HA::C);
     if (hov) ui.cursor = IDC_HAND;
     if (ui.clickedOn(wid)) page_ = p;
-    if (p == PatchPage && hov) ui.tooltip(L"The node canvas: every module, cable and route (F2..F8 switch pages)");
+    if (p == PatchPage && hov) ui.tooltip(L"The node canvas: every module, cable and route (F2..F9 switch pages)");
   }
   // What the page does, or the armed source.
   if (!armed_.empty()) {
@@ -236,6 +238,7 @@ void FrontPanel::drawPage(Rect r) {
                 },
                 false, L"No effects in this patch.");
       break;
+    case Intonation: drawIntonation(r); break;
     case Launchpad: drawLaunchpad(r); break;
     case Ci: drawCi(r); break;
     default: break;
@@ -1088,11 +1091,25 @@ void FrontPanel::memberRow(Rect& body, const RemoteView& v, const std::string& r
       const int pick = ui.segmented(wid, row, names, cur);
       if (pick >= 0 && pick != cur && canSet) set(Json(pick));
     } else if (member == "scale" && !v.scaleNames.empty()) {
+      // Only the scales the device's current tuning offers (firmware with
+      // intonation refuses the others).
+      std::vector<int> offered;
+      if (res == RemoteDevices::kScale && v.scale["tuning"].isNumber()) {
+        for (int i : intonation::scalesFor(v.scale["tuning"].asInt()))
+          if (size_t(i) < v.scaleNames.size()) offered.push_back(i);
+      } else {
+        for (size_t i = 0; i < v.scaleNames.size(); ++i) offered.push_back(int(i));
+      }
       std::vector<std::wstring> items;
-      for (const auto& s : v.scaleNames) items.push_back(W(s));
-      const std::wstring label2 = cur >= 0 && size_t(cur) < items.size() ? items[size_t(cur)] : std::to_wstring(cur);
-      const int pick = ui.dropdown(wid, cutLeft(row, std::min(row.w, 260.f)), label2, items, cur);
-      if (pick >= 0 && pick != cur && canSet) set(Json(pick));
+      int checked = -1;
+      for (size_t k = 0; k < offered.size(); ++k) {
+        items.push_back(W(v.scaleNames[size_t(offered[k])]));
+        if (offered[k] == cur) checked = int(k);
+      }
+      const std::wstring label2 =
+          cur >= 0 && size_t(cur) < v.scaleNames.size() ? W(v.scaleNames[size_t(cur)]) : std::to_wstring(cur);
+      const int pick = ui.dropdown(wid, cutLeft(row, std::min(row.w, 260.f)), label2, items, checked);
+      if (pick >= 0 && offered[size_t(pick)] != cur && canSet) set(Json(offered[size_t(pick)]));
     } else if (hi - lo <= 7) {
       std::vector<std::wstring> items;
       for (int i = lo; i <= hi; ++i) items.push_back(std::to_wstring(i));
@@ -1204,8 +1221,21 @@ void FrontPanel::drawLaunchpad(Rect r) {
       gfx.text(L"Waiting for its value...", cutTop(body, 20), Font::Small, th::faint);
       return;
     }
-    for (const auto& kv : rr->schema["properties"].members())
+    const bool scaleRes = std::string(res) == RemoteDevices::kScale;
+    const bool tuned = scaleRes && value["tuning"].isNumber();
+    if (tuned) {
+      // Tuning and A4 are chosen on the Intonation page, which shows the whole library.
+      const intonation::TuningInfo t = intonation::tuningInfo(value["tuning"].asInt());
+      Rect row = cutTop(body, 30, 4);
+      gfx.text(L"Intonation", cutLeft(row, 130, 10), Font::Small, th::dim);
+      if (ui.button(id("lpito", v->muid), cutRight(row, 96, 8), L"Choose 26")) page_ = Intonation;
+      gfx.text(W(t.name) + L"  \x00B7  " + W(intonation::a4Text(value["a4Tenths"].asInt(intonation::kA4Default))), row,
+               Font::Bold, th::text);
+    }
+    for (const auto& kv : rr->schema["properties"].members()) {
+      if (tuned && (kv.first == "tuning" || kv.first == "a4Tenths")) continue;
       memberRow(body, *v, res, kv.first, kv.second, value[kv.first], 130);
+    }
     if (!rr->canSet) gfx.text(L"Read only on this device.", cutTop(body, 20), Font::Small, th::faint);
   };
   Rect c1 = cutLeft(view, colW, 12);
@@ -1240,6 +1270,230 @@ void FrontPanel::drawLaunchpad(Rect r) {
   cutTop(body, 6);
   gfx.text(L"Pressure with Instant threshold starts at the first touch,", cutTop(body, 16), Font::Tiny, th::faint);
   gfx.text(L"so a light hold already moves what pressure controls.", cutTop(body, 16), Font::Tiny, th::faint);
+}
+
+// ------------------------------------------------------------------ Intonation
+namespace {
+Color familyColor(intonation::Family f) {
+  switch (f) {
+    case intonation::Family::Equal: return rgb(0x5FD4E6);
+    case intonation::Family::Just: return rgb(0xF2D06B);
+    case intonation::Family::Temperament: return rgb(0xE8A06A);
+    case intonation::Family::Indian: return rgb(0xE45F8C);
+    case intonation::Family::Xeno: return rgb(0xB58CFF);
+  }
+  return th::glass;
+}
+}  // namespace
+
+void FrontPanel::drawIntonation(Rect r) {
+  namespace ito = intonation;
+  const ito::Setting cur = inst.intonation();
+  ito::Setting next = cur;
+  const ito::TuningInfo tun = ito::tuningInfo(cur.tuningId);
+  const Color fam = familyColor(tun.family);
+  Rect view = r.inset(14, 12);
+
+  // ---- the link to a Launchpad
+  {
+    Rect bar = cutTop(view, 44, 12);
+    gfx.fillRound(bar, 6, th::panel);
+    gfx.strokeRound(bar, 6, th::border);
+    Rect b = bar.inset(12, 8);
+    const bool linked = inst.intonationLinked();
+    if (ui.chip(id("itlink"), cutLeft(b, 180, 14), L"Link to Launchpad", linked, th::ci)) inst.setIntonationLink(!linked);
+    if (ui.isHot(id("itlink")))
+      ui.tooltip(L"Linked: Alembic and the Launchpad share one tuning, tonic, A4 and scale; a change on either shows on both");
+    Color dot = th::faint;
+    std::wstring line;
+    switch (inst.linkState()) {
+      case Instrument::Link::Off:
+        line = L"Not linked: this setting is Alembic's alone.";
+        break;
+      case Instrument::Link::NoDevice:
+        line = L"No Launchpad found yet. Alembic plays this setting on its own.";
+        dot = th::warn;
+        break;
+      case Instrument::Link::Waiting:
+        line = L"Reading the Launchpad's scale settings...";
+        dot = th::warn;
+        break;
+      case Instrument::Link::OldFirmware:
+        line = L"This Launchpad's firmware has no intonation yet. Update it to share tunings.";
+        dot = th::bad;
+        break;
+      case Instrument::Link::Linked: {
+        const RemoteView* v = inst.devices().view(inst.linkedDevice());
+        line = L"Linked to " + (v ? W(v->name) + L" on " + host.sourceName(v->source) : std::wstring(L"the Launchpad")) +
+               L". Its Tuning page (button 97) and this page stay in step.";
+        dot = th::ok;
+        break;
+      }
+    }
+    if (inst.linkState() == Instrument::Link::NoDevice && ui.button(id("itfind"), cutRight(b, 130, 8), L"Find devices"))
+      host.findDevices();
+    gfx.fillCircle(b.x + 6, b.cy(), 5, dot);
+    gfx.text(line, Rect{b.x + 18, b.y, b.w - 18, b.h}, Font::Normal, th::text);
+  }
+
+  const float colW = (view.w - 24) / 3.f;
+  Rect c1 = cutLeft(view, colW, 12), c2 = cutLeft(view, colW, 12), c3 = view;
+  for (const Rect& c : {c1, c2, c3}) {
+    gfx.fillRound(c, 6, th::panel);
+    gfx.strokeRound(c, 6, th::border);
+  }
+
+  // ---- the library, by family
+  {
+    Rect body = c1.inset(14, 8);
+    int lastFamily = -1;
+    Rect row;
+    int inRow = 0;
+    const float chipW = (body.w - 6) / 2.f;
+    for (int i = 0; i < ito::tuningCount(); ++i) {
+      const ito::TuningInfo t = ito::tuningAt(i);
+      if (int(t.family) != lastFamily) {
+        lastFamily = int(t.family);
+        std::string n = ito::familyName(t.family);
+        for (auto& ch : n) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        section(body, W(n));
+        inRow = 0;
+      }
+      if (inRow == 0) row = cutTop(body, 24, 4);
+      const Rect chipR = cutLeft(row, chipW, 6);
+      inRow = (inRow + 1) % 2;
+      const uint64_t wid = id("ittun", uint64_t(t.id) + 1);
+      if (ui.chip(wid, chipR, W(t.name), t.id == cur.tuningId, familyColor(t.family))) {
+        next.tuningId = t.id;
+        next.scale = ito::scaleFor(t.id, cur.scale);
+      }
+      if (ui.isHot(wid)) {
+        const std::wstring per = std::to_wstring(t.degrees) + L" degrees per " +
+                                 (t.periodCents == 1200 ? std::wstring(L"octave") : fmt(L"%.1f-cent period", t.periodCents));
+        ui.tooltip(W(t.detail) + (t.detail.empty() ? L"" : L"  \x00B7  ") + per);
+      }
+    }
+  }
+
+  // ---- tonic, reference pitch and scale
+  {
+    Rect body = c2.inset(14, 8);
+    section(body, L"TONIC (1/1)");
+    std::vector<std::wstring> names(kNoteNames, kNoteNames + 12);
+    const int pick = ui.segmented(id("ittonic"), cutTop(body, 28, 4), names, cur.tonic);
+    if (pick >= 0) next.tonic = pick;
+    gfx.text(L"Where 1/1 (Sa) sits. A linked Launchpad uses it as its root.", cutTop(body, 16), Font::Tiny, th::faint);
+
+    section(body, L"REFERENCE PITCH (A4)");
+    Rect steps = cutTop(body, 28, 6);
+    const float bw = 46.f;
+    struct Step {
+      const wchar_t* label;
+      int tenths;
+    };
+    const Step down[] = {{L"\x2212" L"1", -10}, {L"\x2212" L"0.1", -1}}, up[] = {{L"+0.1", 1}, {L"+1", 10}};
+    for (const Step& st : down)
+      if (ui.button(id("ita4", uint64_t(st.tenths + 100)), cutLeft(steps, bw, 4), st.label, false, cur.a4Tenths + st.tenths >= ito::kA4Min))
+        next.a4Tenths = cur.a4Tenths + st.tenths;
+    Rect upR = cutRight(steps, bw * 2 + 4);
+    for (const Step& st : up)
+      if (ui.button(id("ita4", uint64_t(st.tenths + 100)), cutLeft(upR, bw, 4), st.label, false, cur.a4Tenths + st.tenths <= ito::kA4Max))
+        next.a4Tenths = cur.a4Tenths + st.tenths;
+    gfx.fillRound(steps, 4, th::inset);
+    gfx.text(W(ito::a4Text(cur.a4Tenths)), steps, Font::MonoBold, cur.a4Tenths == ito::kA4Default ? th::text : th::glass, HA::C);
+    Rect presets = cutTop(body, 24, 4);
+    const struct {
+      const wchar_t* label;
+      int tenths;
+    } kPresets[] = {{L"415 Baroque", 4150}, {L"432", 4320}, {L"440", 4400}, {L"442", 4420}};
+    const float pw = (presets.w - 12) / 4.f;
+    for (const auto& p : kPresets)
+      if (ui.chip(id("ita4p", uint64_t(p.tenths)), cutLeft(presets, pw, 4), p.label, cur.a4Tenths == p.tenths, th::glass))
+        next.a4Tenths = p.tenths;
+
+    const std::vector<int> scales = ito::scalesFor(cur.tuningId);
+    section(body, L"SCALE  \x00B7  " + std::to_wstring(scales.size()) + L" IN THIS TUNING");
+    const int cols = scales.size() > 12 ? 2 : 1;
+    const float sw = (body.w - float(cols - 1) * 6) / float(cols);
+    const float rowH = scales.size() > 24 ? 21.f : 24.f;
+    Rect srow;
+    for (size_t i = 0; i < scales.size(); ++i) {
+      if (i % size_t(cols) == 0) srow = cutTop(body, rowH, 3);
+      if (srow.b() > c2.b() - 6) break;
+      const ito::ScaleDef& d = ito::scale(scales[i]);
+      if (ui.chip(id("itscale", uint64_t(scales[i]) + 1), cutLeft(srow, sw, 6), W(d.name), scales[i] == cur.scale, fam))
+        next.scale = scales[i];
+    }
+  }
+
+  // ---- one period, drawn as a circle
+  {
+    Rect body = c3.inset(14, 8);
+    section(body, L"ONE PERIOD");
+    const int n = tun.degrees;
+    const double period = tun.periodCents;
+    const std::vector<int> inScale = ito::scaleDegrees(cur);
+    const float side = std::min(body.w, body.h * 0.55f);
+    Rect circ = cutTop(body, side, 8);
+    const float cx = circ.cx(), cy = circ.cy(), rad = side * 0.5f - 18.f;
+    auto at = [&](double cents, float rr) {
+      const float a = float(-kPi / 2 + 2 * kPi * cents / period);
+      return D2D1::Point2F(cx + std::cos(a) * rr, cy + std::sin(a) * rr);
+    };
+    gfx.strokeCircle(cx, cy, rad, th::border, 1.5f);
+    // 12-EDO semitones for reference, outside the ring.
+    for (int k = 0; k * 100.0 < period; ++k) {
+      const auto p0 = at(k * 100.0, rad + 6), p1 = at(k * 100.0, rad + 12);
+      gfx.line(p0.x, p0.y, p1.x, p1.y, k % 12 == 0 ? th::dim : th::faint, 1.f);
+    }
+    // Every degree of the tuning, inside the ring.
+    for (int d = 0; d < n; ++d) {
+      const double c = ito::degreeCents(cur.tuningId, d);
+      const auto p0 = at(c, rad - 8), p1 = at(c, rad);
+      gfx.line(p0.x, p0.y, p1.x, p1.y, alpha(fam, 0.45f), 1.f);
+    }
+    // Notes held now, by degree.
+    std::vector<bool> held(size_t(std::max(n, 1)), false);
+    const int tonicNote = ito::tonicNote(cur);
+    for (int note = 0; note < 128; ++note)
+      if (engine().noteHeld(note)) held[size_t(((note - tonicNote) % n + n) % n)] = true;
+    // The scale's degrees, as dots on the ring.
+    for (int d : inScale) {
+      const auto p = at(ito::degreeCents(cur.tuningId, d), rad);
+      const bool tonic = d == 0;
+      gfx.fillCircle(p.x, p.y, tonic ? 6.f : 4.5f, tonic ? th::copper : fam);
+    }
+    for (int d = 0; d < n; ++d)
+      if (held[size_t(d)]) {
+        const auto p = at(ito::degreeCents(cur.tuningId, d), rad);
+        gfx.strokeCircle(p.x, p.y, 9.f, th::text, 2.f);
+      }
+    gfx.text(W(tun.shortName), Rect{cx - rad, cy - 26, 2 * rad, 20}, Font::Big, th::text, HA::C);
+    gfx.text(std::to_wstring(n) + (period == 1200 ? L" per octave" : L" per " + fmt(L"%.0f c", period)),
+             Rect{cx - rad, cy - 4, 2 * rad, 16}, Font::Small, th::dim, HA::C);
+    gfx.text(W(ito::scale(cur.scale).name), Rect{cx - rad, cy + 12, 2 * rad, 16}, Font::Small, fam, HA::C);
+
+    // The scale's notes from the tonic: cents, and against 12-EDO.
+    Rect head = cutTop(body, 18);
+    gfx.text(L"degree", cutLeft(head, 60), Font::Tiny, th::faint);
+    gfx.text(L"cents", cutLeft(head, 70), Font::Tiny, th::faint, HA::R);
+    gfx.text(L"note (from tonic " + std::wstring(kNoteNames[cur.tonic]) + L"4)", head, Font::Tiny, th::faint, HA::R);
+    for (int d : inScale) {
+      if (body.h < 16) break;
+      Rect row = cutTop(body, 16);
+      const bool on = held[size_t(d)];
+      gfx.text(std::to_wstring(d), cutLeft(row, 60), Font::MonoSmall, on ? th::text : th::dim);
+      gfx.text(fmt(L"%.1f", ito::degreeCents(cur.tuningId, d)), cutLeft(row, 70), Font::MonoSmall, on ? th::text : th::dim, HA::R);
+      gfx.text(W(ito::noteName(cur, tonicNote + d)), row, Font::MonoSmall, on ? th::text : th::dim, HA::R);
+    }
+    if (body.h > 34) {
+      cutTop(body, 6);
+      gfx.text(L"Plain MIDI notes play these pitches. A note that brings its own", cutTop(body, 14), Font::Tiny, th::faint);
+      gfx.text(L"MIDI 2.0 pitch (the Launchpad over USB) keeps it.", cutTop(body, 14), Font::Tiny, th::faint);
+    }
+  }
+
+  if (next != cur) inst.setIntonation(next);
 }
 
 // ------------------------------------------------------------------ MIDI-CI

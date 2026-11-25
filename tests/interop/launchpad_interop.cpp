@@ -17,6 +17,14 @@
 #include "host/instrument.h"
 #include "launchpad_shim.h"
 
+#ifdef LP_HAS_TUNING
+extern "C" {
+#include "scales/scales.h"
+#include "scales/tuning.h"
+}
+#include <cmath>
+#endif
+
 namespace {
 int failures = 0;
 #define EXPECT(c)                                              \
@@ -89,13 +97,20 @@ int main() {
   EXPECT(v->launchpad);
   EXPECT(v->ready);
   EXPECT(v->status.empty());
-  EXPECT(v->scaleNames.size() == 25);
+#ifdef LP_HAS_TUNING
+  const size_t kScales = 61;
+  const int kTopScale = 60;
+#else
+  const size_t kScales = 25;
+  const int kTopScale = 24;
+#endif
+  EXPECT(v->scaleNames.size() == kScales);
   EXPECT(v->scale["root"].asInt(-1) == lp.root);
   EXPECT(v->scale["layout"].isString());
   EXPECT(v->play["channel"].asInt(-1) == lp.channel + 1);
   EXPECT(v->enumOf("X-PlayOptions", "pressureMode").size() >= 3);
   int lo = -1, hi = -1;
-  EXPECT(v->rangeOf("X-ScaleSettings", "scale", &lo, &hi) && lo == 0 && hi == 24);
+  EXPECT(v->rangeOf("X-ScaleSettings", "scale", &lo, &hi) && lo == 0 && hi == kTopScale);
   EXPECT(lp_pe::subscriptions() == 0x18);  // X-ScaleSettings and X-PlayOptions
   const uint32_t muid = v->muid;
 
@@ -136,6 +151,80 @@ int main() {
   EXPECT(applied == before);
   EXPECT(v->play["channel"].asInt(-1) == lp.channel + 1);
   EXPECT(!v->status.empty());
+
+#ifdef LP_HAS_TUNING
+  namespace ito = alembic::intonation;
+  // The two implementations agree: the firmware's integer maths against
+  // Alembic's (Pico2Seq's floats), for every tuning, tonic and note.
+  {
+    int worst = 0, tonicMismatch = 0, setMismatch = 0;
+    EXPECT(ito::tuningCount() == TUNING_COUNT);
+    for (int i = 0; i < TUNING_COUNT && i < ito::tuningCount(); ++i) {
+      const struct tuning_def& t = TUNINGS[i];
+      const ito::TuningInfo info = ito::tuningAt(i);
+      EXPECT(info.id == t.id && info.name == t.name && info.degrees == t.degrees);
+      EXPECT(ito::defaultScale(t.id) == t.default_scale);
+      for (int sc = 0; sc < SCALE_COUNT; ++sc)
+        if (ito::offers(t.id, sc) != (tuning_offers(&t, uint8_t(sc)) != 0)) ++setMismatch;
+      for (int a4 : {4150, 4400, 4423, 4660})
+        for (int tonic = 0; tonic < 12; ++tonic) {
+          ito::Setting st{t.id, tonic, a4, ito::defaultScale(t.id)};
+          if (ito::tonicNote(st) != tuning_tonic_note(&t, uint8_t(tonic))) ++tonicMismatch;
+          for (int note = 0; note < 128; ++note) {
+            const long mine = std::lround(std::clamp(ito::noteSemitones(st, note) * 512.0, 0.0, 65535.0));
+            const int theirs = tuning_pitch79(t.id, uint8_t(tonic), uint16_t(a4), uint8_t(note));
+            worst = std::max(worst, int(std::labs(mine - theirs)));
+          }
+        }
+    }
+    std::printf("tunings agree: worst pitch difference %d / 512 semitone\n", worst);
+    EXPECT(worst <= 1);
+    EXPECT(tonicMismatch == 0);
+    EXPECT(setMismatch == 0);
+    for (int i = 0; i < SCALE_COUNT; ++i) {
+      const ito::ScaleDef& mine = ito::scale(i);
+      bool same = std::string(mine.name) == SCALES[i].name && mine.count == SCALES[i].n && mine.degrees == SCALES[i].degrees;
+      for (int k = 0; k < mine.count && same; ++k) same = mine.steps[size_t(k)] == SCALES[i].steps[k];
+      EXPECT(same);
+    }
+  }
+
+  // Intonation, linked: Alembic took the Launchpad's setting when it appeared.
+  EXPECT(inst.linkState() == alembic::Instrument::Link::Linked);
+  EXPECT(inst.intonation().tuningId == lp.tuning && inst.intonation().tonic == lp.root &&
+         inst.intonation().scale == lp.scale && inst.intonation().a4Tenths == lp.a4_tenths);
+  EXPECT(devs.view(muid)->tuningList.size() == size_t(TUNING_COUNT));
+
+  // Alembic -> Launchpad: a tuning with a scale only it offers, in one Set.
+  inst.setIntonation(ito::Setting{1, 2, 4420, 33});  // 24-EDO, tonic D, 442.0 Hz, Maqam Bayati
+  pump();
+  EXPECT(lp.tuning == 1 && lp.root == 2 && lp.a4_tenths == 4420 && lp.scale == 33);
+  EXPECT(devs.view(muid)->status.empty());
+  EXPECT(inst.intonation().scale == 33);
+  // In 24-EDO the tonic D is degree 4 above 60, so note 64 plays D and 65 a quarter tone above.
+  EXPECT(ito::tonicNote(inst.intonation()) == 64);
+  EXPECT(std::fabs(inst.engine().noteTable()[64] - 62.f - 12.f * std::log2(442.f / 440.f)) < 1e-3f);
+  EXPECT(std::fabs(inst.engine().noteTable()[65] - inst.engine().noteTable()[64] - 0.5f) < 1e-3f);
+
+  // Launchpad -> Alembic: its Tuning page picks Just Intonation.
+  lp.tuning = 32;
+  lp.scale = settings_scale_for(32, lp.scale);
+  pump();
+  EXPECT(inst.intonation().tuningId == 32 && inst.intonation().scale == lp.scale);
+  EXPECT(std::fabs(inst.engine().noteTable()[66] - (62.f + 3.8631f + 12.f * std::log2(442.f / 440.f))) < 2e-3f);
+
+  // Unlinked: changes stay on each side.
+  inst.setIntonationLink(false);
+  inst.setIntonation(ito::Setting{0, 0, 4400, 0});
+  pump();
+  EXPECT(lp.tuning == 32);
+  EXPECT(inst.linkState() == alembic::Instrument::Link::Off);
+  // Linking again sends Alembic's setting.
+  inst.setIntonationLink(true);
+  pump();
+  EXPECT(lp.tuning == 0 && lp.root == 0 && lp.a4_tenths == 4400 && lp.scale == 0);
+  EXPECT(inst.linkState() == alembic::Instrument::Link::Linked);
+#endif
 
   if (failures || std::getenv("ALEMBIC_SHOW_LOG")) {
     for (const auto& e : inst.ciLog()) std::printf("  %s %s\n", e.outgoing ? ">" : "<", e.text.c_str());
