@@ -51,6 +51,61 @@ Rate Patch::rateOf(const PatchModule& m) const {
   return d->rate;
 }
 
+namespace {
+const char* noteOutputFor(Normal n) {
+  switch (n) {
+    case Normal::Pitch: return "pitch";
+    case Normal::Gate: return "gate";
+    case Normal::Velocity: return "vel";
+    default: return nullptr;
+  }
+}
+}  // namespace
+
+int Patch::wireNoteInputs(const std::string& moduleId) {
+  const PatchModule* m = find(moduleId);
+  if (!m) return 0;
+  const ModuleDef* d = findModule(m->type);
+  if (!d || m->type == "io.note" || m->type == "io.lastnote") return 0;
+  const bool voice = rateOf(*m) == Rate::Voice;
+  const float mx = m->x, my = m->y;
+  int added = 0;
+  for (const auto& in : d->inputs) {
+    const char* out = noteOutputFor(in.normal);
+    if (!out) continue;
+    bool connected = false;
+    for (const auto& c : cables)
+      if (c.to.module == moduleId && c.to.port == in.key) connected = true;
+    if (connected) continue;
+    const char* type = voice ? "io.note" : "io.lastnote";
+    std::string src;
+    for (const auto& pm : modules)
+      if (pm.type == type) src = pm.id;
+    if (src.empty()) {
+      PatchModule nm;
+      nm.type = type;
+      nm.id = uniqueId(voice ? "note" : "lastnote");
+      float left = mx;
+      for (const auto& pm : modules) left = std::min(left, pm.x);
+      nm.x = left - 230;
+      nm.y = voice ? my : my + 200;
+      modules.push_back(nm);
+      src = nm.id;
+    }
+    cables.push_back(Cable{PortRef{src, out}, PortRef{moduleId, in.key}});
+    ++added;
+  }
+  return added;
+}
+
+int Patch::wireAllNoteInputs() {
+  std::vector<std::string> ids;
+  for (const auto& m : modules) ids.push_back(m.id);
+  int n = 0;
+  for (const auto& id : ids) n += wireNoteInputs(id);
+  return n;
+}
+
 std::string Patch::uniqueId(const std::string& stem) const {
   std::string base = stem.empty() ? "m" : stem;
   for (int i = 1;; ++i) {
@@ -163,7 +218,7 @@ PortRef portFrom(const Json& j) { return PortRef{j[size_t(0)].asString(), j[size
 Json Patch::toJson() const {
   Json j = Json::object();
   j.set("format", "alembic.patch");
-  j.set("version", 1);
+  j.set("version", kFormatVersion);
   j.set("name", name);
   j.set("category", category);
   j.set("polyphony", polyphony);
@@ -250,6 +305,7 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
     p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
   auto dropped = p.sanitize();
   if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
+  if (j["version"].asInt(1) < 2) p.wireAllNoteInputs();
   return p;
 }
 

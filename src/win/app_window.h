@@ -4,12 +4,13 @@
 //
 //   +------------------------------------------------------------------+
 //   | top bar: preset, voice mode, MIDI, audio, meters, profiles, panic |
-//   +----------+-------------------------------------+-----------------+
-//   | module   | patch canvas: cards, jacks, cables, | inspector:      |
-//   | palette  | modulation routes (pan / zoom)      | Module | Patch  |
-//   |          |                                     | | MIDI-CI       |
-//   +----------+-------------------------------------+-----------------+
-//   | 16 macro knobs (two hardware pages)  |  on-screen MPE keyboard    |
+//   | pages: Play Expression Mod FX Launchpad MIDI-CI | Patch           |
+//   +------------------------------------------------------------------+
+//   | the page (front_panel.h), or on Patch:                            |
+//   |   module palette | node canvas (cards, cables, routes) | inspector |
+//   +------------------------------------------------------------------+
+//   | 32 macro knobs (four hardware pages of eight)                     |
+//   | on-screen MPE keyboard                                            |
 //   +------------------------------------------------------------------+
 //
 // The window runs on the control thread: it calls Instrument::tick() every
@@ -50,7 +51,8 @@ struct UiTestOptions {
   int frames = 20;
   int width = 1600, height = 960;
   std::string select;  // module id to select
-  int tab = 0;         // 0 Module, 1 Patch, 2 MIDI-CI
+  int tab = 0;         // inspector on the Patch page: 0 Module, 1 Patch, 2 MIDI-CI
+  int page = -1;       // FrontPanel::Page (-1: the default, Play)
   bool playChord = false;
 };
 

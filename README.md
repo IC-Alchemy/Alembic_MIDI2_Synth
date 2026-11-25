@@ -8,7 +8,7 @@ bench for the protocol. Alembic keeps its proven plumbing (WASAPI output,
 Windows MIDI Services with a WinMM fallback, a Direct2D immediate-mode UI) and
 goes the other way on everything above it:
 
-- **The instrument is a patch, not a fixed voice.** 68 module types wrap
+- **The instrument is a patch, not a fixed voice.** 69 module types wrap
   rpDSP's oscillators, physical models, filters, shapers, envelopes,
   modulators, sequencers, effects and dynamics. Voice modules run once per
   voice lane (up to 16), global modules once per patch; cables carry audio,
@@ -20,6 +20,12 @@ goes the other way on everything above it:
   (MPE, hardware macro knobs, clock follow) and Property Exchange with
   resources for the module catalogue, the whole patch and every parameter,
   with subscriptions. A MIDI-CI initiator can rebuild the patch remotely.
+- **And an initiator too.** Alembic finds MIDI-CI devices on its MIDI ports
+  and edits them over Property Exchange: a Launchpad Pro MIDI 2.0 running the
+  IC-Alchemy firmware gets its scale and pad settings on their own page.
+- **Nothing is wired behind your back.** MIDI reaches a voice only through a
+  cable or a modulation route you can see. Adding a module cables the note into
+  it (pitch, gate, velocity) as ordinary cables you can pull out or re-route.
 
 The name: an alembic is the still that separates and recombines; the theme is
 dark glass with a copper accent.
@@ -29,12 +35,12 @@ dark glass with a copper accent.
 | Part | Where | Notes |
 |---|---|---|
 | Engine | `src/core` | Patch compiler, 32-sample blocks, voice lanes, mod routes, lock-free queues |
-| Modules | `src/core/modules_*.cpp` | 68 types; table below and `alembic-render --modules` |
-| MIDI-CI responder | `src/ci` | Built on Microsoft's `MidiCiMessage.h` (vendored, MIT) |
+| Modules | `src/core/modules_*.cpp` | 69 types; table below and `alembic-render --modules` |
+| MIDI-CI responder and initiator | `src/ci` | Built on Microsoft's `MidiCiMessage.h` (vendored, MIT) |
 | Instrument | `src/host` | Engine + presets + MIDI-CI; what MIDI, UI and Property Exchange talk to |
 | Windows app | `src/win` | WASAPI, Windows MIDI Services / WinMM in and out, Direct2D editor |
 | Renderer | `src/cli` | `alembic-render`: plays a preset or patch file to a WAV, on any OS |
-| Tests | `tests` | 36 unit tests, a thread test for sanitizers, MIDI2Sound interop |
+| Tests | `tests` | 38 unit tests, a thread test for sanitizers, MIDI2Sound and Launchpad interop |
 
 Twelve factory presets ship in the app, and between them they use every
 module type (a test checks this).
@@ -86,22 +92,47 @@ interop test.
 
 ## Using it
 
+The window has pages along the top; F2 to F8 switch between them.
+
+| Page | What it's for |
+|---|---|
+| **Play** | The voice: a card per sound module with a knob per parameter, live output bars, and the envelope's shape with where the newest voice is in it |
+| **Expression** | What each note does: pick velocity, pressure, timbre, per-note mod, release velocity or random, and route it to any parameter with a depth. Cables from the note show too and can be unplugged, so velocity can drive a filter instead of the level |
+| **Mod** | Modulators with live scopes, and every route from them and from the 32 macros |
+| **FX** | Effects, dynamics and the output |
+| **Launchpad** | A Launchpad Pro MIDI 2.0's scale (root, scale, octave, layout) and pad settings (velocity, pressure mode and threshold, smoothing, channel) over MIDI-CI, kept in sync both ways |
+| **MIDI-CI** | Alembic's responder, the devices it found with every resource they offer, and the traffic |
+| **Patch** | The node canvas: every module, cable and route, for building patches by hand |
+
+- **Knobs and modulation:** a knob with routes into it has a purple ring: the
+  faint arc is the range the routes can reach, the bright arc and dot are where
+  the parameter is right now. Right-click a knob to modulate it from any
+  source (or a new LFO), or to remove a route. Or pick a source on Expression
+  or Mod, press **Assign by clicking knobs**, and click knobs on any page;
+  dragging up or down on a knob sets that route's depth. Esc or Done stops.
 - **Presets:** the drop-down at the top left, or Program Change from MIDI.
   **Save** (Ctrl+S) writes the patch to `%APPDATA%\Alembic\Presets` as
   `<name>.alembic.json`; user presets follow the factory ones.
-- **Patching:** click a module in the left column to add it. Drag from an
-  output jack (right edge of a card) to an input jack (left edge). Drag a
-  patched input to move or remove its cable; right-click a cable to delete it;
-  select a cable or module and press Delete. Drop a cable on a parameter in the
-  inspector to make a modulation route (depth starts at 25%).
+- **Patching (Patch page):** click a module in the left column to add it; it
+  arrives with the note cabled in. Drag from an output jack (right edge of a
+  card) to an input jack (left edge). Drag a patched input to move or remove its
+  cable; right-click a cable to delete it; select a cable or module and press
+  Delete. Drop a cable on a parameter in the inspector to make a modulation
+  route (depth starts at 25%). Note In feeds voice modules; Last Note gives
+  global modules (a sequencer, a drone) the newest note.
 - **Canvas:** drag empty space to pan, wheel to zoom, **Tidy** lays modules out
   by signal flow, **Fit** frames the patch.
 - **Playing:** the on-screen keyboard sends MIDI 2.0: where you press sets
   velocity, dragging up adds per-note pressure and sideways bends that note
   only. PC keys A W S E D F T G Y H U J K play an octave, Z and X shift it.
-- **Macros:** 16 knobs in two pages of eight. With the knob profile on, CC 16-23
-  move the current page and CC 24 flips pages; a knob waits for the hardware
-  to reach its value (pickup) and shows dimmed until then.
+- **Macros:** 32 knobs in four pages of eight, all on screen; the page the
+  hardware knobs control is lit. With the knob profile on, CC 16-23 move the
+  current page and CC 24 steps through the pages; a knob waits for the hardware
+  to reach its value (pickup) and shows dimmed until then. Right-click a macro
+  to assign it by clicking knobs.
+- **Launchpad:** pick the Launchpad (or All inputs) under MIDI; Alembic sends
+  MIDI-CI Discovery to every open port that can answer and fills the
+  Launchpad page when the firmware replies. **Find devices** asks again.
 - **Devices:** MIDI and audio pickers in the top bar; the choice is kept in
   `%APPDATA%\Alembic\settings.json`.
 
@@ -111,6 +142,7 @@ Command line:
 Alembic.exe --no-audio --no-midi      the editor alone (it renders the engine itself)
 Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
             [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
+            [--page play|expression|mod|fx|launchpad|ci|patch]
 ```
 
 `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
@@ -126,8 +158,18 @@ Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 | Transport | Windows MIDI Services: SysEx7 UMP on the same bidirectional connection. WinMM: F0..F7 on the output port paired with the input by name, so CI works over MIDI 1.0 too |
 
 Replies larger than a peer's receivable size are chunked; unknown messages get
-a NAK; messages for other MUIDs are ignored. The MIDI-CI tab shows the MUID,
+a NAK; messages for other MUIDs are ignored. The MIDI-CI page shows the MUID,
 peers, subscribers, profiles and a log of the traffic.
+
+As an **initiator** (same MUID, `src/ci/ci_initiator.h`), Alembic sends
+Discovery on the open ports, asks each Property Exchange device for its PE
+capabilities and `ResourceList`, and can Get, Set and Subscribe to any
+resource, reassembling chunked replies and answering subscription updates.
+For a device that offers `X-ScaleSettings` and `X-PlayOptions` (the
+Launchpad Pro MIDI 2.0 firmware) it reads and subscribes to both, plus
+`X-ScaleList` for the scale names, and edits them from each resource's own
+schema, so a setting the firmware adds later shows up without an Alembic
+change. A Set the device refuses puts its value back on screen.
 
 ## Modules and the rpDSP code inside them
 
@@ -136,9 +178,10 @@ Generated by `alembic-render --modules`.
 | Category | Module | Type | Runs | rpDSP inside |
 |---|---|---|---|---|
 | I/O | Note In | `io.note` | voice | (engine) MIDI 2.0 note + per-note controllers |
+| I/O | Last Note | `io.lastnote` | global | (engine) newest note for global modules |
 | I/O | Voice Out | `io.voice` | voice | equalPowerPanLeft/Right |
 | I/O | Controls | `io.controls` | global | (engine) |
-| I/O | Macros | `io.macros` | global | KnobBank<2, 8>, PickupKnob (in the engine) |
+| I/O | Macros | `io.macros` | global | KnobBank<4, 8>, PickupKnob (in the engine) |
 | I/O | Output | `io.out` | global | RmsPeakMeter, softClip, dbToGain |
 | I/O | Analyzer | `io.analyzer` | global | YinPitchDetector, ZeroCrossingPitchDetector, RmsPeakMeter, OnePoleLowpass |
 | Sources | Basic Osc | `osc.basic` | voice | Phasor, SineOscillator, TriangleOscillator, SawOsc, SquareOsc |
@@ -230,8 +273,9 @@ memory saver for microcontrollers.
 ## Status
 
 Verified here (Linux and a MinGW cross-build): the unit tests, sanitizer runs,
-the interop test against MIDI2Sound's own MIDI-CI initiator, offline renders
-of every preset, and a full link of the Windows app. Not yet run on Windows:
-the app itself, WASAPI, both MIDI backends, MIDI-CI against hardware, and the
-Windows MIDI Services build (it needs MSVC and the SDK runtime). The pull
-request lists what to check.
+the interop test against MIDI2Sound's own MIDI-CI initiator, the interop test
+that drives the Launchpad firmware's own MIDI-CI code, offline renders of every
+preset, and a full link of the Windows app. Not yet run on Windows: the app
+itself (so the new pages have not been seen on screen), WASAPI, both MIDI
+backends, MIDI-CI against hardware, and the Windows MIDI Services build (it
+needs MSVC and the SDK runtime). The pull request lists what to check.

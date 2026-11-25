@@ -7,7 +7,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
-`alembic-tests` holds 36 tests in five groups:
+`alembic-tests` holds 38 tests in five groups:
 
 | File | Covers |
 |---|---|
@@ -43,6 +43,26 @@ cmake --build build && ctest --test-dir build -R interop --output-on-failure
 It checks that MIDI2Sound discovers Alembic (MUID, MIDI-CI version, categories,
 max SysEx size), lists its profiles with the right on/off states, and reads
 `ResourceList` and `DeviceInfo` with status 200.
+
+## MIDI-CI interop with the Launchpad Pro MIDI 2.0 firmware
+
+Compiles the firmware's own MIDI-CI responder and Property Exchange code
+(`src/midici` and the settings and scales it edits) for the host, with
+`interop/launchpad_shim.cpp` standing in for the USB and flash layers, and
+drives it with Alembic's initiator. Messages cross as SysEx7 UMP into Alembic
+and as whole payloads into the firmware, as on the wire.
+
+```
+cmake -B build -G Ninja -DALEMBIC_LAUNCHPAD_DIR=/path/to/launchpad-pro-MIDI2
+cmake --build build && ctest --test-dir build -R launchpad --output-on-failure
+```
+
+It checks Discovery, the resource list and schemas (25 scale names, ranges),
+both subscriptions, a Set of the root and the velocity curve reaching the
+firmware's settings, a change on the device arriving through the subscription,
+the "instant" pressure threshold where the firmware offers it, and that a value
+the firmware refuses (channel 17) is put back on screen.
+`ALEMBIC_SHOW_LOG=1` prints the whole exchange.
 
 ## Offline renders
 

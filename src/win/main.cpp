@@ -5,6 +5,7 @@
 //   Alembic.exe --no-audio --no-midi  editor only (the window renders the engine)
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 //               [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
+//               [--page play|expression|mod|fx|launchpad|ci|patch]
 //
 // Settings live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
@@ -23,6 +24,7 @@
 #include "host/instrument.h"
 #include "win/app_window.h"
 #include "win/audio_out.h"
+#include "win/front_panel.h"
 #include "win/midi_io.h"
 
 using namespace alembic;
@@ -124,6 +126,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
       } else if (a == L"--tab" && more) {
         const std::wstring t = argv[++i];
         test.tab = t == L"patch" ? 1 : (t == L"ci" ? 2 : 0);
+      } else if (a == L"--page" && more) {
+        test.page = FrontPanel::pageFromName(argv[++i]);
       } else if (a == L"--chord") {
         test.playChord = true;
       } else if (a == L"--no-audio") {
