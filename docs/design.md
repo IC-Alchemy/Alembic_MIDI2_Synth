@@ -30,8 +30,8 @@ and turns the other way on what sits above it:
 
 ```
 src/core   engine, patch, module registry, rpDSP module wrappers   (portable)
-src/ci     MIDI-CI responder over SysEx7                            (portable)
-src/host   Instrument: engine + presets + CI + profiles             (portable)
+src/ci     MIDI-CI responder and initiator over SysEx7              (portable)
+src/host   Instrument: engine + presets + CI + profiles + devices   (portable)
 src/win    WASAPI, MIDI backends, window, UI                        (Windows)
 src/cli    alembic-render: offline renderer and module table        (portable)
 ```
@@ -66,8 +66,11 @@ same JSON that presets, `X-Patch` and the `.alembic.json` files use.
 2. Nodes are ordered by dependency. A cable that would close a loop reads the
    previous block's output (a one-block, 32-sample delay), so feedback patches
    are allowed.
-3. Unconnected inputs get their *normal*: V/oct inputs read the voice's pitch,
-   gate inputs the voice's gate, and so on, so a two-module patch plays.
+3. Unconnected inputs read zero (or one, for a few gains). Nothing reaches a
+   module from MIDI unless a cable or a route shows it: an input's *normal*
+   only names the Note In output it usually wants, so the editor can cable it
+   visibly when the module is added (`Patch::wireNoteInputs`). Version 1
+   patches, which relied on hidden normals, are cabled explicitly on load.
 
 The plan is handed over with one atomic pointer; the audio thread adopts it at
 the top of the next block and publishes the serial it is running, and the
@@ -78,7 +81,8 @@ control thread frees older plans once the audio thread has moved past them.
 Voice-rate modules run once per lane, up to 16 lanes; global modules run once.
 `Note In` gives each lane its pitch (V/oct, 0 = C4), gate, velocity, per-note
 pressure, timbre, a per-note controller, a per-note random value and release
-velocity. MIDI 2.0 per-note pitch bend and
+velocity. `Last Note` gives global modules the newest note's pitch, an
+any-key gate, its velocity and the strongest pressure. MIDI 2.0 per-note pitch bend and
 registered per-note controllers land on the lane that holds the note; MIDI 1.0
 is up-converted, and in MPE mode member channels act as per-note channels.
 
@@ -87,10 +91,14 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
 
 ## Modulation and performance
 
-- Mod routes add `depth x mean(source block)` to a parameter after smoothing;
-  the inspector shows the modulated value live.
-- 16 macro knobs drive parameters through `rpdsp::KnobBank<2, 8>`: two pages of
-  eight, with pickup so a hardware knob doesn't jump a value.
+- Mod routes add `depth x mean(source block)` to a parameter after smoothing.
+  A voice source on a global parameter uses the mean over sounding voices.
+- The engine publishes live views for the UI every fourth block, through
+  atomics: each output's mean and peak for the *focus* voice (a gated lane,
+  newest first), and each modulated parameter's current normalised value.
+  The knobs' rings and the scopes read these.
+- 32 macro knobs drive parameters through `rpdsp::KnobBank<4, 8>`: four pages
+  of eight, with pickup so a hardware knob doesn't jump a value.
 - MIDI clock (with the Clock profile on) drives `rpdsp::transport`, which
   sequencers and clock dividers read; otherwise an internal tempo runs.
 
@@ -103,6 +111,25 @@ resources, which are computed from the live patch at request time.
 Subscriptions are tracked per peer; `X-Patch` sends full updates when the patch
 changes, `X-ParamValues` sends partial updates for the parameters that moved.
 Replies are chunked to the peer's receivable size.
+
+`ci::Initiator` shares the responder's MUID: the responder hands it every
+reply addressed to us and every subscription update a device sends. It runs
+Discovery, PE capabilities (falling back to one request at a time when a device
+doesn't answer), Get / Set / Subscribe with chunk reassembly and timeouts.
+`RemoteDevices` (src/host) sits on top: it reads each device's ResourceList,
+keeps the Launchpad's `X-ScaleSettings`, `X-PlayOptions` and `X-ScaleList`
+current through subscriptions, and sends edits as a Set of the whole resource,
+re-reading it when the device refuses. The UI renders each setting from the
+resource's schema.
+
+## The window
+
+Pages (`src/win/front_panel.*`) sit over one engine and one patch: Play, FX
+and Mod show module cards with a knob per parameter; Expression and Mod list
+sources (the note's velocity, pressure, timbre...; performance controls;
+modulators; macros) and their destinations; Launchpad and MIDI-CI edit other
+devices. The node canvas is one page among them (Patch). Every edit, from any
+page, is an edit of the same `Patch`, so the canvas always shows the truth.
 
 ## Decisions worth knowing
 

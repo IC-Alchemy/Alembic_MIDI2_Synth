@@ -1,0 +1,1369 @@
+#include "win/front_panel.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+#include "host/instrument.h"
+#include "host/remote_devices.h"
+#include "win/win_common.h"
+
+namespace alembic::win {
+
+using namespace ui;
+
+namespace {
+
+constexpr float kPi = 3.14159265f;
+constexpr float kA0 = kPi * 0.75f, kA1 = kPi * 2.25f;  // knob sweep
+constexpr float kCell = 66.f, kCellH = 74.f, kKnobR = 17.f;
+constexpr float kCardHead = 30.f, kCardGap = 12.f, kPlotH = 56.f;
+
+std::wstring W(const std::string& s) { return widen(s); }
+
+std::wstring fmt(const wchar_t* f, double v) {
+  wchar_t b[64];
+  std::swprintf(b, 64, f, v);
+  return b;
+}
+
+uint64_t hs(const std::string& s) { return std::hash<std::string>{}(s); }
+
+// "inKey4ths" -> "In key 4ths", "chromaticGuitar" -> "Chromatic guitar".
+std::wstring pretty(const std::string& s) {
+  std::wstring out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (i > 0 && c >= 'A' && c <= 'Z') {
+      out += L' ';
+      out += wchar_t(c - 'A' + 'a');
+    } else if (i > 0 && c >= '0' && c <= '9' && !(s[i - 1] >= '0' && s[i - 1] <= '9')) {
+      out += L' ';
+      out += wchar_t(c);
+    } else {
+      out += wchar_t(i == 0 && c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    }
+  }
+  return out;
+}
+
+// One-line hints for the Launchpad firmware's settings.
+std::wstring memberHint(const std::string& member) {
+  if (member == "pressureThreshold")
+    return L"How hard a pad is pressed before aftertouch starts. Instant: from the first touch.";
+  if (member == "velocityMode") return L"How the pad measures velocity (peak window is the most even).";
+  if (member == "pressureMode") return L"Poly sends per-pad aftertouch; channel sends the strongest pad.";
+  if (member == "pressureSmoothing") return L"Smooths aftertouch; heavier is calmer but slower.";
+  if (member == "absoluteRoot") return L"Keep the root on the same pad when the scale changes.";
+  if (member == "dinMirror") return L"Also send the pads out of the DIN MIDI port.";
+  if (member == "layout") return L"How notes are laid out across the 8x8 pads.";
+  return L"";
+}
+
+const wchar_t* kNoteNames[] = {L"C", L"C#", L"D", L"D#", L"E", L"F", L"F#", L"G", L"G#", L"A", L"A#", L"B"};
+
+bool isEnvelope(const ModuleDef& d) { return d.category == "Envelopes" && d.type != "env.follow"; }
+
+// The keys of an envelope's stages, if it has them.
+struct EnvKeys {
+  int a = -1, d = -1, s = -1, r = -1;
+};
+EnvKeys envKeys(const ModuleDef& d) {
+  EnvKeys k;
+  for (size_t i = 0; i < d.params.size(); ++i) {
+    const std::string& key = d.params[i].key;
+    if (k.a < 0 && key.rfind("att", 0) == 0) k.a = int(i);
+    if (k.d < 0 && key.rfind("dec", 0) == 0) k.d = int(i);
+    if (k.s < 0 && key.rfind("sus", 0) == 0) k.s = int(i);
+    if (k.r < 0 && key.rfind("rel", 0) == 0) k.r = int(i);
+  }
+  return k;
+}
+
+Color kindColor(PortKind k) {
+  switch (k) {
+    case PortKind::Audio: return th::cableAudio;
+    case PortKind::Cv: return th::cableCv;
+    case PortKind::Gate: return th::cableGate;
+    case PortKind::Pitch: return th::cablePitch;
+  }
+  return th::cableAudio;
+}
+
+bool knobParam(const ParamSpec& s) { return s.curve != Curve::Enum && s.curve != Curve::Toggle; }
+
+struct NoteSrc {
+  const char* port;
+  const wchar_t* label;
+};
+const NoteSrc kNoteSrcs[] = {{"vel", L"Velocity"},        {"press", L"Pressure"},       {"timbre", L"Timbre (slide)"},
+                             {"mod", L"Per-note mod"},    {"relvel", L"Release velocity"}, {"rand", L"Random per note"},
+                             {"pitch", L"Pitch"},         {"gate", L"Gate"}};
+const NoteSrc kCtlSrcs[] = {{"mod", L"Mod wheel"},   {"breath", L"Breath"},  {"expr", L"Expression pedal"},
+                            {"press", L"Channel pressure"}, {"bend", L"Pitch bend"}, {"sustain", L"Sustain pedal"},
+                            {"beat", L"Beat ramp"},  {"run", L"Transport running"}};
+
+}  // namespace
+
+// ------------------------------------------------------------------ pages
+const wchar_t* FrontPanel::pageName(int p) {
+  static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Launchpad", L"MIDI-CI", L"Patch"};
+  return p >= 0 && p < PageCount ? n[p] : L"";
+}
+
+int FrontPanel::pageFromName(const std::wstring& name) {
+  std::wstring l;
+  for (wchar_t c : name) l += wchar_t(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
+  for (int p = 0; p < PageCount; ++p) {
+    std::wstring n;
+    for (wchar_t c : std::wstring(pageName(p))) n += wchar_t(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
+    if (n == l || (l == L"ci" && p == Ci)) return p;
+  }
+  return -1;
+}
+
+FrontPanel::FrontPanel(Ui& u, Instrument& i, FrontHost h) : ui(u), gfx(u.g()), inst(i), host(std::move(h)) {}
+
+Engine& FrontPanel::engine() { return inst.engine(); }
+const Patch& FrontPanel::patch() { return inst.engine().patch(); }
+
+void FrontPanel::setPage(int p) {
+  if (p < 0 || p >= PageCount) return;
+  page_ = p;
+}
+
+bool FrontPanel::escape() {
+  if (armed_.empty()) return false;
+  armed_.clear();
+  return true;
+}
+
+void FrontPanel::beginFrame() {
+  if (menuOwner_) {
+    const int r = ui.menuResult(menuOwner_);
+    if (r >= 0 && size_t(r) < menuActions_.size() && menuActions_[size_t(r)]) {
+      auto act = menuActions_[size_t(r)];
+      menuOwner_ = 0;
+      menuActions_.clear();
+      act();
+    } else if (!ui.menuOpen(menuOwner_) && r < 0) {
+      menuOwner_ = 0;
+      menuActions_.clear();
+    }
+  }
+  // Scopes for every module with an output, one sample per frame.
+  for (const auto& m : patch().modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d || d->outputs.empty() || m.type.rfind("io.", 0) == 0) continue;
+    History& h = history_[m.id];
+    const float v = engine().outputMean(m.id, 0);
+    h.v[h.at] = std::isfinite(v) ? v : 0.f;
+    h.at = (h.at + 1) % h.v.size();
+    h.seen = std::min<int>(h.seen + 1, int(h.v.size()));
+  }
+  if (history_.size() > patch().modules.size() + 16) {
+    for (auto it = history_.begin(); it != history_.end();)
+      it = patch().find(it->first) ? std::next(it) : history_.erase(it);
+  }
+}
+
+void FrontPanel::drawPageStrip(Rect r) {
+  gfx.fill(r, th::panel);
+  gfx.line(r.x, r.b() - 0.5f, r.r(), r.b() - 0.5f, th::border);
+  Rect row = r.inset(12, 5);
+  const float tabW = 104.f;
+  for (int p = 0; p < PageCount; ++p) {
+    Rect t = cutLeft(row, tabW, 4);
+    const uint64_t wid = id("page", uint64_t(p) + 1);
+    const bool hov = ui.hit(wid, t);
+    ui.pressedOn(wid);
+    const bool on = p == page_;
+    if (on) {
+      gfx.fillRound(t, 4, alpha(th::copper, 0.22f));
+      gfx.fill(Rect{t.x + 10, t.b() - 2, t.w - 20, 2}, th::copper);
+    } else if (hov) {
+      gfx.fillRound(t, 4, th::panelHi);
+    }
+    if (p == PatchPage) gfx.line(t.x - 3, t.y + 4, t.x - 3, t.b() - 4, th::border);
+    gfx.text(pageName(p), t, Font::Label, on ? th::text : th::dim, HA::C);
+    if (hov) ui.cursor = IDC_HAND;
+    if (ui.clickedOn(wid)) page_ = p;
+    if (p == PatchPage && hov) ui.tooltip(L"The node canvas: every module, cable and route (F2..F8 switch pages)");
+  }
+  // What the page does, or the armed source.
+  if (!armed_.empty()) {
+    Rect a = cutRight(row, 380);
+    gfx.fillRound(a, 4, alpha(th::mod, 0.18f));
+    gfx.strokeRound(a, 4, th::mod);
+    gfx.text(L"Assigning " + sourceLabel(armed_) + L": click knobs, drag to set depth", a.inset(10, 0), Font::Small,
+             th::text);
+    Rect x = Rect{a.r() - 52, a.y + 3, 48, a.h - 6};
+    if (ui.button(id("disarm"), x, L"Done", true)) armed_.clear();
+  } else {
+    static const wchar_t* hints[] = {L"The voice: right-click a knob to modulate it",
+                                     L"What each note's velocity, pressure and slide control",
+                                     L"Modulators and every modulation route",
+                                     L"Effects and the output",
+                                     L"Scale and pad settings over MIDI-CI",
+                                     L"Alembic's MIDI-CI responder and the devices it found",
+                                     L"Modules, cables and routes as a graph"};
+    gfx.text(hints[page_], row, Font::Small, th::faint, HA::R);
+  }
+}
+
+void FrontPanel::drawPage(Rect r) {
+  gfx.fill(r, th::bg);
+  switch (page_) {
+    case Play:
+      drawCards(r,
+                [](const PatchModule&, const ModuleDef& d) {
+                  if (d.type == "io.voice") return true;
+                  if (d.category == "I/O" || d.category == "Effects" || d.category == "Dynamics" ||
+                      d.category == "Modulation" || d.category == "Sequencing" || d.type == "env.follow")
+                    return false;
+                  return true;
+                },
+                false, L"No sound modules yet. Add some on the Patch page, or load a preset.");
+      break;
+    case Expression: drawExpression(r); break;
+    case Mod: drawMod(r); break;
+    case Fx:
+      drawCards(r,
+                [](const PatchModule&, const ModuleDef& d) {
+                  return d.category == "Effects" || d.category == "Dynamics" || d.type == "io.out" ||
+                         d.type == "io.analyzer";
+                },
+                false, L"No effects in this patch.");
+      break;
+    case Launchpad: drawLaunchpad(r); break;
+    case Ci: drawCi(r); break;
+    default: break;
+  }
+}
+
+void FrontPanel::section(Rect& body, std::wstring_view title) {
+  cutTop(body, 8);
+  Rect h = cutTop(body, 20);
+  gfx.text(title, h, Font::Header, th::faint);
+  gfx.line(h.x, h.b() - 1, h.r(), h.b() - 1, th::border);
+  cutTop(body, 6);
+}
+
+void FrontPanel::scrollArea(Rect r, float contentH) {
+  contentH_[size_t(page_)] = contentH;
+  float& s = scroll_[size_t(page_)];
+  if (r.contains(ui.in.mx, ui.in.my) && !ui.mouseBlocked() && ui.in.wheel != 0) {
+    s -= ui.in.wheel * 60.f;
+    ui.in.wheel = 0;
+  }
+  s = std::clamp(s, 0.f, std::max(0.f, contentH - r.h));
+  if (contentH > r.h + 1) {
+    const float th_ = std::max(30.f, r.h * r.h / contentH);
+    const float y = r.y + (r.h - th_) * (s / std::max(1.f, contentH - r.h));
+    gfx.fillRound(Rect{r.r() - 5, y, 3, th_}, 1.5f, th::borderHi);
+  }
+}
+
+// ------------------------------------------------------------------ sources
+std::vector<FrontPanel::Src> FrontPanel::sources() const {
+  std::vector<Src> out;
+  for (const auto& n : kNoteSrcs) out.push_back({std::string("note:") + n.port, L"Note", n.label});
+  for (const auto& n : kCtlSrcs) out.push_back({std::string("ctl:") + n.port, L"Performance", n.label});
+  const Patch& p = inst.engine().patch();
+  for (const auto& m : p.modules) {
+    if (m.type.rfind("io.", 0) == 0) continue;
+    const ModuleDef* d = findModule(m.type);
+    if (!d) continue;
+    for (const auto& o : d->outputs) {
+      if (o.kind == PortKind::Audio) continue;
+      out.push_back({"out:" + m.id + "/" + o.key, W(d->category), W(m.id) + L" · " + W(o.name)});
+    }
+  }
+  for (int k = 0; k < kMacroCount; ++k) {
+    const std::string& nm = p.macroNames[size_t(k)];
+    std::wstring label = L"M" + std::to_wstring(k + 1);
+    if (!nm.empty()) label += L" " + W(nm);
+    out.push_back({"macro:" + std::to_string(k), L"Macros", label});
+  }
+  return out;
+}
+
+std::string FrontPanel::keyOf(const PortRef& from) const {
+  const Patch& p = inst.engine().patch();
+  const PatchModule* m = p.find(from.module);
+  if (!m) return "";
+  if (m->type == "io.note" || m->type == "io.lastnote") return "note:" + from.port;
+  if (m->type == "io.controls") return "ctl:" + from.port;
+  if (m->type == "io.macros") {
+    const ModuleDef* d = findModule(m->type);
+    const int page = d ? int(std::lround(m->param(*d, 0))) : 0;
+    if (from.port.size() >= 2 && from.port[0] == 'm') return "macro:" + std::to_string(page * 8 + std::atoi(from.port.c_str() + 1) - 1);
+  }
+  return "out:" + from.module + "/" + from.port;
+}
+
+std::wstring FrontPanel::sourceLabel(const std::string& key) const {
+  if (key.rfind("note:", 0) == 0) {
+    for (const auto& n : kNoteSrcs)
+      if (key.substr(5) == n.port) return n.label;
+  } else if (key.rfind("ctl:", 0) == 0) {
+    for (const auto& n : kCtlSrcs)
+      if (key.substr(4) == n.port) return n.label;
+  } else if (key.rfind("macro:", 0) == 0) {
+    const int k = std::atoi(key.c_str() + 6);
+    const std::string& nm = inst.engine().patch().macroNames[size_t(std::clamp(k, 0, kMacroCount - 1))];
+    return L"Macro " + std::to_wstring(k + 1) + (nm.empty() ? L"" : L" (" + W(nm) + L")");
+  } else if (key.rfind("out:", 0) == 0) {
+    const std::string rest = key.substr(4);
+    const size_t slash = rest.find('/');
+    const std::string mid = rest.substr(0, slash);
+    const std::string port = slash == std::string::npos ? "" : rest.substr(slash + 1);
+    const PatchModule* m = inst.engine().patch().find(mid);
+    const ModuleDef* d = m ? findModule(m->type) : nullptr;
+    const int oi = d ? d->outputIndex(port) : -1;
+    return W(mid) + L" · " + (oi >= 0 ? W(d->outputs[size_t(oi)].name) : W(port));
+  }
+  return W(key);
+}
+
+PortRef FrontPanel::resolve(const std::string& key, bool forGlobal) {
+  Patch& p = engine().edit();
+  auto ensure = [&](const std::string& type, const std::string& stem, float page) -> std::string {
+    const ModuleDef* d = findModule(type);
+    for (const auto& m : p.modules)
+      if (m.type == type && (page < 0 || (d && std::lround(m.param(*d, 0)) == std::lround(page)))) return m.id;
+    PatchModule m;
+    m.id = p.uniqueId(stem);
+    m.type = type;
+    float minX = 0, y = 0;
+    for (const auto& o : p.modules) minX = std::min(minX, o.x);
+    for (const auto& o : p.modules)
+      if (o.x <= minX + 1) y = std::max(y, o.y + 120);
+    m.x = minX - (p.modules.empty() ? 0 : 0);
+    m.y = y;
+    if (page >= 0) m.params["page"] = page;
+    p.modules.push_back(m);
+    return m.id;
+  };
+  if (key.rfind("note:", 0) == 0) {
+    const std::string port = key.substr(5);
+    const bool last = forGlobal && (port == "pitch" || port == "gate" || port == "vel" || port == "press");
+    return {last ? ensure("io.lastnote", "lastnote", -1) : ensure("io.note", "note", -1), port};
+  }
+  if (key.rfind("ctl:", 0) == 0) return {ensure("io.controls", "controls", -1), key.substr(4)};
+  if (key.rfind("macro:", 0) == 0) {
+    const int k = std::clamp(std::atoi(key.c_str() + 6), 0, kMacroCount - 1);
+    return {ensure("io.macros", "macros", float(k / 8)), "m" + std::to_string(k % 8 + 1)};
+  }
+  if (key.rfind("out:", 0) == 0) {
+    const std::string rest = key.substr(4);
+    const size_t slash = rest.find('/');
+    if (slash != std::string::npos) return {rest.substr(0, slash), rest.substr(slash + 1)};
+  }
+  return {};
+}
+
+float FrontPanel::sourceValue(const std::string& key) const {
+  const Patch& p = inst.engine().patch();
+  for (const auto& m : p.modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d) continue;
+    for (int o = 0; o < int(d->outputs.size()); ++o)
+      if (keyOf({m.id, d->outputs[size_t(o)].key}) == key) return inst.engine().outputMean(m.id, o);
+  }
+  if (key.rfind("macro:", 0) == 0) return inst.engine().macro(std::atoi(key.c_str() + 6));
+  return std::numeric_limits<float>::quiet_NaN();
+}
+
+int FrontPanel::addRoute(const std::string& key, const std::string& module, const std::string& param, float depth) {
+  Patch& p = engine().edit();
+  const PatchModule* dst = p.find(module);
+  if (!dst) return -1;
+  const bool global = p.rateOf(*dst) == Rate::Global;
+  const PortRef from = resolve(key, global);
+  if (from.module.empty()) return -1;
+  for (size_t i = 0; i < p.mods.size(); ++i)
+    if (p.mods[i].from == from && p.mods[i].to.module == module && p.mods[i].to.port == param) return int(i);
+  p.mods.push_back(ModRoute{from, PortRef{module, param}, depth});
+  inst.commitEdit();
+  return int(engine().edit().mods.size()) - 1;
+}
+
+void FrontPanel::removeRoutesFrom(const std::string& key) {
+  Patch& p = engine().edit();
+  const size_t before = p.mods.size();
+  p.mods.erase(std::remove_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& r) { return keyOf(r.from) == key; }),
+               p.mods.end());
+  if (p.mods.size() != before) inst.commitEdit();
+}
+
+// ------------------------------------------------------------------ knobs
+void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, float cx, float cy, float rad) {
+  const ParamSpec& spec = d.params[size_t(index)];
+  const std::string mid = m.id;
+  const uint64_t wid = id(mid + "/" + spec.key, 7);
+  const Patch& p = patch();
+
+  // Routes into this parameter.
+  float up = 0, down = 0;
+  int routes = 0;
+  int armedRoute = -1;
+  for (size_t i = 0; i < p.mods.size(); ++i) {
+    const ModRoute& r = p.mods[i];
+    if (r.to.module != mid || r.to.port != spec.key) continue;
+    ++routes;
+    (r.depth >= 0 ? up : down) += r.depth;
+    if (!armed_.empty() && keyOf(r.from) == armed_) armedRoute = int(i);
+  }
+
+  const float value = engine().param(mid, spec.key);
+  float norm = spec.toNorm(value);
+  const Rect hitR{cx - rad - 6, cy - rad - 6, 2 * rad + 12, 2 * rad + 12};
+
+  if (!armed_.empty()) {
+    // Assign mode: a click adds a route from the armed source, a drag sets its depth.
+    const bool hov = ui.hit(wid, hitR);
+    if (ui.pressedOn(wid)) {
+      assignMoved_ = false;
+      int at = armedRoute;
+      if (at < 0) at = addRoute(armed_, mid, spec.key, 0.25f);
+      assignRoute_ = at;
+      assignDrag_ = mid + "/" + spec.key;
+      assignStartDepth_ = at >= 0 ? engine().edit().mods[size_t(at)].depth : 0.f;
+    }
+    if (ui.isActive(wid) && ui.in.down && assignRoute_ >= 0 && assignRoute_ < int(engine().edit().mods.size())) {
+      const float dy = ui.dragStartY - ui.in.my;
+      if (std::fabs(dy) > 2) assignMoved_ = true;
+      if (assignMoved_) {
+        engine().edit().mods[size_t(assignRoute_)].depth =
+            std::clamp(assignStartDepth_ + dy / (ui.in.shift ? 600.f : 120.f), -1.f, 1.f);
+        host.deferCommit();
+      }
+      ui.cursor = IDC_SIZENS;
+    }
+    if (hov && !ui.isActive(wid)) ui.cursor = IDC_HAND;
+    // Draw: the knob, dimmed, with a halo inviting the click.
+    gfx.fillCircle(cx, cy, rad, hov ? th::panelHi : th::inset);
+    gfx.arc(cx, cy, rad - 2, kA0, kA1, th::ghost, 3);
+    gfx.arc(cx, cy, rad - 2, kA0, kA0 + (kA1 - kA0) * norm, alpha(th::glass, 0.35f), 3);
+    gfx.strokeCircle(cx, cy, rad + 5, alpha(th::mod, armedRoute >= 0 ? 0.9f : (hov ? 0.7f : 0.3f)),
+                     armedRoute >= 0 ? 2.f : 1.f);
+    if (armedRoute >= 0) {
+      const float dep = p.mods[size_t(armedRoute)].depth;
+      const float a = kA0 + (kA1 - kA0) * norm;
+      const float b = kA0 + (kA1 - kA0) * std::clamp(norm + dep, 0.f, 1.f);
+      gfx.arc(cx, cy, rad + 5, std::min(a, b), std::max(a, b) + 0.001f, th::mod, 3);
+      gfx.text(fmt(L"%+.0f%%", dep * 100), Rect{cx - 30, cy - 7, 60, 14}, Font::MonoSmall, th::text, HA::C);
+    }
+    return;
+  }
+
+  if (ui.knob(wid, cx, cy, rad, norm, spec.toNorm(spec.def), th::glass)) inst.setParam(mid, spec.key, spec.fromNorm(norm));
+
+  // Modulation ring.
+  if (routes > 0) {
+    const float R = rad + 5;
+    const float lo = std::clamp(norm + down, 0.f, 1.f), hi = std::clamp(norm + up, 0.f, 1.f);
+    gfx.arc(cx, cy, R, kA0, kA1, alpha(th::mod, 0.10f), 2);
+    gfx.arc(cx, cy, R, kA0 + (kA1 - kA0) * lo, kA0 + (kA1 - kA0) * hi + 0.001f, alpha(th::mod, 0.35f), 2);
+    const float live = engine().paramModulated(mid, index);
+    if (std::isfinite(live)) {
+      const float a = kA0 + (kA1 - kA0) * norm, b = kA0 + (kA1 - kA0) * std::clamp(live, 0.f, 1.f);
+      gfx.arc(cx, cy, R, std::min(a, b), std::max(a, b) + 0.001f, th::mod, 2.5f);
+      gfx.fillCircle(cx + std::cos(b) * R, cy + std::sin(b) * R, 3, th::mod);
+    }
+  }
+
+  if (ui.isHot(wid)) {
+    std::wstring tip = W(spec.name) + L": " + W(spec.format(value));
+    if (routes) tip += L"  ·  " + std::to_wstring(routes) + (routes == 1 ? L" route" : L" routes");
+    tip += L"  ·  right-click to modulate";
+    ui.tooltip(tip);
+    if (ui.in.rpressed) knobMenu(m, d, index, Rect{cx - rad, cy + rad, 2 * rad, 2});
+  }
+}
+
+void FrontPanel::paramChoice(const PatchModule& m, const ModuleDef& d, int index, Rect r) {
+  const ParamSpec& spec = d.params[size_t(index)];
+  const float value = engine().param(m.id, spec.key);
+  const uint64_t wid = id(m.id + "/" + spec.key, 9);
+  if (spec.curve == Curve::Toggle) {
+    const bool on = value > 0.5f;
+    if (ui.chip(wid, r, W(spec.name), on, th::glass)) inst.setParam(m.id, spec.key, on ? 0.f : 1.f);
+    return;
+  }
+  std::vector<std::wstring> items;
+  for (const auto& l : spec.labels) items.push_back(W(l));
+  const int cur = int(std::lround(value - spec.min));
+  const std::wstring label = W(spec.name) + L": " + W(spec.format(value));
+  const int pick = ui.dropdown(wid, r, label, items, cur);
+  if (pick >= 0) inst.setParam(m.id, spec.key, spec.min + float(pick));
+}
+
+void FrontPanel::knobMenu(const PatchModule& m, const ModuleDef& d, int index, const Rect& anchor) {
+  const ParamSpec& spec = d.params[size_t(index)];
+  const std::string mid = m.id, key = spec.key;
+  std::vector<std::wstring> items;
+  menuActions_.clear();
+  auto add = [&](std::wstring label, std::function<void()> act) {
+    items.push_back(std::move(label));
+    menuActions_.push_back(std::move(act));
+  };
+  const Patch& p = patch();
+  // Existing routes first: remove.
+  bool any = false;
+  for (const auto& r : p.mods) {
+    if (r.to.module != mid || r.to.port != key) continue;
+    if (!any) add(L"\x2014Modulated by", nullptr);
+    any = true;
+    const std::string k = keyOf(r.from);
+    const PortRef from = r.from;
+    add(L"Remove " + sourceLabel(k) + fmt(L"  (%+.0f%%)", r.depth * 100), [this, from, mid, key] {
+      Patch& e = engine().edit();
+      e.mods.erase(std::remove_if(e.mods.begin(), e.mods.end(),
+                                  [&](const ModRoute& x) { return x.from == from && x.to.module == mid && x.to.port == key; }),
+                   e.mods.end());
+      inst.commitEdit();
+    });
+  }
+  std::wstring group;
+  for (const auto& s : sources()) {
+    if (s.group != group) {
+      group = s.group;
+      add(L"\x2014" + (group == L"Note" ? std::wstring(L"Modulate from the note") : group), nullptr);
+    }
+    const std::string k = s.key;
+    add(L"+ " + s.label, [this, k, mid, key] {
+      if (addRoute(k, mid, key, 0.25f) >= 0) host.say(L"Added " + sourceLabel(k) + L" \x2192 " + W(mid) + L" " + W(key) + L" at +25%", 3);
+    });
+  }
+  add(L"\x2014Parameter", nullptr);
+  add(L"+ New LFO", [this, mid, key] {
+    Patch& e = engine().edit();
+    PatchModule lfo;
+    lfo.id = e.uniqueId("lfo");
+    lfo.type = "mod.lfo";
+    const PatchModule* dst = e.find(mid);
+    lfo.x = dst ? dst->x : 0;
+    lfo.y = dst ? dst->y - 110 : 0;
+    lfo.global = dst && e.rateOf(*dst) == Rate::Global;
+    const ModuleDef* ld = findModule("mod.lfo");
+    e.modules.push_back(lfo);
+    if (ld && !ld->outputs.empty()) e.mods.push_back(ModRoute{{lfo.id, ld->outputs[0].key}, {mid, key}, 0.25f});
+    inst.commitEdit();
+    host.say(L"Added " + W(lfo.id) + L" modulating " + W(mid) + L" " + W(key) + L" (see the Mod page)", 4);
+  });
+  add(L"Reset to default", [this, mid, key, def = spec.def] { inst.setParam(mid, key, def); });
+  add(L"Show in the patch", [this, mid] {
+    host.select(mid);
+    page_ = PatchPage;
+  });
+  menuOwner_ = id("knobmenu", hs(mid + "/" + key));
+  ui.openMenu(menuOwner_, anchor, std::move(items));
+}
+
+// ------------------------------------------------------------------ cards
+float FrontPanel::cardWidth(const ModuleDef& d) const {
+  int knobs = 0;
+  for (const auto& s : d.params) knobs += knobParam(s) ? 1 : 0;
+  const int cols = std::clamp(knobs, 3, 5);
+  return 20.f + float(cols) * kCell;
+}
+
+float FrontPanel::cardHeight(const PatchModule&, const ModuleDef& d, bool scope) const {
+  int knobs = 0, choices = 0;
+  for (const auto& s : d.params) (knobParam(s) ? knobs : choices) += 1;
+  int knobs2 = 0;
+  for (const auto& s : d.params) knobs2 += knobParam(s) ? 1 : 0;
+  const int cols = std::clamp(knobs2, 3, 5);
+  const int rows = (knobs + cols - 1) / cols;
+  float h = kCardHead + 6 + float(rows) * kCellH + float(choices) * 28.f + 8;
+  if (scope || isEnvelope(d)) h += kPlotH + 8;
+  if (d.params.empty()) h += 24;
+  return h;
+}
+
+void FrontPanel::drawOutputs(const PatchModule& m, const ModuleDef& d, Rect r) {
+  // A small bar per output, right-aligned in the card head: audio shows its
+  // peak, everything else its mean, for the focus voice.
+  const int n = std::min<int>(int(d.outputs.size()), 6);
+  for (int o = n; o-- > 0;) {
+    Rect b = cutRight(r, 6, 3);
+    const PortSpec& ps = d.outputs[size_t(o)];
+    float v = ps.kind == PortKind::Audio ? engine().outputPeak(m.id, o) : std::fabs(engine().outputMean(m.id, o));
+    if (ps.kind == PortKind::Pitch) v = std::clamp(0.5f + engine().outputMean(m.id, o) / 8.f, 0.f, 1.f);
+    if (!std::isfinite(v)) v = 0;
+    v = std::clamp(v, 0.f, 1.f);
+    gfx.fillRound(b, 2, th::inset);
+    const float h = b.h * v;
+    gfx.fillRound(Rect{b.x, b.b() - h, b.w, h}, 2, kindColor(ps.kind));
+  }
+}
+
+void FrontPanel::drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, Rect r) {
+  const EnvKeys k = envKeys(d);
+  gfx.fillRound(r, 4, th::inset);
+  if (k.a < 0 || k.r < 0) {
+    drawScope(m.id, r, th::category(d.category));
+    return;
+  }
+  auto val = [&](int i, float def) { return i >= 0 ? engine().param(m.id, d.params[size_t(i)].key) : def; };
+  // Times on a soft (sqrt) scale so short and long stages both read.
+  const float a = std::sqrt(std::max(0.f, val(k.a, 0.01f))), dd = std::sqrt(std::max(0.f, val(k.d, 0.f)));
+  const float rr = std::sqrt(std::max(0.f, val(k.r, 0.1f)));
+  float s = val(k.s, 1.f);
+  if (k.s >= 0) s = d.params[size_t(k.s)].max > 1.5f ? s / d.params[size_t(k.s)].max : s;
+  s = std::clamp(s, 0.f, 1.f);
+  const float hold = 0.35f;
+  const float total = std::max(0.05f, a + dd + hold + rr);
+  const Rect in = r.inset(8, 6);
+  auto X = [&](float t) { return in.x + in.w * t / total; };
+  auto Y = [&](float v) { return in.b() - in.h * v; };
+  const D2D1_POINT_2F pts[] = {{X(0), Y(0)}, {X(a), Y(1)}, {X(a + dd), Y(s)}, {X(a + dd + hold), Y(s)}, {X(total), Y(0)}};
+  const Color c = th::category(d.category);
+  gfx.fillPolygon(pts, 5, alpha(c, 0.12f));
+  gfx.polyline(pts, 5, c, 1.8f);
+  // Where the focus voice's envelope is now: a level line.
+  const float live = engine().outputMean(m.id, 0);
+  if (std::isfinite(live) && live > 0.002f) {
+    const float y = Y(std::clamp(live, 0.f, 1.f));
+    gfx.line(in.x, y, in.r(), y, alpha(th::text, 0.35f), 1);
+    gfx.fillCircle(in.r() - 3, y, 3, th::text);
+  }
+}
+
+void FrontPanel::drawScope(const std::string& module, Rect r, Color c) {
+  gfx.fillRound(r, 4, th::inset);
+  auto it = history_.find(module);
+  if (it == history_.end() || it->second.seen < 2) return;
+  const History& h = it->second;
+  float lo = 1e9f, hi = -1e9f;
+  for (int i = 0; i < h.seen; ++i) {
+    lo = std::min(lo, h.v[(h.at + h.v.size() - 1 - size_t(i)) % h.v.size()]);
+    hi = std::max(hi, h.v[(h.at + h.v.size() - 1 - size_t(i)) % h.v.size()]);
+  }
+  // Scale to -1..1 or 0..1 when it fits, so a scope keeps its size.
+  if (lo >= -0.01f && hi <= 1.01f) {
+    lo = 0;
+    hi = 1;
+  } else if (lo >= -1.01f && hi <= 1.01f) {
+    lo = -1;
+    hi = 1;
+  }
+  const float span = std::max(1e-3f, hi - lo);
+  const Rect in = r.inset(6, 5);
+  if (lo < 0 && hi > 0) {
+    const float y0 = in.b() - in.h * (0 - lo) / span;
+    gfx.line(in.x, y0, in.r(), y0, th::ghost, 1);
+  }
+  std::vector<D2D1_POINT_2F> pts;
+  const int n = h.seen;
+  for (int i = 0; i < n; ++i) {
+    const float v = h.v[(h.at + h.v.size() - size_t(n) + size_t(i)) % h.v.size()];
+    pts.push_back({in.x + in.w * float(i) / float(h.v.size() - 1), in.b() - in.h * (v - lo) / span});
+  }
+  gfx.polyline(pts.data(), pts.size(), c, 1.6f);
+  gfx.fillCircle(pts.back().x, pts.back().y, 2.5f, c);
+}
+
+void FrontPanel::drawCard(const PatchModule& m, const ModuleDef& d, Rect r, bool scope) {
+  const Color cat = th::category(d.category);
+  gfx.fillRound(r, 6, th::panel);
+  gfx.strokeRound(r, 6, th::border);
+  Rect head = cutTop(r, kCardHead);
+  gfx.fill(Rect{head.x + 1, head.y + 9, 3, 12}, cat);
+  Rect meters = cutRight(head, 60);
+  drawOutputs(m, d, meters.inset(6, 8));
+  const uint64_t tid = id("cardtitle", hs(m.id));
+  const bool hov = ui.hit(tid, head);
+  ui.pressedOn(tid);
+  gfx.text(W(d.name), Rect{head.x + 12, head.y, head.w - 12, head.h}, Font::Bold, th::text);
+  const float tw = gfx.textWidth(W(d.name), Font::Bold);
+  const bool global = patch().rateOf(m) == Rate::Global;
+  gfx.text(W(m.id) + (global ? L" · global" : L""), Rect{head.x + 18 + tw, head.y + 1, head.w - tw - 18, head.h},
+           Font::Tiny, th::faint);
+  if (hov) {
+    ui.tooltip(W(d.help.empty() ? d.wraps : d.help) + L"  (double-click: show in the patch)");
+    if (ui.in.dbl) {
+      host.select(m.id);
+      page_ = PatchPage;
+    }
+  }
+
+  Rect body = r.inset(10, 4);
+  if (scope || isEnvelope(d)) {
+    Rect plot = cutTop(body, kPlotH, 8);
+    if (isEnvelope(d))
+      drawEnvelopeShape(m, d, plot);
+    else
+      drawScope(m.id, plot, cat);
+  }
+  // Knobs in a grid, then the switches and menus.
+  int knobs = 0;
+  for (const auto& s : d.params) knobs += knobParam(s) ? 1 : 0;
+  const int cols = std::clamp(knobs, 3, 5);
+  int k = 0;
+  for (size_t i = 0; i < d.params.size(); ++i) {
+    const ParamSpec& s = d.params[i];
+    if (!knobParam(s)) continue;
+    const int col = k % cols, row = k / cols;
+    const float cx = body.x + kCell * (float(col) + 0.5f), cy = body.y + float(row) * kCellH + 24;
+    paramKnob(m, d, int(i), cx, cy, kKnobR);
+    gfx.text(W(s.name), Rect{cx - kCell * 0.5f, cy + 24, kCell, 13}, Font::Tiny, th::dim, HA::C);
+    gfx.text(W(s.format(engine().param(m.id, s.key))), Rect{cx - kCell * 0.5f, cy + 36, kCell, 12}, Font::Tiny,
+             th::faint, HA::C);
+    ++k;
+  }
+  cutTop(body, float((knobs + cols - 1) / cols) * kCellH);
+  for (size_t i = 0; i < d.params.size(); ++i) {
+    if (knobParam(d.params[i])) continue;
+    paramChoice(m, d, int(i), cutTop(body, 24, 4));
+  }
+  if (d.params.empty()) gfx.text(L"No parameters", cutTop(body, 20), Font::Small, th::faint);
+}
+
+void FrontPanel::drawCards(Rect r, const std::function<bool(const PatchModule&, const ModuleDef&)>& want, bool scopes,
+                           const wchar_t* empty) {
+  Rect view = r.inset(14, 12);
+  gfx.pushClip(r);
+  ui.setHitClip(r);
+  const float s = scroll_[size_t(page_)];
+  float x = view.x, y = view.y - s, rowH = 0;
+  int shown = 0;
+  // Copy ids first: a knob's menu or Assign can add modules while we draw.
+  std::vector<std::string> ids;
+  for (const auto& m : patch().modules) ids.push_back(m.id);
+  for (const auto& mid : ids) {
+    const PatchModule* found = patch().find(mid);
+    const ModuleDef* d = found ? findModule(found->type) : nullptr;
+    if (!found || !d || !want(*found, *d)) continue;
+    const PatchModule copy = *found;  // Assign or a menu may add modules mid-draw
+    const PatchModule* m = &copy;
+    const float w = cardWidth(*d), h = cardHeight(*m, *d, scopes);
+    if (x + w > view.r() && x > view.x) {
+      x = view.x;
+      y += rowH + kCardGap;
+      rowH = 0;
+    }
+    const Rect card{x, y, w, h};
+    if (card.b() >= r.y && card.y <= r.b()) drawCard(*m, *d, card, scopes);
+    x += w + kCardGap;
+    rowH = std::max(rowH, h);
+    ++shown;
+  }
+  ui.clearHitClip();
+  gfx.popClip();
+  if (!shown) gfx.text(empty, view, Font::Normal, th::dim, HA::C);
+  scrollArea(r, y + s + rowH - view.y + 24);
+}
+
+// ------------------------------------------------------------------ routing
+void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
+  const Patch& p = patch();
+  std::vector<Src> all = sources();
+  if (expressionOnly)
+    all.erase(std::remove_if(all.begin(), all.end(), [](const Src& s) { return s.group != L"Note" && s.group != L"Performance"; }),
+              all.end());
+  else
+    all.erase(std::remove_if(all.begin(), all.end(), [](const Src& s) { return s.group == L"Note" || s.group == L"Performance"; }),
+              all.end());
+  bool found = false;
+  for (const auto& s : all) found |= s.key == routeSource_;
+  if (!found && !all.empty()) routeSource_ = all.front().key;
+
+  // Count destinations per source.
+  std::map<std::string, int> count;
+  for (const auto& m : p.mods) ++count[keyOf(m.from)];
+  for (const auto& c : p.cables) ++count[keyOf(c.from)];
+
+  // ---- the sources
+  Rect left = cutLeft(r, 290, 12);
+  gfx.fillRound(left, 6, th::panel);
+  gfx.strokeRound(left, 6, th::border);
+  Rect list = left.inset(10, 8);
+  gfx.pushClip(left);
+  ui.setHitClip(left);
+  static std::map<int, float> listScroll;
+  float& ls = listScroll[expressionOnly ? 0 : 1];
+  float y = list.y - ls;
+  std::wstring group;
+  for (const auto& s : all) {
+    if (s.group != group) {
+      group = s.group;
+      gfx.text(group == L"Note" ? L"EACH NOTE (per voice)" : (group == L"Performance" ? L"PERFORMANCE (channel)" : group),
+               Rect{list.x, y + 6, list.w, 18}, Font::Header, th::faint);
+      y += 26;
+    }
+    Rect row{list.x, y, list.w, 24};
+    y += 26;
+    if (row.b() < left.y || row.y > left.b()) continue;
+    const uint64_t wid = id("src", hs(s.key));
+    const bool hov = ui.hit(wid, row);
+    ui.pressedOn(wid);
+    const bool on = s.key == routeSource_;
+    gfx.fillRound(row, 4, on ? alpha(th::mod, 0.2f) : (hov ? th::panelHi : th::panel));
+    if (on) gfx.strokeRound(row, 4, alpha(th::mod, 0.7f));
+    const int n = count[s.key];
+    gfx.text(s.label, Rect{row.x + 8, row.y, row.w - 90, row.h}, Font::Small, on ? th::text : th::dim);
+    // Live value.
+    const float v = sourceValue(s.key);
+    Rect bar{row.r() - 76, row.cy() - 2, 40, 4};
+    gfx.fillRound(bar, 2, th::inset);
+    if (std::isfinite(v)) gfx.fillRound(Rect{bar.x, bar.y, bar.w * std::clamp(std::fabs(v), 0.f, 1.f), bar.h}, 2, th::mod);
+    if (n) {
+      Rect b{row.r() - 28, row.y + 4, 22, row.h - 8};
+      gfx.fillRound(b, b.h * 0.5f, alpha(th::mod, 0.3f));
+      gfx.text(std::to_wstring(n), b, Font::Tiny, th::text, HA::C);
+    }
+    if (hov) ui.cursor = IDC_HAND;
+    if (ui.clickedOn(wid)) routeSource_ = s.key;
+  }
+  const float listH = y + ls - list.y;
+  ui.clearHitClip();
+  gfx.popClip();
+  if (left.contains(ui.in.mx, ui.in.my) && ui.in.wheel != 0) {
+    ls -= ui.in.wheel * 60.f;
+    ui.in.wheel = 0;
+  }
+  ls = std::clamp(ls, 0.f, std::max(0.f, listH - list.h));
+
+  // ---- its destinations
+  gfx.fillRound(r, 6, th::panel);
+  gfx.strokeRound(r, 6, th::border);
+  gfx.pushClip(r);
+  ui.setHitClip(r);
+  Rect body = r.inset(16, 10);
+  const std::string key = routeSource_;
+  Rect title = cutTop(body, 30);
+  gfx.text(sourceLabel(key), cutLeft(title, 300), Font::Title, th::text);
+  // Assign button.
+  const bool armedHere = armed_ == key;
+  if (ui.button(id("arm", hs(key)), cutRight(title, 210, 8),
+                armedHere ? L"Done assigning" : L"Assign by clicking knobs", !armedHere)) {
+    if (armedHere) {
+      armed_.clear();
+    } else {
+      armed_ = key;
+      if (page_ == Expression || page_ == Mod) page_ = Play;
+      host.say(L"Click any knob to route " + sourceLabel(key) + L" to it; drag up or down for depth. Esc when done.", 5);
+    }
+  }
+  // Add a destination from a list of every parameter.
+  {
+    std::vector<std::wstring> items;
+    std::vector<std::pair<std::string, std::string>> targets;
+    for (const auto& m : p.modules) {
+      const ModuleDef* d = findModule(m.type);
+      if (!d || (m.type.rfind("io.", 0) == 0 && m.type != "io.voice" && m.type != "io.out")) continue;
+      for (const auto& s : d->params) {
+        if (!knobParam(s)) continue;
+        items.push_back(W(m.id) + L" · " + W(s.name));
+        targets.push_back({m.id, s.key});
+      }
+    }
+    const int pick = ui.dropdown(id("adddest", hs(key)), cutRight(title, 200, 8), L"+ Add destination", items);
+    if (pick >= 0 && size_t(pick) < targets.size()) addRoute(key, targets[size_t(pick)].first, targets[size_t(pick)].second, 0.5f);
+  }
+  if (key.rfind("note:", 0) == 0)
+    gfx.text(L"Each voice gets its own note's value; on a global module it's the newest note.", cutTop(body, 18),
+             Font::Small, th::faint);
+  else if (key.rfind("macro:", 0) == 0)
+    gfx.text(L"Turn it in the strip below, from a MIDI 2.0 assignable controller, or with CC 16-23 on its page.",
+             cutTop(body, 18), Font::Small, th::faint);
+  else
+    gfx.text(L"Depth is added in each parameter's own range: +100% sweeps it end to end.", cutTop(body, 18),
+             Font::Small, th::faint);
+  cutTop(body, 6);
+
+  const float v = sourceValue(key);
+  int removeMod = -1, removeCable = -1;
+  int rows = 0;
+  for (size_t i = 0; i < p.mods.size(); ++i) {
+    const ModRoute& mr = p.mods[i];
+    if (keyOf(mr.from) != key) continue;
+    ++rows;
+    const PatchModule* dm = p.find(mr.to.module);
+    const ModuleDef* dd = dm ? findModule(dm->type) : nullptr;
+    const int pi = dd ? dd->paramIndex(mr.to.port) : -1;
+    const std::wstring dest = W(mr.to.module) + L" · " + (pi >= 0 ? W(dd->params[size_t(pi)].name) : W(mr.to.port));
+    Rect row = cutTop(body, 30, 6);
+    Rect x = cutRight(row, 26, 6);
+    Rect live = cutRight(row, 150, 10);
+    float norm = (mr.depth + 1.f) * 0.5f;
+    if (ui.slider(id("depth", i * 7919 + hs(mr.to.module + mr.to.port)), row, norm, 0.5f, dest,
+                  fmt(L"%+.0f%%", (norm * 2 - 1) * 100), th::mod)) {
+      engine().edit().mods[i].depth = std::clamp(norm * 2.f - 1.f, -1.f, 1.f);
+      host.deferCommit();
+    }
+    // Live: where the parameter is now, against its knob value.
+    gfx.fillRound(live, 3, th::inset);
+    if (dd && pi >= 0) {
+      const float base = dd->params[size_t(pi)].toNorm(engine().param(mr.to.module, mr.to.port));
+      const float now = engine().paramModulated(mr.to.module, pi);
+      Rect track = live.inset(6, live.h * 0.5f - 2);
+      gfx.fill(track, th::ghost);
+      gfx.fill(Rect{track.x + track.w * base - 1, track.y - 4, 2, track.h + 8}, th::glass);
+      if (std::isfinite(now)) gfx.fillCircle(track.x + track.w * std::clamp(now, 0.f, 1.f), track.cy(), 4, th::mod);
+    }
+    if (ui.button(id("rmroute", i * 31 + std::hash<std::wstring>{}(dest)), x, L"\x00D7")) removeMod = int(i);
+  }
+  for (size_t i = 0; i < p.cables.size(); ++i) {
+    const Cable& c = p.cables[i];
+    if (keyOf(c.from) != key) continue;
+    ++rows;
+    const PatchModule* dm = p.find(c.to.module);
+    const ModuleDef* dd = dm ? findModule(dm->type) : nullptr;
+    const int ii = dd ? dd->inputIndex(c.to.port) : -1;
+    Rect row = cutTop(body, 30, 6);
+    Rect x = cutRight(row, 26, 6);
+    gfx.fillRound(row, 3, th::inset);
+    gfx.text(L"Cable into " + W(c.to.module) + L" · " + (ii >= 0 ? W(dd->inputs[size_t(ii)].name) : W(c.to.port)),
+             Rect{row.x + 8, row.y, row.w - 180, row.h}, Font::Small, th::dim);
+    gfx.text(L"full strength, patched", Rect{row.r() - 170, row.y, 160, row.h}, Font::Tiny, th::faint, HA::R);
+    if (ui.button(id("rmcable", i * 37 + hs(c.to.module + c.to.port)), x, L"\x00D7")) removeCable = int(i);
+  }
+  if (!rows) {
+    cutTop(body, 20);
+    gfx.text(L"Nothing follows " + sourceLabel(key) + L" yet.", cutTop(body, 22), Font::Normal, th::dim);
+    gfx.text(L"Add a destination above, or press Assign and click knobs on the Play, Mod or FX pages.",
+             cutTop(body, 20), Font::Small, th::faint);
+  }
+  (void)v;
+  ui.clearHitClip();
+  gfx.popClip();
+  if (removeMod >= 0) {
+    engine().edit().mods.erase(engine().edit().mods.begin() + removeMod);
+    inst.commitEdit();
+  } else if (removeCable >= 0) {
+    Patch& e = engine().edit();
+    const Cable c = e.cables[size_t(removeCable)];
+    e.cables.erase(e.cables.begin() + removeCable);
+    inst.commitEdit();
+    host.say(L"Unplugged " + sourceLabel(key) + L" from " + W(c.to.module) + L" " + W(c.to.port) +
+                 L". It now reads its default (patch it back on the Patch page).",
+             5);
+  }
+}
+
+void FrontPanel::drawExpression(Rect r) {
+  Rect view = r.inset(14, 12);
+  // A strip of live note meters across the top: what the focus voice is sending.
+  Rect strip = cutTop(view, 64, 12);
+  gfx.fillRound(strip, 6, th::panel);
+  gfx.strokeRound(strip, 6, th::border);
+  Rect s = strip.inset(14, 8);
+  const int focus = engine().focusLane();
+  Rect info = cutLeft(s, 190, 12);
+  if (focus >= 0) {
+    const auto lv = engine().laneView(focus);
+    gfx.text(L"Voice " + std::to_wstring(focus + 1) + L"  ·  " + kNoteNames[lv.note % 12] + std::to_wstring(lv.note / 12 - 1),
+             Rect{info.x, info.y, info.w, 22}, Font::Bold, th::text);
+    gfx.text(lv.gate ? L"held" : L"releasing", Rect{info.x, info.y + 24, info.w, 18}, Font::Small,
+             lv.gate ? th::ok : th::faint);
+    const std::pair<const wchar_t*, float> meters[] = {{L"Velocity", lv.velocity}, {L"Pressure", lv.pressure}, {L"Timbre", lv.timbre}};
+    const float w = s.w / 3.f;
+    for (int i = 0; i < 3; ++i) {
+      Rect c{s.x + w * float(i), s.y, w - 16, s.h};
+      gfx.text(meters[i].first, Rect{c.x, c.y, c.w, 18}, Font::Small, th::dim);
+      Rect b{c.x, c.y + 26, c.w, 8};
+      gfx.fillRound(b, 4, th::inset);
+      gfx.fillRound(Rect{b.x, b.y, b.w * std::clamp(meters[i].second, 0.f, 1.f), b.h}, 4, th::mod);
+      gfx.text(fmt(L"%.0f%%", meters[i].second * 100), Rect{c.x, c.y, c.w, 18}, Font::MonoSmall, th::faint, HA::R);
+    }
+  } else {
+    gfx.text(L"Play a note", Rect{info.x, info.y, info.w, 22}, Font::Bold, th::dim);
+    gfx.text(L"Velocity, pressure and timbre for the newest voice show here as you play.", s, Font::Small, th::faint);
+  }
+  drawRouting(view, true);
+}
+
+void FrontPanel::drawMod(Rect r) {
+  // Modulators on top (scrolling row), the routes below.
+  Rect view = r.inset(0, 0);
+  Rect top = cutTop(view, std::min(330.f, view.h * 0.5f));
+  drawCards(top,
+            [](const PatchModule&, const ModuleDef& d) {
+              return d.category == "Modulation" || d.category == "Sequencing" || d.type == "env.follow";
+            },
+            true, L"No modulators yet: right-click any knob and pick + New LFO.");
+  drawRouting(view.inset(14, 8), false);
+}
+
+// ------------------------------------------------------------------ macros
+void FrontPanel::drawMacros(Rect r) {
+  const Patch& p = patch();
+  Rect head = cutLeft(r, 84, 8);
+  gfx.text(L"MACROS", Rect{head.x, head.y + 2, head.w, 16}, Font::Header, th::dim);
+  const int hw = engine().macroPage();
+  gfx.text(L"Knobs: page " + std::wstring(1, wchar_t(L'A' + hw)), Rect{head.x, head.y + 20, head.w, 14}, Font::Tiny,
+           th::faint);
+  static const std::vector<std::wstring> pages = {L"A", L"B", L"C", L"D"};
+  const int pick = ui.segmented(id("mpage"), Rect{head.x, head.y + 38, 80, 22}, pages, hw);
+  if (pick >= 0 && pick != hw) engine().command(Command{CommandType::SetMacroPage, pick, 0});
+  for (int i = 0; i < 4; ++i)
+    if (ui.isHot(id("mpage") ^ uint64_t(0x1000 + i)))
+      ui.tooltip(L"Which eight macros the hardware knobs (CC 16-23) control; CC 24 steps through the pages");
+
+  // All 32, in four groups of eight; the hardware page is lit.
+  const float gap = 10.f;
+  const float gw = (r.w - gap * 3) / 4.f;
+  std::map<int, int> dests;
+  for (const auto& m : p.mods) {
+    const std::string k = keyOf(m.from);
+    if (k.rfind("macro:", 0) == 0) ++dests[std::atoi(k.c_str() + 6)];
+  }
+  for (int g = 0; g < kMacroPages; ++g) {
+    Rect gr{r.x + float(g) * (gw + gap), r.y, gw, r.h};
+    const bool live = g == hw;
+    gfx.fillRound(gr, 5, live ? alpha(th::copper, 0.08f) : th::inset);
+    gfx.strokeRound(gr, 5, live ? alpha(th::copper, 0.5f) : th::border);
+    gfx.text(std::wstring(1, wchar_t(L'A' + g)), Rect{gr.x + 6, gr.y + 2, 14, 14}, Font::Tiny,
+             live ? th::copper : th::faint);
+    const float w = (gr.w - 16) / 8.f;
+    for (int k = 0; k < 8; ++k) {
+      const int i = g * 8 + k;
+      Rect c{gr.x + 12 + w * float(k), gr.y, w, gr.h};
+      float v = engine().macro(i);
+      const bool picked = engine().macroPickedUp(i);
+      const uint64_t wid = id("macro", uint64_t(i));
+      const std::string mkey = "macro:" + std::to_string(i);
+      if (armed_ == mkey) gfx.strokeCircle(c.cx(), c.y + 22, 19, th::mod, 2);
+      if (ui.knob(wid, c.cx(), c.y + 22, 14, v, 0, live ? th::copper : mix(th::copper, th::dim, 0.4f), !picked))
+        inst.setMacro(i, v);
+      const std::string& nm = p.macroNames[size_t(i)];
+      gfx.text(nm.empty() ? L"M" + std::to_wstring(i + 1) : W(nm), Rect{c.x - 2, c.y + 40, c.w + 4, 13}, Font::Tiny,
+               nm.empty() ? th::faint : th::dim, HA::C);
+      const int n = dests.count(i) ? dests[i] : 0;
+      if (n) gfx.fillCircle(c.cx(), c.y + 57, 2.5f, th::mod);
+      if (ui.isHot(wid)) {
+        std::wstring tip = L"M" + std::to_wstring(i + 1) + L": " + std::to_wstring(n) +
+                           (n == 1 ? L" destination" : L" destinations") + L"  ·  right-click to assign";
+        if (!picked) tip = L"Waiting for the hardware knob to reach this value (pickup)";
+        ui.tooltip(tip);
+        if (ui.in.rpressed) {
+          menuActions_.clear();
+          std::vector<std::wstring> items = {L"Assign by clicking knobs", L"Show its routes", L"Clear its routes"};
+          menuActions_.push_back([this, mkey] {
+            armed_ = mkey;
+            if (page_ != Play && page_ != Fx && page_ != Mod) page_ = Play;
+          });
+          menuActions_.push_back([this, mkey] {
+            routeSource_ = mkey;
+            page_ = Mod;
+          });
+          menuActions_.push_back([this, mkey] { removeRoutesFrom(mkey); });
+          menuOwner_ = id("macromenu", uint64_t(i));
+          ui.openMenu(menuOwner_, Rect{c.x, c.y + 40, c.w, 2}, std::move(items));
+        }
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Launchpad
+void FrontPanel::memberRow(Rect& body, const RemoteView& v, const std::string& res, const std::string& member,
+                           const Json& prop, const Json& value, float labelW) {
+  RemoteDevices& devs = inst.devices();
+  const std::wstring title = W(prop["title"].asString(member));
+  const std::wstring hint = memberHint(member);
+  Rect row = cutTop(body, 30, 4);
+  Rect label = cutLeft(row, labelW, 10);
+  gfx.text(title, label, Font::Small, th::dim);
+  const uint64_t wid = id("lp", hs(res + "/" + member) ^ v.muid);
+  const std::string type = prop["type"].asString("");
+  auto set = [&](const Json& j) { devs.change(v.muid, res, member, j); };
+  const RemoteResource* rr = v.resource(res);
+  const bool canSet = rr && rr->canSet;
+
+  if (type == "boolean") {
+    const bool on = value.asBool(false);
+    Rect c = cutLeft(row, 120);
+    if (ui.chip(wid, c, on ? L"On" : L"Off", on, th::ci) && canSet) set(Json(!on));
+  } else if (type == "integer" && prop["minimum"].isNumber() && prop["maximum"].isNumber()) {
+    const int lo = prop["minimum"].asInt(), hi = prop["maximum"].asInt();
+    const int cur = value.asInt(lo);
+    if (member == "root" && lo == 0 && hi == 11) {
+      std::vector<std::wstring> names(kNoteNames, kNoteNames + 12);
+      const int pick = ui.segmented(wid, row, names, cur);
+      if (pick >= 0 && pick != cur && canSet) set(Json(pick));
+    } else if (member == "scale" && !v.scaleNames.empty()) {
+      std::vector<std::wstring> items;
+      for (const auto& s : v.scaleNames) items.push_back(W(s));
+      const std::wstring label2 = cur >= 0 && size_t(cur) < items.size() ? items[size_t(cur)] : std::to_wstring(cur);
+      const int pick = ui.dropdown(wid, cutLeft(row, std::min(row.w, 260.f)), label2, items, cur);
+      if (pick >= 0 && pick != cur && canSet) set(Json(pick));
+    } else if (hi - lo <= 7) {
+      std::vector<std::wstring> items;
+      for (int i = lo; i <= hi; ++i) items.push_back(std::to_wstring(i));
+      const int pick = ui.segmented(wid, cutLeft(row, std::min(row.w, float(hi - lo + 1) * 34.f)), items, cur - lo);
+      if (pick >= 0 && pick + lo != cur && canSet) set(Json(pick + lo));
+    } else {
+      Rect minus = cutLeft(row, 30, 4);
+      Rect val = cutLeft(row, 56, 4);
+      Rect plus = cutLeft(row, 30, 4);
+      if (ui.button(wid ^ 1, minus, L"\x2212", false, canSet && cur > lo)) set(Json(cur - 1));
+      gfx.fillRound(val, 4, th::inset);
+      gfx.text(std::to_wstring(cur), val, Font::MonoBold, th::text, HA::C);
+      if (ui.button(wid ^ 2, plus, L"+", false, canSet && cur < hi)) set(Json(cur + 1));
+    }
+  } else if (type == "string" && prop["enum"].isArray()) {
+    std::vector<std::string> opts;
+    for (const auto& o : prop["enum"].items())
+      if (o.isString()) opts.push_back(o.asString());
+    const std::string cur = value.asString("");
+    int at = -1;
+    std::vector<std::wstring> items;
+    for (size_t i = 0; i < opts.size(); ++i) {
+      items.push_back(pretty(opts[i]));
+      if (opts[i] == cur) at = int(i);
+    }
+    int pick = -1;
+    if (opts.size() <= 5)
+      pick = ui.segmented(wid, cutLeft(row, std::min(row.w, float(opts.size()) * 96.f)), items, at);
+    else
+      pick = ui.dropdown(wid, cutLeft(row, std::min(row.w, 260.f)), at >= 0 ? items[size_t(at)] : W(cur), items, at);
+    if (pick >= 0 && pick != at && canSet) set(Json(opts[size_t(pick)]));
+  } else {
+    gfx.text(value.isString() ? W(value.asString()) : W(value.dump()), row, Font::Mono, th::text);
+  }
+  if (!hint.empty()) {
+    Rect h = cutTop(body, 16, 4);
+    gfx.text(hint, Rect{h.x + labelW + 10, h.y, h.w - labelW - 10, h.h}, Font::Tiny, th::faint);
+  }
+}
+
+void FrontPanel::drawLaunchpad(Rect r) {
+  RemoteDevices& devs = inst.devices();
+  Rect view = r.inset(14, 12);
+
+  // Which device.
+  std::vector<const RemoteView*> pads;
+  for (const auto& v : devs.views())
+    if (v.resource(RemoteDevices::kScale) || v.resource(RemoteDevices::kPlay) || v.launchpad) pads.push_back(&v);
+  const RemoteView* v = nullptr;
+  for (const auto* p : pads)
+    if (p->muid == deviceMuid_) v = p;
+  if (!v && !pads.empty()) v = pads.front();
+
+  Rect bar = cutTop(view, 44, 12);
+  gfx.fillRound(bar, 6, th::panel);
+  gfx.strokeRound(bar, 6, th::border);
+  Rect b = bar.inset(12, 8);
+  if (ui.button(id("lpfind"), cutRight(b, 130, 8), L"Find devices", pads.empty())) host.findDevices();
+  if (v) {
+    gfx.fillCircle(b.x + 6, b.cy(), 5, v->ready ? th::ok : th::warn);
+    wchar_t muid[16];
+    std::swprintf(muid, 16, L"%07X", v->muid);
+    std::wstring line = W(v->name) + L"   ·   " + host.sourceName(v->source) + L"   ·   MUID " + muid;
+    gfx.text(line, Rect{b.x + 18, b.y, b.w - 18, b.h}, Font::Bold, th::text);
+    if (pads.size() > 1) {
+      std::vector<std::wstring> items;
+      for (const auto* p : pads) items.push_back(W(p->name) + L" · " + host.sourceName(p->source));
+      const int pick = ui.dropdown(id("lppick"), cutRight(b, 220, 8), L"Switch device", items);
+      if (pick >= 0) deviceMuid_ = pads[size_t(pick)]->muid;
+    }
+  } else {
+    gfx.text(L"No Launchpad found yet", Rect{b.x, b.y, b.w, b.h}, Font::Bold, th::dim);
+  }
+
+  if (!v) {
+    Rect msg = view;
+    cutTop(msg, 30);
+    gfx.text(L"Connect a Launchpad Pro MIDI 2.0 running the IC-Alchemy firmware.", cutTop(msg, 24), Font::Normal, th::dim, HA::C);
+    gfx.text(L"Pick it (or All inputs) under MIDI at the top, then press Find devices.", cutTop(msg, 22), Font::Small,
+             th::faint, HA::C);
+    gfx.text(L"Alembic asks over MIDI-CI and edits its scale and pad settings with Property Exchange.", cutTop(msg, 22),
+             Font::Small, th::faint, HA::C);
+    return;
+  }
+  if (!v->status.empty()) {
+    Rect st = cutTop(view, 26, 8);
+    gfx.fillRound(st, 4, alpha(th::warn, 0.12f));
+    gfx.text(W(v->status), st.inset(10, 0), Font::Small, th::warn);
+  }
+  if (!v->ready) {
+    gfx.text(L"Reading the device's resources...", cutTop(view, 24), Font::Normal, th::dim);
+    return;
+  }
+
+  // Two columns of settings and a third that ties the pads to the sound.
+  const float colW = (view.w - 24) / 3.f;
+  auto column = [&](Rect c, const char* res, const wchar_t* title) {
+    gfx.fillRound(c, 6, th::panel);
+    gfx.strokeRound(c, 6, th::border);
+    Rect body = c.inset(14, 8);
+    const RemoteResource* rr = v->resource(res);
+    section(body, title);
+    if (!rr) {
+      gfx.text(L"This device doesn't offer it.", cutTop(body, 20), Font::Small, th::faint);
+      return;
+    }
+    const Json& value = std::string(res) == RemoteDevices::kScale ? v->scale : v->play;
+    if (!value.isObject()) {
+      gfx.text(L"Waiting for its value...", cutTop(body, 20), Font::Small, th::faint);
+      return;
+    }
+    for (const auto& kv : rr->schema["properties"].members())
+      memberRow(body, *v, res, kv.first, kv.second, value[kv.first], 130);
+    if (!rr->canSet) gfx.text(L"Read only on this device.", cutTop(body, 20), Font::Small, th::faint);
+  };
+  Rect c1 = cutLeft(view, colW, 12);
+  Rect c2 = cutLeft(view, colW, 12);
+  column(c1, RemoteDevices::kScale, L"SCALE");
+  column(c2, RemoteDevices::kPlay, L"PADS");
+
+  // The pads and the sound.
+  gfx.fillRound(view, 6, th::panel);
+  gfx.strokeRound(view, 6, th::border);
+  Rect body = view.inset(14, 8);
+  section(body, L"WHAT THE PADS PLAY");
+  const Patch& p = patch();
+  for (const char* src : {"note:vel", "note:press", "note:timbre"}) {
+    std::vector<std::wstring> dests;
+    for (const auto& m : p.mods)
+      if (keyOf(m.from) == src) dests.push_back(W(m.to.module) + L" " + W(m.to.port) + fmt(L" %+.0f%%", m.depth * 100));
+    for (const auto& c : p.cables)
+      if (keyOf(c.from) == src) dests.push_back(W(c.to.module) + L" " + W(c.to.port) + L" (cable)");
+    Rect head = cutTop(body, 22);
+    gfx.text(sourceLabel(src), head, Font::Bold, th::text);
+    const uint64_t eid = id("lpedit", hs(src));
+    if (ui.button(eid, cutRight(head, 70), L"Edit")) {
+      routeSource_ = src;
+      page_ = Expression;
+    }
+    if (dests.empty()) gfx.text(L"goes nowhere yet", cutTop(body, 18), Font::Small, th::faint);
+    for (size_t i = 0; i < dests.size() && i < 4; ++i) gfx.text(L"\x2192 " + dests[i], cutTop(body, 17), Font::Small, th::dim);
+    if (dests.size() > 4) gfx.text(L"and " + std::to_wstring(dests.size() - 4) + L" more", cutTop(body, 17), Font::Small, th::faint);
+    cutTop(body, 8);
+  }
+  cutTop(body, 6);
+  gfx.text(L"Pressure with Instant threshold starts at the first touch,", cutTop(body, 16), Font::Tiny, th::faint);
+  gfx.text(L"so a light hold already moves what pressure controls.", cutTop(body, 16), Font::Tiny, th::faint);
+}
+
+// ------------------------------------------------------------------ MIDI-CI
+void FrontPanel::drawCi(Rect r) {
+  Rect view = r.inset(14, 12);
+  const float colW = (view.w - 24) / 3.f;
+  Rect c1 = cutLeft(view, colW, 12), c2 = cutLeft(view, colW, 12), c3 = view;
+  for (const Rect& c : {c1, c2, c3}) {
+    gfx.fillRound(c, 6, th::panel);
+    gfx.strokeRound(c, 6, th::border);
+  }
+
+  // ---- Alembic as a responder
+  {
+    Rect body = c1.inset(14, 8);
+    ci::Responder& rsp = inst.ci();
+    section(body, L"ALEMBIC (RESPONDER)");
+    auto kv = [&](const std::wstring& k, const std::wstring& v) {
+      Rect row = cutTop(body, 20);
+      gfx.text(k, row, Font::Small, th::dim);
+      gfx.text(v, row, Font::Mono, th::text, HA::R);
+    };
+    wchar_t muid[32];
+    std::swprintf(muid, 32, L"0x%07X", rsp.muid());
+    kv(L"MUID", muid);
+    kv(L"Device", L"7D 00 00 · family 0002 · model 0001");
+    kv(L"Peers seen", std::to_wstring(rsp.peerCount()));
+    kv(L"Messages received", std::to_wstring(rsp.received()));
+    kv(L"Rejected (NAK)", std::to_wstring(rsp.rejected()));
+    kv(L"Subscribers: parameters", std::to_wstring(rsp.subscriberCount("X-ParamValues")));
+    kv(L"Subscribers: patch", std::to_wstring(rsp.subscriberCount("X-Patch")));
+    kv(L"Subscribers: program list", std::to_wstring(rsp.subscriberCount("ProgramList")));
+    section(body, L"PROFILES");
+    static const wchar_t* names[] = {L"MPE (lower zone)", L"Hardware macro knobs", L"Follow MIDI clock"};
+    for (int i = 0; i < 3; ++i) {
+      Rect row = cutTop(body, 26, 4);
+      const bool on = inst.profileOn(size_t(i));
+      if (ui.chip(id("ciprof", uint64_t(i)), cutLeft(row, 200, 8), names[i], on, th::ci))
+        inst.setProfileFromUi(size_t(i), !on);
+      gfx.text(on ? L"enabled" : L"disabled", row, Font::Small, on ? th::ok : th::faint, HA::R);
+    }
+    section(body, L"PROPERTY EXCHANGE");
+    for (const wchar_t* res : {L"ResourceList", L"DeviceInfo", L"ChannelList", L"ProgramList", L"ChCtrlList",
+                               L"X-ModuleCatalog", L"X-Patch", L"X-ParamValues"})
+      gfx.text(res, cutTop(body, 17), Font::MonoSmall, th::dim);
+  }
+
+  // ---- devices Alembic found (initiator)
+  {
+    RemoteDevices& devs = inst.devices();
+    Rect body = c2.inset(14, 8);
+    Rect h = body;
+    section(body, L"DEVICES (INITIATOR)");
+    if (ui.button(id("cifind"), Rect{h.r() - 110, h.y + 6, 110, 22}, L"Find devices")) host.findDevices();
+    if (devs.views().empty()) {
+      gfx.text(L"None yet. Devices that answer Discovery show up here.", cutTop(body, 20), Font::Small, th::faint);
+    }
+    const RemoteView* sel = nullptr;
+    if (!devs.view(ciDevice_) && !devs.views().empty()) ciDevice_ = devs.views().front().muid;
+    for (const auto& v : devs.views()) {
+      Rect row = cutTop(body, 26, 4);
+      const uint64_t wid = id("cidev", v.muid);
+      const bool on = v.muid == ciDevice_;
+      if (on) sel = &v;
+      if (ui.chip(wid, cutLeft(row, row.w - 90, 8), W(v.name) + L" · " + host.sourceName(v.source), on, th::ci))
+        ciDevice_ = v.muid;
+      wchar_t muid[16];
+      std::swprintf(muid, 16, L"%07X", v.muid);
+      gfx.text(muid, row, Font::MonoSmall, th::faint, HA::R);
+    }
+    if (sel) {
+      if (!sel->status.empty()) gfx.text(W(sel->status), cutTop(body, 18), Font::Small, th::warn);
+      section(body, L"RESOURCES");
+      for (const auto& res : sel->resources) {
+        Rect row = cutTop(body, 24, 3);
+        const uint64_t wid = id("cires", hs(res.name) ^ sel->muid);
+        const bool on = res.name == ciResource_;
+        if (ui.chip(wid, cutLeft(row, row.w - 120, 8), W(res.name), on, th::ci)) ciResource_ = res.name;
+        std::wstring caps = res.canSet ? L"get · set" : L"get";
+        if (res.canSubscribe) caps += L" · subscribe";
+        gfx.text(caps, row, Font::Tiny, th::faint, HA::R);
+      }
+      const RemoteResource* rr = sel->resource(ciResource_);
+      if (rr) {
+        Rect actions = cutTop(body, 28, 6);
+        if (ui.button(id("ciget", hs(rr->name)), cutLeft(actions, 90, 8), L"Get")) devs.refresh(sel->muid, rr->name);
+        auto it = sel->lastBody.find(rr->name);
+        const std::string bodyText = it == sel->lastBody.end() ? std::string() : it->second;
+        std::string err;
+        const Json value = Json::parse(bodyText, &err);
+        if (rr->canSet && value.isObject() && rr->schema["properties"].isObject()) {
+          section(body, L"EDIT");
+          for (const auto& kv : rr->schema["properties"].members())
+            memberRow(body, *sel, rr->name, kv.first, kv.second, value[kv.first], 120);
+        }
+        section(body, L"LAST BODY");
+        if (bodyText.empty()) gfx.text(L"(not read yet: press Get)", cutTop(body, 18), Font::Small, th::faint);
+        // Wrap the JSON text in short lines.
+        const size_t perLine = size_t(std::max(20.f, body.w / 6.4f));
+        for (size_t at = 0; at < bodyText.size() && body.h > 16; at += perLine)
+          gfx.text(W(bodyText.substr(at, perLine)), cutTop(body, 15), Font::MonoSmall, th::dim);
+      }
+    }
+  }
+
+  // ---- traffic
+  {
+    Rect body = c3.inset(14, 8);
+    section(body, L"TRAFFIC");
+    const auto log = inst.ciLog();
+    if (log.empty()) gfx.text(L"Nothing yet.", cutTop(body, 18), Font::Small, th::faint);
+    gfx.pushClip(body);
+    const size_t first = log.size() > 80 ? log.size() - 80 : 0;
+    for (size_t i = log.size(); i-- > first && body.h > 16;) {
+      const auto& e = log[i];
+      Rect row = cutTop(body, 18);
+      gfx.text(e.outgoing ? L"\x2192" : L"\x2190", Rect{row.x, row.y, 14, row.h}, Font::Small, e.outgoing ? th::copper : th::ci);
+      wchar_t pre[32];
+      std::swprintf(pre, 32, L"%02X  %07X", e.subId2, e.peerMuid);
+      gfx.text(pre, Rect{row.x + 16, row.y, 92, row.h}, Font::MonoSmall, th::faint);
+      gfx.text(W(e.text), Rect{row.x + 110, row.y, row.w - 110, row.h}, Font::Small, th::dim);
+    }
+    gfx.popClip();
+  }
+}
+
+}  // namespace alembic::win
