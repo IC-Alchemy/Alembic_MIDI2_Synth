@@ -1,5 +1,7 @@
 #include "host/presets.h"
 
+#include "host/preset_builder.h"
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -10,78 +12,15 @@
 
 namespace alembic {
 
-namespace {
-
+namespace presetdetail {
 std::vector<std::string>& problemLog() {
   static std::vector<std::string> log;
   return log;
 }
+}  // namespace presetdetail
 
-// A terse way to write a patch: m() adds a module, c() a cable ("id.port"),
-// r() a modulation route ("id.port" -> "id.param").
-class B {
- public:
-  B(const char* name, const char* category) {
-    p_.name = name;
-    p_.category = category;
-  }
-  B& poly(int n) { p_.polyphony = n; return *this; }
-  B& mode(VoiceMode m) { p_.voiceMode = m; return *this; }
-  B& glide(float s) { p_.glide = s; return *this; }
-  B& tempo(float bpm) { p_.tempo = bpm; return *this; }
-  B& bend(float semis) { p_.bendRange = semis; return *this; }
-  B& m(const char* id, const char* type, std::initializer_list<std::pair<const char*, float>> params = {}, bool global = false) {
-    PatchModule pm;
-    pm.id = id;
-    pm.type = type;
-    pm.global = global;
-    for (const auto& kv : params) pm.params[kv.first] = kv.second;
-    p_.modules.push_back(std::move(pm));
-    return *this;
-  }
-  B& c(const char* from, const char* to) {
-    p_.cables.push_back(Cable{ref(from), ref(to)});
-    return *this;
-  }
-  B& r(const char* from, const char* to, float depth) {
-    p_.mods.push_back(ModRoute{ref(from), ref(to), depth});
-    return *this;
-  }
-  B& macro(int i, float value, const char* name) {
-    p_.macros[size_t(i)] = value;
-    p_.macroNames[size_t(i)] = name;
-    return *this;
-  }
-  // The usual ending: voice module -> fx chain -> io.out.
-  B& out(const char* voiceId, std::initializer_list<const char*> fx, float vol = -3) {
-    m("out", "io.out", {{"vol", vol}});
-    std::string prev = voiceId;
-    for (const char* f : fx) {
-      c((prev + ".l").c_str(), (std::string(f) + ".l").c_str());
-      c((prev + ".r").c_str(), (std::string(f) + ".r").c_str());
-      prev = f;
-    }
-    c((prev + ".l").c_str(), "out.l");
-    c((prev + ".r").c_str(), "out.r");
-    return *this;
-  }
-  Patch done() {
-    p_.wireAllNoteInputs();  // MIDI reaches modules only through visible cables
-    for (const auto& s : p_.sanitize()) problemLog().push_back(p_.name + ": " + s);
-    autoLayout(p_);
-    return p_;
-  }
-
- private:
-  static PortRef ref(const char* s) {
-    const std::string t = s;
-    const auto dot = t.find('.');
-    return PortRef{t.substr(0, dot), dot == std::string::npos ? "" : t.substr(dot + 1)};
-  }
-  Patch p_;
-};
-
-}  // namespace
+using presetdetail::B;
+using presetdetail::problemLog;
 
 void autoLayout(Patch& p) {
   // Depth = longest cable path from a module with no cabled inputs. Bounded
@@ -467,6 +406,10 @@ std::vector<Patch> factoryPatches() {
                   .out("voice", {})
                   .done());
 
+  // 13..41: the Pico2Seq factory voices (presets_pico2seq.cpp).
+  presetdetail::addPico2SeqPresets(v);
+  // 42..73: the library (presets_library.cpp).
+  presetdetail::addLibraryPresets(v);
   return v;
 }
 
