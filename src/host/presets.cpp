@@ -469,6 +469,22 @@ PresetBank::PresetBank() {
 }
 
 namespace {
+// UTF-8 <-> path, the same in C++17 and C++20 (where u8path is deprecated
+// and u8string() returns std::u8string). path::string() would use the ANSI
+// code page on Windows and throw on names it can't represent.
+#if defined(__cpp_char8_t)
+std::filesystem::path pathFromUtf8(const std::string& s) {
+  return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+std::string utf8(const std::filesystem::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+#else
+std::filesystem::path pathFromUtf8(const std::string& s) { return std::filesystem::u8path(s); }
+std::string utf8(const std::filesystem::path& p) { return p.u8string(); }
+#endif
+
 std::string safeFileStem(const std::string& name) {
   std::string s;
   for (char c : name) {
@@ -490,7 +506,7 @@ std::vector<std::string> PresetBank::loadUserFolder(const std::filesystem::path&
   std::filesystem::create_directories(dir, ec);
   std::vector<std::filesystem::path> files;
   for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
-    const std::string n = e.path().filename().string();
+    const std::string n = utf8(e.path().filename());
     if (e.is_regular_file() && n.size() > 13 && n.substr(n.size() - 13) == ".alembic.json") files.push_back(e.path());
   }
   std::sort(files.begin(), files.end());
@@ -501,12 +517,12 @@ std::vector<std::string> PresetBank::loadUserFolder(const std::filesystem::path&
     std::string err;
     const Json j = Json::parse(ss.str(), &err);
     if (!err.empty()) {
-      problems.push_back(f.filename().string() + ": " + err);
+      problems.push_back(utf8(f.filename()) + ": " + err);
       continue;
     }
     std::vector<std::string> pr;
     Patch p = Patch::fromJson(j, &pr);
-    for (const auto& s : pr) problems.push_back(f.filename().string() + ": " + s);
+    for (const auto& s : pr) problems.push_back(utf8(f.filename()) + ": " + s);
     presets_.push_back(Preset{std::move(p), false, f});
   }
   return problems;
@@ -517,11 +533,11 @@ int PresetBank::saveUser(const Patch& patch, std::string* error) {
     if (error) *error = "no user preset folder";
     return -1;
   }
-  const auto path = userDir_ / std::filesystem::u8path(safeFileStem(patch.name) + ".alembic.json");
+  const auto path = userDir_ / pathFromUtf8(safeFileStem(patch.name) + ".alembic.json");
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
-      if (error) *error = "cannot write " + path.string();
+      if (error) *error = "cannot write " + utf8(path);
       return -1;
     }
     out << patch.toJson().dump(true);
