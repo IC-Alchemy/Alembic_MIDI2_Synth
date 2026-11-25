@@ -1,0 +1,1282 @@
+#include "core/engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <map>
+
+#include "rpdsp/transport.h"
+
+namespace alembic {
+
+namespace {
+constexpr int kPpqn = 96;
+constexpr float kQuietLevel = 1e-4f;  // -80 dBFS
+constexpr int kQuietBlocks = 24;
+constexpr float kParamSmooth = 0.35f;  // per block, ~1.5 ms
+
+uint32_t nowMicros() {
+  using namespace std::chrono;
+  return uint32_t(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+inline float lanePseudoRandom(uint32_t serial) {
+  uint32_t x = serial * 0x9E3779B9u + 0x7F4A7C15u;
+  x ^= x >> 16;
+  x *= 0x85EBCA6Bu;
+  x ^= x >> 13;
+  return float(x) / 2147483648.f - 1.f;
+}
+}  // namespace
+
+// --- Plan ------------------------------------------------------------------------
+
+struct Instance {
+  std::string id;
+  const ModuleDef* def = nullptr;
+  Rate rate = Rate::Voice;
+  int lanes = 1;
+  int outCount = 0;
+  std::vector<std::unique_ptr<ModuleDsp>> dsp;
+  std::vector<float> out;
+  float* outPtr(int lane, int port) { return out.data() + (size_t(lane) * size_t(outCount) + size_t(port)) * kBlock; }
+};
+
+struct Source {
+  Instance* inst = nullptr;
+  int port = 0;
+};
+
+struct NodeMod {
+  Source src;
+  int param = 0;
+  float depth = 0;
+};
+
+struct Node {
+  std::shared_ptr<Instance> inst;
+  bool voice = true;
+  int nIn = 0, nOut = 0, nParam = 0;
+  std::array<Source, kMaxPorts> src{};
+  std::array<Normal, kMaxPorts> normal{};
+  std::array<bool, kMaxPorts> connected{};
+  std::unique_ptr<std::atomic<float>[]> target{new std::atomic<float>[kMaxParams]};      // natural value
+  std::unique_ptr<std::atomic<float>[]> targetNorm{new std::atomic<float>[kMaxParams]};  // same, normalised
+  std::array<float, kMaxParams> norm{};
+  std::array<float, kMaxParams> natural{};
+  std::array<bool, kMaxParams> continuous{};
+  bool primed = false;
+  std::vector<NodeMod> mods;
+  std::array<float, kMaxParams> modAcc{};
+  std::array<float, kMaxParams> laneParams{};
+  std::array<std::array<float, kBlock>, kMaxPorts> scratch{};
+};
+
+struct Plan {
+  uint64_t serial = 0;
+  int lanes = 1;
+  VoiceMode mode = VoiceMode::Poly;
+  bool fresh = false;  // a new patch: apply macros
+  float glide = 0, bendRange = 2, tempo = 120;
+  std::array<float, kMacroCount> macros{};
+  std::vector<std::unique_ptr<Node>> nodes;
+  std::map<std::string, int> index;
+  Instance* out = nullptr;
+  std::vector<Source> taps;  // voice outputs that feed global modules
+  std::vector<std::shared_ptr<Instance>> instances;
+};
+
+// --- Lane ------------------------------------------------------------------------
+
+struct Engine::Lane {
+  int index = 0;
+  bool active = false, gate = false, held = false, sustained = false;
+  bool triggered = false, retrig = false, pendingOff = false, detached = false, needsReset = false;
+  int note = 60, channel = 0;
+  uint64_t order = 0;
+  uint32_t serial = 0;
+  float velocity = 0, relVel = 0;
+  float pnBend = 0;          // -1..1
+  float pitchOverride = -1;  // absolute semitones, < 0 = none
+  float pressure = 0;
+  bool hasPolyPressure = false;
+  float timbre = 0.5f;
+  bool hasNoteTimbre = false;
+  float mod = 0, volume = 1, pan = 0, random = 0;
+  float pitchTarget = 0, pressTarget = -1, timbreTarget = -1;
+  rpdsp::LinearSmoother pitchS, pressS, timbreS;
+  std::array<float, kBlock> pitchBuf{}, pressBuf{}, timbreBuf{}, gateBuf{}, velBuf{};
+  int quiet = 0;
+  double releasedAt = 0;
+  LaneInfo info;
+};
+
+// --- Construction / control thread ------------------------------------------------
+
+Engine::Engine() {
+  for (int i = 0; i < kMaxLanes; ++i) {
+    lanes_.push_back(std::make_unique<Lane>());
+    lanes_.back()->index = i;
+  }
+  ones_.fill(1.f);
+  knobs_.reset(0.f, 0.02f);
+  for (auto& b : macroPicked_) b.store(true);
+  prepare(48000, 4096);
+}
+
+Engine::~Engine() = default;
+
+void Engine::prepare(float sampleRate, int maxFrames) {
+  sampleRate_ = sampleRate > 1000 ? sampleRate : 48000;
+  maxFrames_ = std::max(kBlock, maxFrames);
+  pending_.store(nullptr);
+  cur_ = nullptr;
+  plans_.clear();
+  activeSerial_.store(0);
+  for (auto& l : lanes_) {
+    l->pitchS.prepare(sampleRate_, 2.f);
+    l->pressS.prepare(sampleRate_, 8.f);
+    l->timbreS.prepare(sampleRate_, 8.f);
+    l->active = l->gate = false;
+  }
+  global_.sampleRate = sampleRate_;
+  rpdsp::transport::configure(kPpqn, sampleRate_);
+  perfBudget_ = 0;
+  loadPatch(patch_);
+}
+
+void Engine::loadPatch(const Patch& patch) {
+  patch_ = patch;
+  patch_.sanitize();
+  auto plan = compile(patch_, plans_.empty() ? nullptr : plans_.back().get());
+  plan->fresh = true;
+  publish(std::move(plan));
+}
+
+void Engine::commit() {
+  patch_.sanitize();
+  auto plan = compile(patch_, plans_.empty() ? nullptr : plans_.back().get());
+  publish(std::move(plan));
+}
+
+void Engine::publish(std::shared_ptr<Plan> plan) {
+  plan->serial = nextSerial_++;
+  Plan* raw = plan.get();
+  plans_.push_back(std::move(plan));
+  pending_.store(raw, std::memory_order_release);
+  collectGarbage();
+}
+
+void Engine::collectGarbage() {
+  const uint64_t active = activeSerial_.load(std::memory_order_acquire);
+  while (plans_.size() > 1 && plans_.front()->serial < active) plans_.pop_front();
+}
+
+std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
+  auto plan = std::make_shared<Plan>();
+  plan->lanes = p.lanes();
+  plan->mode = p.voiceMode;
+  plan->glide = p.glide;
+  plan->bendRange = p.bendRange;
+  plan->tempo = p.tempo;
+  plan->macros = p.macros;
+
+  // Instances, reused from the previous plan where possible.
+  std::map<std::string, std::shared_ptr<Instance>> byId;
+  for (const auto& m : p.modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d) continue;
+    const Rate rate = p.rateOf(m);
+    const int lanes = rate == Rate::Voice ? plan->lanes : 1;
+    std::shared_ptr<Instance> inst;
+    if (previous) {
+      for (const auto& old : previous->instances)
+        if (old->id == m.id && old->def == d && old->rate == rate && old->lanes == lanes) inst = old;
+    }
+    if (!inst) {
+      inst = std::make_shared<Instance>();
+      inst->id = m.id;
+      inst->def = d;
+      inst->rate = rate;
+      inst->lanes = lanes;
+      inst->outCount = int(d->outputs.size());
+      inst->out.assign(size_t(lanes) * size_t(std::max(1, inst->outCount)) * kBlock, 0.f);
+      for (int i = 0; i < lanes; ++i) {
+        auto dsp = d->make();
+        dsp->prepare(sampleRate_);
+        dsp->reset();
+        inst->dsp.push_back(std::move(dsp));
+      }
+    }
+    byId[m.id] = inst;
+    plan->instances.push_back(inst);
+  }
+
+  // Processing order: Kahn's algorithm over cables and modulation routes; a
+  // cycle is broken at the earliest module in patch order.
+  const size_t n = p.modules.size();
+  std::map<std::string, size_t> pos;
+  for (size_t i = 0; i < n; ++i) pos[p.modules[i].id] = i;
+  std::vector<std::vector<size_t>> outs(n);
+  std::vector<int> indeg(n, 0);
+  auto addEdge = [&](const std::string& a, const std::string& b) {
+    if (a == b || !pos.count(a) || !pos.count(b)) return;
+    outs[pos[a]].push_back(pos[b]);
+    ++indeg[pos[b]];
+  };
+  for (const auto& c : p.cables) addEdge(c.from.module, c.to.module);
+  for (const auto& r : p.mods) addEdge(r.from.module, r.to.module);
+  std::vector<size_t> order;
+  std::vector<bool> done(n, false);
+  while (order.size() < n) {
+    size_t pick = n;
+    for (size_t i = 0; i < n; ++i)
+      if (!done[i] && indeg[i] == 0) {
+        pick = i;
+        break;
+      }
+    if (pick == n)
+      for (size_t i = 0; i < n; ++i)
+        if (!done[i]) {
+          pick = i;
+          break;
+        }
+    done[pick] = true;
+    order.push_back(pick);
+    for (size_t o : outs[pick]) --indeg[o];
+  }
+
+  for (size_t oi : order) {
+    const PatchModule& m = p.modules[oi];
+    auto it = byId.find(m.id);
+    if (it == byId.end()) continue;
+    auto node = std::make_unique<Node>();
+    node->inst = it->second;
+    const ModuleDef* d = node->inst->def;
+    node->voice = node->inst->rate == Rate::Voice;
+    node->nIn = int(d->inputs.size());
+    node->nOut = int(d->outputs.size());
+    node->nParam = int(d->params.size());
+    for (int k = 0; k < node->nIn; ++k) node->normal[size_t(k)] = d->inputs[size_t(k)].normal;
+    for (int i = 0; i < kMaxParams; ++i) {
+      const bool has = i < node->nParam;
+      const float v = has ? m.param(*d, i) : 0.f;
+      node->target[i].store(v);
+      node->targetNorm[i].store(has ? d->params[size_t(i)].toNorm(v) : 0.f);
+      node->natural[size_t(i)] = v;
+      node->norm[size_t(i)] = has ? d->params[size_t(i)].toNorm(v) : 0.f;
+      node->continuous[size_t(i)] = has && (d->params[size_t(i)].curve == Curve::Linear || d->params[size_t(i)].curve == Curve::Exp);
+    }
+    plan->index[m.id] = int(plan->nodes.size());
+    if (d->type == "io.out") plan->out = node->inst.get();
+    plan->nodes.push_back(std::move(node));
+  }
+
+  // Wire cables, modulation and voice taps.
+  for (const auto& c : p.cables) {
+    auto a = byId.find(c.from.module);
+    auto bi = plan->index.find(c.to.module);
+    if (a == byId.end() || bi == plan->index.end()) continue;
+    Node& b = *plan->nodes[size_t(bi->second)];
+    const int op = a->second->def->outputIndex(c.from.port);
+    const int ip = b.inst->def->inputIndex(c.to.port);
+    if (op < 0 || ip < 0) continue;
+    b.src[size_t(ip)] = Source{a->second.get(), op};
+    b.connected[size_t(ip)] = true;
+    if (a->second->rate == Rate::Voice && !b.voice) {
+      bool known = false;
+      for (const auto& t : plan->taps) known |= (t.inst == a->second.get() && t.port == op);
+      if (!known) plan->taps.push_back(Source{a->second.get(), op});
+    }
+  }
+  for (const auto& r : p.mods) {
+    auto a = byId.find(r.from.module);
+    auto bi = plan->index.find(r.to.module);
+    if (a == byId.end() || bi == plan->index.end()) continue;
+    Node& b = *plan->nodes[size_t(bi->second)];
+    const int op = a->second->def->outputIndex(r.from.port);
+    const int pi = b.inst->def->paramIndex(r.to.port);
+    if (op < 0 || pi < 0) continue;
+    b.mods.push_back(NodeMod{Source{a->second.get(), op}, pi, r.depth});
+  }
+  return plan;
+}
+
+bool Engine::setParam(const std::string& moduleId, const std::string& key, float value) {
+  PatchModule* m = patch_.find(moduleId);
+  if (!m) return false;
+  const ModuleDef* d = findModule(m->type);
+  const int i = d ? d->paramIndex(key) : -1;
+  if (i < 0) return false;
+  const auto& spec = d->params[size_t(i)];
+  value = spec.clampValue(value);
+  m->params[key] = value;
+  if (!plans_.empty()) {
+    Plan& plan = *plans_.back();
+    auto it = plan.index.find(moduleId);
+    if (it != plan.index.end()) {
+      Node& node = *plan.nodes[size_t(it->second)];
+      node.targetNorm[i].store(spec.toNorm(value), std::memory_order_relaxed);
+      node.target[i].store(value, std::memory_order_release);
+    }
+  }
+  return true;
+}
+
+float Engine::param(const std::string& moduleId, const std::string& key) const {
+  const PatchModule* m = patch_.find(moduleId);
+  const ModuleDef* d = m ? findModule(m->type) : nullptr;
+  const int i = d ? d->paramIndex(key) : -1;
+  return i < 0 ? 0.f : m->param(*d, i);
+}
+
+float Engine::readout(const std::string& moduleId, int index) const {
+  if (plans_.empty()) return 0;
+  const Plan& plan = *plans_.back();
+  auto it = plan.index.find(moduleId);
+  if (it == plan.index.end()) return 0;
+  const Instance& inst = *plan.nodes[size_t(it->second)]->inst;
+  return inst.dsp.empty() ? 0.f : inst.dsp[0]->readout(index);
+}
+
+bool Engine::noteHeld(int note) const {
+  if (note < 0 || note > 127) return false;
+  return (heldNotes_[size_t(note >> 6)].load(std::memory_order_relaxed) >> (note & 63)) & 1u;
+}
+
+Engine::LaneView Engine::laneView(int lane) const {
+  const Lane& l = *lanes_[size_t(std::clamp(lane, 0, kMaxLanes - 1))];
+  return LaneView{l.active, l.gate, l.note, l.pitchBuf[0], l.pressBuf[0], l.timbreBuf[0], l.velocity};
+}
+
+// --- Audio thread -----------------------------------------------------------------------
+
+void Engine::process(float* left, float* right, int frames) {
+  const uint32_t t0 = nowMicros();
+  const uint32_t budget = uint32_t(double(frames) / sampleRate_ * 1e6);
+  if (budget != perfBudget_) {
+    perfBudget_ = budget;
+    perf_.prepare(budget);
+  }
+  perf_.beginBlock(t0);
+
+  if (Plan* p = pending_.exchange(nullptr, std::memory_order_acq_rel)) {
+    const bool reconfigure = !cur_ || p->lanes != laneCount_ || p->mode != mode_;
+    cur_ = p;
+    activeSerial_.store(p->serial, std::memory_order_release);
+    glide_ = p->glide;
+    bendRange_ = p->bendRange;
+    if (reconfigure) {
+      allNotesOff(true);
+      laneCount_ = p->lanes;
+      mode_ = p->mode;
+      noteStackSize_ = 0;
+      if (mode_ == VoiceMode::Drone) startLane(*lanes_[0], 0, 48, 0.8f, false, false, -1);
+    }
+    if (p->fresh) {
+      macros_ = p->macros;
+      knobsDirty_ = true;
+      tempoView_.store(p->tempo, std::memory_order_relaxed);
+    }
+  }
+
+  int done = 0;
+  while (done < frames) {
+    const int n = std::min(kBlock, frames - done);
+    if (cur_) {
+      processBlock(*cur_, left + done, right + done, n);
+    } else {
+      std::fill(left + done, left + done + n, 0.f);
+      std::fill(right + done, right + done + n, 0.f);
+    }
+    done += n;
+  }
+
+  perf_.endBlock(nowMicros());
+  if (budget > 0) {
+    cpuLoad_.store(perf_.averageTicks() / float(budget), std::memory_order_relaxed);
+    cpuPeak_.store(float(perf_.worstTicks()) / float(budget), std::memory_order_relaxed);
+  }
+  overruns_.store(perf_.overrunCount(), std::memory_order_relaxed);
+}
+
+void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
+  Command c;
+  while (commands_.pop(c)) handleCommand(c);
+  Ump u;
+  while (umpIn_.pop(u)) handleUmp(u);
+  if (knobsDirty_) syncKnobBank();
+
+  updateClock(frames);
+  prepareLanes(frames);
+
+  for (auto& l : lanes_)
+    if (l->needsReset) {
+      if (l->index < laneCount_) resetLaneDsp(plan, l->index);
+      l->needsReset = false;
+    }
+
+  // Global info for this block.
+  global_.sampleRate = sampleRate_;
+  global_.macros = macros_;
+  global_.pitchBendSemis = chBend_[0] * bendRange_;
+  global_.channelPressure = chPressure_[0];
+  int active = 0;
+  for (int i = 0; i < laneCount_; ++i) active += lanes_[size_t(i)]->active ? 1 : 0;
+  global_.activeVoices = active;
+
+  ProcessArgs a;
+  a.sampleRate = sampleRate_;
+  a.frames = frames;
+  a.global = &global_;
+  static thread_local std::array<float, kBlock> junk;
+
+  for (auto& np : plan.nodes) {
+    Node& nd = *np;
+    Instance& inst = *nd.inst;
+    const ModuleDef& d = *inst.def;
+
+    // Smoothed base parameters.
+    for (int i = 0; i < nd.nParam; ++i) {
+      if (nd.continuous[size_t(i)]) {
+        const float tn = nd.targetNorm[i].load(std::memory_order_relaxed);
+        float& cur = nd.norm[size_t(i)];
+        if (!nd.primed) {
+          cur = tn;
+          nd.natural[size_t(i)] = nd.target[i].load(std::memory_order_relaxed);
+        } else if (cur != tn) {
+          const float diff = tn - cur;
+          cur = std::fabs(diff) < 1e-5f ? tn : cur + diff * kParamSmooth;
+          nd.natural[size_t(i)] = cur == tn ? nd.target[i].load(std::memory_order_relaxed) : d.params[size_t(i)].fromNorm(cur);
+        }
+      } else {
+        nd.natural[size_t(i)] = nd.target[i].load(std::memory_order_relaxed);
+      }
+    }
+    nd.primed = true;
+
+    for (int k = nd.nIn; k < kMaxPorts; ++k) {
+      a.in[k] = zeros_.data();
+      a.connected[k] = false;
+    }
+    for (int k = nd.nOut; k < kMaxPorts; ++k) a.out[k] = junk.data();
+
+    auto applyMods = [&](int lane, bool laneIsVoice) -> const float* {
+      if (nd.mods.empty()) return nd.natural.data();
+      for (int i = 0; i < nd.nParam; ++i) nd.modAcc[size_t(i)] = 0;
+      for (const auto& m : nd.mods) {
+        Instance& s = *m.src.inst;
+        float v = 0;
+        if (s.rate == Rate::Global) {
+          v = blockMeanOf(s.outPtr(0, m.src.port), frames);
+        } else if (laneIsVoice) {
+          v = blockMeanOf(s.outPtr(lane, m.src.port), frames);
+        } else {  // voice source onto a global parameter: mean over sounding lanes
+          int cnt = 0;
+          for (int l = 0; l < laneCount_; ++l)
+            if (lanes_[size_t(l)]->active) {
+              v += blockMeanOf(s.outPtr(l, m.src.port), frames);
+              ++cnt;
+            }
+          v = cnt ? v / float(cnt) : 0.f;
+        }
+        nd.modAcc[size_t(m.param)] += m.depth * v;
+      }
+      for (int i = 0; i < nd.nParam; ++i) {
+        const float acc = nd.modAcc[size_t(i)];
+        nd.laneParams[size_t(i)] = (acc == 0.f) ? nd.natural[size_t(i)]
+                                                : d.params[size_t(i)].fromNorm(nd.norm[size_t(i)] + acc);
+      }
+      return nd.laneParams.data();
+    };
+
+    if (nd.voice) {
+      for (int l = 0; l < laneCount_; ++l) {
+        Lane& lane = *lanes_[size_t(l)];
+        if (!lane.active) continue;
+        for (int k = 0; k < nd.nIn; ++k) {
+          const Source& s = nd.src[size_t(k)];
+          a.connected[k] = nd.connected[size_t(k)];
+          if (s.inst) {
+            a.in[k] = s.inst->rate == Rate::Voice ? s.inst->outPtr(l, s.port) : s.inst->outPtr(0, s.port);
+          } else {
+            switch (nd.normal[size_t(k)]) {
+              case Normal::Pitch: a.in[k] = lane.pitchBuf.data(); break;
+              case Normal::Gate: a.in[k] = lane.gateBuf.data(); break;
+              case Normal::Velocity: a.in[k] = lane.velBuf.data(); break;
+              case Normal::One: a.in[k] = ones_.data(); break;
+              default: a.in[k] = zeros_.data();
+            }
+          }
+        }
+        for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(l, k);
+        a.p = applyMods(l, true);
+        a.lane = &lane.info;
+        inst.dsp[size_t(l)]->process(a);
+      }
+    } else {
+      for (int k = 0; k < nd.nIn; ++k) {
+        const Source& s = nd.src[size_t(k)];
+        a.connected[k] = nd.connected[size_t(k)];
+        if (s.inst && s.inst->rate == Rate::Voice) {
+          float* acc = nd.scratch[size_t(k)].data();
+          std::fill(acc, acc + frames, 0.f);
+          for (int l = 0; l < laneCount_; ++l) {
+            if (!lanes_[size_t(l)]->active) continue;
+            const float* x = s.inst->outPtr(l, s.port);
+            for (int i = 0; i < frames; ++i) acc[i] += x[i];
+          }
+          a.in[k] = acc;
+        } else if (s.inst) {
+          a.in[k] = s.inst->outPtr(0, s.port);
+        } else {
+          switch (nd.normal[size_t(k)]) {
+            case Normal::Pitch: a.in[k] = lastPitch_.data(); break;
+            case Normal::Gate: a.in[k] = anyGate_.data(); break;
+            case Normal::Velocity: a.in[k] = lastVel_.data(); break;
+            case Normal::One: a.in[k] = ones_.data(); break;
+            default: a.in[k] = zeros_.data();
+          }
+        }
+      }
+      for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(0, k);
+      a.p = applyMods(0, false);
+      a.lane = nullptr;
+      inst.dsp[0]->process(a);
+    }
+  }
+
+  // Master.
+  const float gainTarget = masterGain_ * channelVolume_ * channelVolume_;
+  if (plan.out) {
+    const float* l = plan.out->outPtr(0, 0);
+    const float* r = plan.out->outPtr(0, 1);
+    const float step = (gainTarget - gainSmoothed_) / float(frames);
+    for (int i = 0; i < frames; ++i) {
+      gainSmoothed_ += step;
+      left[i] = l[i] * gainSmoothed_;
+      right[i] = r[i] * gainSmoothed_;
+    }
+  } else {
+    std::fill(left, left + frames, 0.f);
+    std::fill(right, right + frames, 0.f);
+    gainSmoothed_ = gainTarget;
+  }
+
+  finishLanes(plan, frames);
+  global_.blockIndex++;
+  blocks_.fetch_add(1, std::memory_order_relaxed);
+}
+
+float Engine::blockMeanOf(const float* x, int n) {
+  float s = 0;
+  for (int i = 0; i < n; ++i) s += x[i];
+  return n > 0 ? s / float(n) : 0.f;
+}
+
+void Engine::prepareLanes(int frames) {
+  bool any = false;
+  const Lane* newest = nullptr;
+  for (int i = 0; i < laneCount_; ++i) {
+    Lane& l = *lanes_[size_t(i)];
+    if (!l.active) continue;
+    const float pitch = (lanePitchSemis(l) - 60.f) / 12.f;
+    if (pitch != l.pitchTarget) {
+      l.pitchTarget = pitch;
+      l.pitchS.setTarget(pitch);
+    }
+    const int slot = mpeOn_ ? l.channel : 0;
+    const float press = l.hasPolyPressure ? l.pressure : chPressure_[size_t(slot)];
+    if (press != l.pressTarget) {
+      l.pressTarget = press;
+      l.pressS.setTarget(press);
+    }
+    const float tim = l.hasNoteTimbre ? l.timbre : (chTimbreSet_[size_t(slot)] ? chTimbre_[size_t(slot)] : 0.5f);
+    if (tim != l.timbreTarget) {
+      l.timbreTarget = tim;
+      l.timbreS.setTarget(tim);
+    }
+    const float g = l.gate ? 1.f : 0.f;
+    for (int n = 0; n < frames; ++n) {
+      l.pitchBuf[size_t(n)] = l.pitchS.next();
+      l.pressBuf[size_t(n)] = l.pressS.next();
+      l.timbreBuf[size_t(n)] = l.timbreS.next();
+      l.gateBuf[size_t(n)] = g;
+      l.velBuf[size_t(n)] = l.velocity;
+    }
+    if (l.retrig) l.gateBuf[0] = 0.f;
+    LaneInfo& in = l.info;
+    in.index = l.index;
+    in.gate = l.gate;
+    in.triggered = l.triggered;
+    in.pitchVoct = l.pitchBuf[size_t(frames - 1)];
+    in.velocity = l.velocity;
+    in.releaseVelocity = l.relVel;
+    in.pressure = l.pressBuf[size_t(frames - 1)];
+    in.timbre = l.timbreBuf[size_t(frames - 1)];
+    in.perNoteMod = l.mod;
+    in.perNoteVolume = l.volume;
+    in.perNotePan = l.pan;
+    in.random = l.random;
+    in.note = l.note;
+    in.noteSerial = l.serial;
+    in.pitchBlock = l.pitchBuf.data();
+    in.pressureBlock = l.pressBuf.data();
+    in.timbreBlock = l.timbreBuf.data();
+    any |= l.gate;
+    if (!newest || l.order > newest->order) newest = &l;
+  }
+  anyGate_.fill(any ? 1.f : 0.f);
+  if (newest) {
+    lastPitchVoct_ = newest->pitchBuf[size_t(frames - 1)];
+    lastVelocity_ = newest->velocity;
+    std::copy(newest->pitchBuf.begin(), newest->pitchBuf.begin() + frames, lastPitch_.begin());
+  } else {
+    lastPitch_.fill(lastPitchVoct_);
+  }
+  lastVel_.fill(lastVelocity_);
+}
+
+void Engine::finishLanes(Plan& plan, int frames) {
+  int active = 0;
+  uint64_t held[2] = {0, 0};
+  for (int i = 0; i < laneCount_; ++i) {
+    Lane& l = *lanes_[size_t(i)];
+    l.triggered = false;
+    l.retrig = false;
+    if (!l.active) continue;
+    if (l.pendingOff) {
+      l.pendingOff = false;
+      releaseLane(l, l.relVel);
+    }
+    if (!l.gate && mode_ != VoiceMode::Drone) {
+      if (plan.taps.empty()) {
+        if (samplesTotal_ - l.releasedAt > 2.0 * sampleRate_) l.active = false;
+      } else {
+        float peak = 0;
+        for (const auto& t : plan.taps) {
+          const float* x = t.inst->outPtr(i, t.port);
+          for (int n = 0; n < frames; ++n) peak = std::max(peak, std::fabs(x[n]));
+        }
+        l.quiet = peak < kQuietLevel ? l.quiet + 1 : 0;
+        if (l.quiet >= kQuietBlocks || samplesTotal_ - l.releasedAt > 60.0 * sampleRate_) l.active = false;
+      }
+      if (!l.active) {
+        // Silence its outputs so feedback reads and late taps see nothing.
+        for (const auto& inst : plan.instances)
+          if (inst->rate == Rate::Voice && i < inst->lanes)
+            std::fill(inst->outPtr(i, 0), inst->outPtr(i, 0) + size_t(inst->outCount) * kBlock, 0.f);
+      }
+    }
+    if (l.active) ++active;
+    if (l.gate && l.note >= 0 && l.note < 128) held[l.note >> 6] |= uint64_t(1) << (l.note & 63);
+  }
+  activeVoices_.store(active, std::memory_order_relaxed);
+  heldNotes_[0].store(held[0], std::memory_order_relaxed);
+  heldNotes_[1].store(held[1], std::memory_order_relaxed);
+}
+
+void Engine::resetLaneDsp(Plan& plan, int lane) {
+  for (const auto& inst : plan.instances)
+    if (inst->rate == Rate::Voice && lane < inst->lanes) {
+      inst->dsp[size_t(lane)]->reset();
+      std::fill(inst->outPtr(lane, 0), inst->outPtr(lane, 0) + size_t(inst->outCount) * kBlock, 0.f);
+    }
+}
+
+void Engine::resetAllDsp(Plan& plan) {
+  for (const auto& inst : plan.instances) {
+    for (auto& d : inst->dsp) d->reset();
+    std::fill(inst->out.begin(), inst->out.end(), 0.f);
+  }
+}
+
+// --- Clock -------------------------------------------------------------------------------
+
+void Engine::updateClock(int frames) {
+  samplesTotal_ += frames;
+  const double sr = sampleRate_;
+  extActive_ = (samplesTotal_ - extLastSeen_) < 0.5 * sr;
+  double beat;
+  bool running;
+  double bpm;
+  if (extActive_) {
+    if (extRunning_) {
+      extBeat_ += extBpm_ / 60.0 * frames / sr;
+      const double lo = double(extClocks_) / 24.0, hi = double(extClocks_ + 1) / 24.0;
+      extBeat_ = std::clamp(extBeat_, lo, hi);
+    }
+    beat = extBeat_;
+    running = extRunning_;
+    bpm = extBpm_;
+  } else {
+    bpm = cur_ ? std::clamp(double(tempoView_.load(std::memory_order_relaxed)), 20.0, 300.0) : 120.0;
+    if (internalRunning_) internalBeat_ += bpm / 60.0 * frames / sr;
+    beat = internalBeat_;
+    running = internalRunning_;
+  }
+  global_.beatPosition = beat;
+  global_.running = running;
+  global_.tempoBpm = float(bpm);
+  rpdsp::transport::setRunning(running);
+  rpdsp::transport::publish(uint32_t(std::max(0.0, beat) * kPpqn), uint32_t(samplesTotal_ / sr * 1e6));
+  beatView_.store(beat, std::memory_order_relaxed);
+  runningView_.store(running, std::memory_order_relaxed);
+  externalClockView_.store(extActive_, std::memory_order_relaxed);
+  if (extActive_) tempoView_.store(float(extBpm_), std::memory_order_relaxed);
+}
+
+// --- Commands --------------------------------------------------------------------------
+
+void Engine::handleCommand(const Command& c) {
+  switch (c.type) {
+    case CommandType::SetMacro:
+      if (c.index >= 0 && c.index < kMacroCount) {
+        macros_[size_t(c.index)] = std::clamp(c.value, 0.f, 1.f);
+        knobsDirty_ = true;
+      }
+      break;
+    case CommandType::SetMacroPage:
+      page_ = std::clamp(c.index, 0, 1);
+      knobs_.setBank(size_t(page_));
+      macroPage_.store(page_, std::memory_order_relaxed);
+      break;
+    case CommandType::Panic:
+      allNotesOff(true);
+      if (cur_) resetAllDsp(*cur_);
+      if (mode_ == VoiceMode::Drone) startLane(*lanes_[0], 0, 48, 0.8f, false, false, -1);
+      break;
+    case CommandType::TransportPlay:
+      if (!internalRunning_) internalBeat_ = 0;
+      internalRunning_ = true;
+      break;
+    case CommandType::TransportStop:
+      internalRunning_ = false;
+      break;
+    case CommandType::SetMasterGain:
+      masterGain_ = std::clamp(c.value, 0.f, 4.f);
+      break;
+    case CommandType::SetMpe:
+      mpeOn_ = c.index != 0;
+      mpeView_.store(mpeOn_, std::memory_order_relaxed);
+      break;
+    case CommandType::SetTempo:
+      tempoView_.store(std::clamp(c.value, 20.f, 300.f), std::memory_order_relaxed);
+      break;
+    case CommandType::SetGlide:
+      glide_ = std::clamp(c.value, 0.f, 10.f);
+      break;
+    case CommandType::SetBendRange:
+      bendRange_ = std::clamp(c.value, 0.f, 96.f);
+      break;
+    case CommandType::SetMacroCcs:
+      macroCcs_ = c.index != 0;
+      macroCcsView_.store(macroCcs_, std::memory_order_relaxed);
+      break;
+    case CommandType::SetClockFollow:
+      clockFollow_ = c.index != 0;
+      clockFollowView_.store(clockFollow_, std::memory_order_relaxed);
+      if (!clockFollow_) {
+        extActive_ = false;
+        extLastSeen_ = -1e9;
+      }
+      break;
+  }
+}
+
+void Engine::syncKnobBank() {
+  // KnobBank stores one value per knob per page; load ours into it and re-arm
+  // the current page so hardware knobs pick up (soft takeover) from these values.
+  knobs_.reset(0.f, 0.02f);
+  for (size_t b = 0; b < 2; ++b) {
+    knobs_.setBank(b);  // arms page b at its stored value (0 after reset)
+    for (size_t k = 0; k < 8; ++k) {
+      knobs_.processKnob(k, 0.f);  // picked up at 0 ...
+      knobs_.processKnob(k, macros_[b * 8 + k]);  // ... so this value is stored
+    }
+  }
+  knobs_.setBank(1 - size_t(page_));
+  knobs_.setBank(size_t(page_));  // re-arm the visible page
+  for (int i = 0; i < kMacroCount; ++i) {
+    macroView_[size_t(i)].store(macros_[size_t(i)], std::memory_order_relaxed);
+    macroPicked_[size_t(i)].store(i / 8 != page_, std::memory_order_relaxed);
+  }
+  knobsDirty_ = false;
+}
+
+// --- MIDI ---------------------------------------------------------------------------------
+
+void Engine::handleUmp(const Ump& p) {
+  const uint8_t mt = umpMt(p);
+  if (mt == 0x1) {
+    const uint8_t st = uint8_t((p.w[0] >> 16) & 0xFF);
+    if (!clockFollow_ && (st == 0xF8 || st == 0xFA || st == 0xFB || st == 0xFC || st == 0xF2)) return;
+    switch (st) {
+      case 0xF8: {
+        const double now = samplesTotal_;
+        if (extActive_ && extLastSeen_ > 0) {
+          const double interval = now - extLastSeen_;
+          // Clocks are drained at block boundaries; average over many to smooth that out.
+          if (interval > 0) samplesSinceClock_ += (interval - samplesSinceClock_) * 0.05;
+          if (samplesSinceClock_ > 0) extBpm_ = std::clamp(60.0 * sampleRate_ / (samplesSinceClock_ * 24.0), 20.0, 300.0);
+        } else {
+          samplesSinceClock_ = 60.0 * sampleRate_ / (extBpm_ * 24.0);
+        }
+        extLastSeen_ = now;
+        extActive_ = true;
+        if (extRunning_) ++extClocks_;
+        break;
+      }
+      case 0xFA:
+        extClocks_ = 0;
+        extBeat_ = 0;
+        extRunning_ = true;
+        extLastSeen_ = samplesTotal_;
+        break;
+      case 0xFB:
+        extRunning_ = true;
+        break;
+      case 0xFC:
+        extRunning_ = false;
+        internalRunning_ = false;
+        break;
+      case 0xF2: {
+        const uint32_t pos = (p.w[0] & 0x7F) << 7 | ((p.w[0] >> 8) & 0x7F);
+        extClocks_ = uint64_t(pos) * 6;
+        extBeat_ = double(extClocks_) / 24.0;
+        break;
+      }
+      default:
+        break;
+    }
+    return;
+  }
+  if (mt == 0x2) {  // MIDI 1.0 channel voice
+    const int st = umpStatus(p), ch = umpChannel(p), d1 = umpByte2(p) & 0x7F, d2 = umpByte3(p) & 0x7F;
+    switch (st) {
+      case 0x9:
+        if (d2 == 0) noteOff(ch, d1, 0.5f);
+        else noteOn(ch, d1, unit16(scale7To16(uint8_t(d2))), 0, 0);
+        break;
+      case 0x8: noteOff(ch, d1, float(d2) / 127.f); break;
+      case 0xA:
+        perNoteController(ch, d1, true, 0x100 /* poly pressure */, scale7To32(uint8_t(d2)));
+        break;
+      case 0xB: controlChange(ch, d1, float(d2) / 127.f, scale7To32(uint8_t(d2))); break;
+      case 0xC: {
+        EngineEvent e;
+        e.channel = ch;
+        e.value = d1;
+        e.bank = (bankMsb_[size_t(ch)] << 7) | bankLsb_[size_t(ch)];
+        events_.push(e);
+        break;
+      }
+      case 0xD: {
+        const int slot = mpeOn_ ? ch : 0;
+        chPressure_[size_t(slot)] = float(d1) / 127.f;
+        break;
+      }
+      case 0xE: {
+        const int v14 = d1 | (d2 << 7);
+        const int slot = mpeOn_ ? ch : 0;
+        chBend_[size_t(slot)] = std::clamp(float(v14 - 8192) / 8192.f, -1.f, 1.f);
+        break;
+      }
+      default:
+        break;
+    }
+    return;
+  }
+  if (mt != 0x4) return;  // SysEx, Flex Data and Stream are handled elsewhere
+
+  const int op = umpStatus(p), ch = umpChannel(p), b2 = umpByte2(p), b3 = umpByte3(p);
+  const uint32_t v = p.w[1];
+  switch (op) {
+    case kOpNoteOn: noteOn(ch, b2 & 0x7F, unit16(uint16_t(v >> 16)), b3, uint16_t(v & 0xFFFF)); break;
+    case kOpNoteOff: noteOff(ch, b2 & 0x7F, unit16(uint16_t(v >> 16))); break;
+    case kOpPolyPressure: perNoteController(ch, b2 & 0x7F, true, 0x100, v); break;
+    case kOpPerNoteBend: perNoteController(ch, b2 & 0x7F, true, 0x101, v); break;
+    case kOpRegPerNoteCtrl: perNoteController(ch, b2 & 0x7F, true, b3, v); break;
+    case kOpAsgPerNoteCtrl: perNoteController(ch, b2 & 0x7F, false, b3, v); break;
+    case kOpPerNoteMgmt: {
+      const int note = b2 & 0x7F;
+      for (int i = 0; i < laneCount_; ++i) {
+        Lane& l = *lanes_[size_t(i)];
+        if (!l.active || l.note != note || l.channel != ch) continue;
+        if (b3 & 0x02) l.detached = true;
+        if (b3 & 0x01) {
+          l.pnBend = 0;
+          l.pitchOverride = -1;
+          l.hasPolyPressure = false;
+          l.hasNoteTimbre = false;
+          l.mod = 0;
+          l.volume = 1;
+          l.pan = 0;
+        }
+      }
+      break;
+    }
+    case kOpControlChange: controlChange(ch, b2 & 0x7F, unit32(v), v); break;
+    case kOpRegCtrl: registeredController(ch, b2 & 0x7F, b3 & 0x7F, v); break;
+    case kOpAsgCtrl: assignableController(ch, b2 & 0x7F, b3 & 0x7F, v, false); break;
+    case kOpRelAsgCtrl: assignableController(ch, b2 & 0x7F, b3 & 0x7F, v, true); break;
+    case kOpProgramChange: {
+      EngineEvent e;
+      e.channel = ch;
+      e.value = int(v >> 24) & 0x7F;
+      e.bank = (b3 & 0x01) ? int(((v >> 8) & 0x7F) << 7 | (v & 0x7F)) : -1;
+      events_.push(e);
+      break;
+    }
+    case kOpChannelPressure: chPressure_[size_t(mpeOn_ ? ch : 0)] = unit32(v); break;
+    case kOpPitchBend: chBend_[size_t(mpeOn_ ? ch : 0)] = std::clamp(bipolar32(v), -1.f, 1.f); break;
+    default: break;
+  }
+}
+
+float Engine::lanePitchSemis(const Lane& l) const {
+  float semis = l.pitchOverride >= 0 ? l.pitchOverride : float(l.note);
+  semis += l.pnBend * perNoteBendRange_;
+  if (mpeOn_) {
+    if (l.channel != 0) semis += chBend_[size_t(l.channel)] * mpeBendRange_;
+    semis += chBend_[0] * bendRange_;
+  } else {
+    semis += chBend_[0] * bendRange_;
+  }
+  return semis;
+}
+
+void Engine::startLane(Lane& l, int ch, int note, float vel, bool retrigger, bool glide, float pitchOverride) {
+  if (!l.active) l.needsReset = true;
+  const bool wasActive = l.active;
+  l.active = true;
+  l.gate = true;
+  l.held = true;
+  l.sustained = false;
+  l.triggered = true;
+  l.retrig = retrigger;
+  l.pendingOff = false;
+  l.detached = false;
+  l.note = note;
+  l.channel = ch;
+  l.velocity = vel;
+  l.relVel = 0;
+  l.order = ++startCounter_;
+  l.serial = ++noteSerial_;
+  l.pnBend = 0;
+  l.pitchOverride = pitchOverride;
+  l.hasPolyPressure = false;
+  l.pressure = 0;
+  l.hasNoteTimbre = false;
+  l.mod = 0;
+  l.volume = 1;
+  l.pan = 0;
+  l.random = lanePseudoRandom(l.serial);
+  l.quiet = 0;
+  const float pitch = (lanePitchSemis(l) - 60.f) / 12.f;
+  l.pitchTarget = pitch;
+  if (glide && glide_ > 0.f) {
+    if (!wasActive) l.pitchS.reset(lastPitchVoct_);
+    l.pitchS.setRampMilliseconds(glide_ * 1000.f);
+    l.pitchS.setTarget(pitch);
+  } else {
+    l.pitchS.setRampMilliseconds(2.f);
+    if (!wasActive) l.pitchS.reset(pitch);
+    else l.pitchS.setTarget(pitch);
+  }
+  if (!wasActive) {
+    const int slot = mpeOn_ ? ch : 0;
+    l.pressTarget = chPressure_[size_t(slot)];
+    l.pressS.reset(l.pressTarget);
+    l.timbreTarget = chTimbreSet_[size_t(slot)] ? chTimbre_[size_t(slot)] : 0.5f;
+    l.timbreS.reset(l.timbreTarget);
+  }
+  lastVelocity_ = vel;
+}
+
+int Engine::allocateLane(int ch, int note) {
+  // 1. The same note still sounding on this channel: retrigger it.
+  for (int i = 0; i < laneCount_; ++i) {
+    const Lane& l = *lanes_[size_t(i)];
+    if (l.active && l.note == note && l.channel == ch) return i;
+  }
+  // 2. A free lane (the one free longest, so release tails are not cut).
+  int best = -1;
+  for (int i = 0; i < laneCount_; ++i) {
+    const Lane& l = *lanes_[size_t(i)];
+    if (!l.active && (best < 0 || l.order < lanes_[size_t(best)]->order)) best = i;
+  }
+  if (best >= 0) return best;
+  // 3. The oldest released lane.
+  for (int i = 0; i < laneCount_; ++i) {
+    const Lane& l = *lanes_[size_t(i)];
+    if (!l.gate && (best < 0 || l.releasedAt < lanes_[size_t(best)]->releasedAt)) best = i;
+  }
+  if (best >= 0) return best;
+  // 4. Steal the oldest held note.
+  best = 0;
+  for (int i = 1; i < laneCount_; ++i)
+    if (lanes_[size_t(i)]->order < lanes_[size_t(best)]->order) best = i;
+  return best;
+}
+
+void Engine::noteOn(int ch, int note, float vel, int attrType, uint16_t attr) {
+  // Attribute type 3: pitch 7.9 (MIDI 2.0), an absolute pitch for this note.
+  const float override = attrType == 3 ? float(attr) / 512.f : -1.f;
+  if (mode_ == VoiceMode::Poly) {
+    Lane& l = *lanes_[size_t(allocateLane(ch, note))];
+    startLane(l, ch, note, vel, l.active && l.gate, true, override);
+    return;
+  }
+  // Mono / Legato / Drone: one lane and a last-note-priority stack.
+  for (int i = 0; i < noteStackSize_; ++i)
+    if (noteStack_[size_t(i)] == note && stackChannel_[size_t(i)] == ch) {
+      for (int j = i; j + 1 < noteStackSize_; ++j) {
+        noteStack_[size_t(j)] = noteStack_[size_t(j + 1)];
+        stackChannel_[size_t(j)] = stackChannel_[size_t(j + 1)];
+      }
+      --noteStackSize_;
+      break;
+    }
+  if (noteStackSize_ == int(noteStack_.size())) {
+    for (int j = 0; j + 1 < noteStackSize_; ++j) {
+      noteStack_[size_t(j)] = noteStack_[size_t(j + 1)];
+      stackChannel_[size_t(j)] = stackChannel_[size_t(j + 1)];
+    }
+    --noteStackSize_;
+  }
+  const bool overlapping = noteStackSize_ > 0;
+  noteStack_[size_t(noteStackSize_)] = int8_t(note);
+  stackChannel_[size_t(noteStackSize_)] = uint8_t(ch);
+  ++noteStackSize_;
+  Lane& l = *lanes_[0];
+  switch (mode_) {
+    case VoiceMode::Mono:
+      startLane(l, ch, note, vel, l.active && l.gate, true, override);
+      break;
+    case VoiceMode::Legato:
+      if (overlapping && l.active && l.gate) {
+        const float keepVel = l.velocity;
+        startLane(l, ch, note, keepVel, false, true, override);
+        l.triggered = false;
+      } else {
+        startLane(l, ch, note, vel, false, false, override);
+      }
+      break;
+    case VoiceMode::Drone: {
+      startLane(l, ch, note, vel, false, true, override);
+      l.triggered = !overlapping;
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void Engine::releaseLane(Lane& l, float relVel) {
+  l.relVel = relVel;
+  l.held = false;
+  if (sustain_) {
+    l.sustained = true;
+    return;
+  }
+  l.gate = false;
+  l.releasedAt = samplesTotal_;
+  l.quiet = 0;
+}
+
+void Engine::noteOff(int ch, int note, float relVel) {
+  if (mode_ == VoiceMode::Poly) {
+    for (int i = 0; i < laneCount_; ++i) {
+      Lane& l = *lanes_[size_t(i)];
+      if (!l.active || !l.held || l.note != note || l.channel != ch) continue;
+      if (l.triggered) {  // started this block: let the gate be seen for one block
+        l.pendingOff = true;
+        l.relVel = relVel;
+        l.held = false;
+      } else {
+        releaseLane(l, relVel);
+      }
+    }
+    return;
+  }
+  int found = -1;
+  for (int i = 0; i < noteStackSize_; ++i)
+    if (noteStack_[size_t(i)] == note && stackChannel_[size_t(i)] == ch) found = i;
+  if (found < 0) return;
+  const bool wasTop = found == noteStackSize_ - 1;
+  for (int j = found; j + 1 < noteStackSize_; ++j) {
+    noteStack_[size_t(j)] = noteStack_[size_t(j + 1)];
+    stackChannel_[size_t(j)] = stackChannel_[size_t(j + 1)];
+  }
+  --noteStackSize_;
+  if (!wasTop) return;
+  Lane& l = *lanes_[0];
+  if (noteStackSize_ > 0) {  // fall back to the previous held note, legato
+    const int prev = noteStack_[size_t(noteStackSize_ - 1)];
+    const int prevCh = stackChannel_[size_t(noteStackSize_ - 1)];
+    const float keepVel = l.velocity;
+    const bool trig = l.triggered;
+    startLane(l, prevCh, prev, keepVel, false, true, -1);
+    l.triggered = trig;
+    return;
+  }
+  if (mode_ == VoiceMode::Drone) return;
+  if (l.triggered) {
+    l.pendingOff = true;
+    l.relVel = relVel;
+    l.held = false;
+  } else {
+    releaseLane(l, relVel);
+  }
+}
+
+void Engine::setSustain(bool on) {
+  if (on == sustain_) return;
+  sustain_ = on;
+  if (on) return;
+  for (int i = 0; i < laneCount_; ++i) {
+    Lane& l = *lanes_[size_t(i)];
+    if (l.active && l.sustained && !l.held) {
+      l.sustained = false;
+      releaseLane(l, l.relVel);
+    }
+  }
+}
+
+void Engine::allNotesOff(bool hard) {
+  noteStackSize_ = 0;
+  sustain_ = false;
+  for (auto& lp : lanes_) {
+    Lane& l = *lp;
+    if (!l.active) continue;
+    if (hard) {
+      l.active = l.gate = l.held = l.sustained = l.pendingOff = false;
+    } else if (l.gate && mode_ != VoiceMode::Drone) {
+      l.held = false;
+      l.gate = false;
+      l.releasedAt = samplesTotal_;
+    }
+  }
+}
+
+void Engine::perNoteController(int ch, int note, bool registered, int index, uint32_t v) {
+  for (int i = 0; i < laneCount_; ++i) {
+    Lane& l = *lanes_[size_t(i)];
+    if (!l.active || l.detached || l.note != note || l.channel != ch) continue;
+    if (index == 0x100) {  // poly pressure
+      l.pressure = unit32(v);
+      l.hasPolyPressure = true;
+    } else if (index == 0x101) {  // per-note pitch bend
+      l.pnBend = std::clamp(bipolar32(v), -1.f, 1.f);
+    } else if (registered) {
+      switch (index) {
+        case 1: l.mod = unit32(v); break;                                 // modulation
+        case 3: l.pitchOverride = float(double(v) / 33554432.0); break;  // pitch 7.25
+        case 7: l.volume = 2.f * unit32(v); break;                        // volume (0x80000000 = unity)
+        case 8:
+        case 10: l.pan = std::clamp(bipolar32(v), -1.f, 1.f); break;     // balance / pan
+        case 74:
+          l.timbre = unit32(v);
+          l.hasNoteTimbre = true;
+          break;
+        default: break;
+      }
+    } else if (index == 74) {  // some controllers send timbre as assignable 74
+      l.timbre = unit32(v);
+      l.hasNoteTimbre = true;
+    }
+  }
+}
+
+void Engine::controlChange(int ch, int cc, float v01, uint32_t raw32) {
+  const int slot = mpeOn_ ? ch : 0;
+  switch (cc) {
+    case 0: bankMsb_[size_t(ch)] = int(raw32 >> 25); break;
+    case 32: bankLsb_[size_t(ch)] = int(raw32 >> 25); break;
+    case 1: global_.modWheel = v01; break;
+    case 2: global_.breath = v01; break;
+    case 7: channelVolume_ = v01; break;
+    case 11: global_.expression = v01; break;
+    case 64: setSustain(v01 >= 0.5f); break;
+    case 74:
+      chTimbre_[size_t(slot)] = v01;
+      chTimbreSet_[size_t(slot)] = true;
+      break;
+    case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: {
+      if (!macroCcs_) break;
+      const size_t k = size_t(cc - 16);
+      knobs_.processKnob(k, v01);
+      const bool picked = knobs_.pickedUp(k);
+      if (picked) macros_[size_t(page_) * 8 + k] = knobs_.currentValue(k);
+      macroView_[size_t(page_) * 8 + k].store(macros_[size_t(page_) * 8 + k], std::memory_order_relaxed);
+      macroPicked_[size_t(page_) * 8 + k].store(picked, std::memory_order_relaxed);
+      break;
+    }
+    case 24: {  // macro page
+      if (!macroCcs_) break;
+      const int page = v01 >= 0.5f ? 1 : 0;
+      if (page != page_) {
+        page_ = page;
+        knobs_.setBank(size_t(page_));
+        macroPage_.store(page_, std::memory_order_relaxed);
+        for (int k = 0; k < 8; ++k) macroPicked_[size_t(page_ * 8 + k)].store(false, std::memory_order_relaxed);
+      }
+      break;
+    }
+    case 101: rpnMsb_[size_t(ch)] = int(raw32 >> 25); break;
+    case 100: rpnLsb_[size_t(ch)] = int(raw32 >> 25); break;
+    case 99:
+    case 98:
+      rpnMsb_[size_t(ch)] = rpnLsb_[size_t(ch)] = 127;  // NRPN: not ours
+      break;
+    case 6: {
+      // MIDI 1.0 data entry MSB for the selected RPN, expressed as a MIDI 2.0 value.
+      const uint32_t v = (raw32 >> 25) << 25;
+      if (rpnMsb_[size_t(ch)] != 127) registeredController(ch, rpnMsb_[size_t(ch)], rpnLsb_[size_t(ch)], v);
+      break;
+    }
+    case 120: allNotesOff(true); break;
+    case 121:
+      chBend_.fill(0);
+      chPressure_.fill(0);
+      chTimbreSet_.fill(false);
+      global_.modWheel = global_.breath = 0;
+      global_.expression = 1;
+      setSustain(false);
+      break;
+    case 123: allNotesOff(false); break;
+    default: break;
+  }
+  if (slot == 0) global_.sustain = sustain_ ? 1.f : 0.f;
+}
+
+void Engine::registeredController(int ch, int bank, int index, uint32_t v) {
+  if (bank == 0 && index == 0) {  // pitch bend sensitivity: semitones (7 bits) + cents (7 bits)
+    const float range = float(v >> 25) + float((v >> 18) & 0x7F) / 100.f;
+    if (mpeOn_ && ch != 0) mpeBendRange_ = range;
+    else bendRange_ = range;
+  } else if (bank == 0 && index == 6) {  // MPE Configuration Message (lower zone master = channel 1)
+    if (ch == 0) {
+      const int members = int(v >> 25);
+      mpeOn_ = members > 0;
+      mpeView_.store(mpeOn_, std::memory_order_relaxed);
+      chBend_.fill(0);
+      chPressure_.fill(0);
+    }
+  }
+}
+
+void Engine::assignableController(int, int bank, int index, uint32_t v, bool relative) {
+  if (bank == 0 && index < 8 && !relative) {  // hardware knobs: current macro page, soft takeover
+    controlChange(0, 16 + index, unit32(v), v);
+  } else if (bank == 0 && index == 8 && !relative) {
+    controlChange(0, 24, unit32(v), v);
+  } else if (bank == 1 && index < kMacroCount) {  // macros directly
+    float& m = macros_[size_t(index)];
+    m = relative ? std::clamp(m + float(int32_t(v)) / 2147483648.f, 0.f, 1.f) : unit32(v);
+    knobsDirty_ = true;
+  }
+}
+
+}  // namespace alembic

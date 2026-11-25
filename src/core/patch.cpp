@@ -1,0 +1,256 @@
+#include "core/patch.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace alembic {
+
+const char* voiceModeName(VoiceMode m) {
+  switch (m) {
+    case VoiceMode::Mono: return "mono";
+    case VoiceMode::Legato: return "legato";
+    case VoiceMode::Drone: return "drone";
+    default: return "poly";
+  }
+}
+
+VoiceMode voiceModeFromName(const std::string& s) {
+  if (s == "mono") return VoiceMode::Mono;
+  if (s == "legato") return VoiceMode::Legato;
+  if (s == "drone") return VoiceMode::Drone;
+  return VoiceMode::Poly;
+}
+
+float PatchModule::param(const ModuleDef& d, int index) const {
+  if (index < 0 || index >= int(d.params.size())) return 0;
+  const auto& spec = d.params[size_t(index)];
+  const auto it = params.find(spec.key);
+  return it == params.end() ? spec.def : spec.clampValue(it->second);
+}
+
+int Patch::lanes() const {
+  return voiceMode == VoiceMode::Poly ? std::clamp(polyphony, 1, kMaxLanes) : 1;
+}
+
+PatchModule* Patch::find(const std::string& id) {
+  for (auto& m : modules)
+    if (m.id == id) return &m;
+  return nullptr;
+}
+const PatchModule* Patch::find(const std::string& id) const {
+  for (const auto& m : modules)
+    if (m.id == id) return &m;
+  return nullptr;
+}
+
+Rate Patch::rateOf(const PatchModule& m) const {
+  const ModuleDef* d = findModule(m.type);
+  if (!d) return Rate::Global;
+  if (d->rateSelectable) return m.global ? Rate::Global : Rate::Voice;
+  return d->rate;
+}
+
+std::string Patch::uniqueId(const std::string& stem) const {
+  std::string base = stem.empty() ? "m" : stem;
+  for (int i = 1;; ++i) {
+    const std::string id = base + std::to_string(i);
+    if (!find(id)) return id;
+  }
+}
+
+std::vector<std::string> Patch::sanitize() {
+  std::vector<std::string> dropped;
+  polyphony = std::clamp(polyphony, 1, kMaxLanes);
+  if (!std::isfinite(glide)) glide = 0;
+  glide = std::clamp(glide, 0.f, 10.f);
+  if (!std::isfinite(bendRange)) bendRange = 2;
+  bendRange = std::clamp(bendRange, 0.f, 96.f);
+  if (!std::isfinite(tempo)) tempo = 120;
+  tempo = std::clamp(tempo, 20.f, 300.f);
+  for (auto& m : macros) m = std::isfinite(m) ? std::clamp(m, 0.f, 1.f) : 0.f;
+
+  // Modules: known type, unique id, singleton respected, params clamped.
+  std::set<std::string> ids, singletons;
+  std::vector<PatchModule> kept;
+  for (auto& m : modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (!d) {
+      dropped.push_back("module " + m.id + ": unknown type " + m.type);
+      continue;
+    }
+    if (m.id.empty() || ids.count(m.id)) {
+      dropped.push_back("module " + m.id + ": duplicate or empty id");
+      continue;
+    }
+    if (d->singleton && !singletons.insert(d->type).second) {
+      dropped.push_back("module " + m.id + ": only one " + d->name + " allowed");
+      continue;
+    }
+    if (!d->rateSelectable) m.global = d->rate == Rate::Global;
+    std::map<std::string, float> params;
+    for (const auto& kv : m.params) {
+      const int i = d->paramIndex(kv.first);
+      if (i < 0) {
+        dropped.push_back("param " + m.id + "." + kv.first + ": unknown");
+        continue;
+      }
+      params[kv.first] = d->params[size_t(i)].clampValue(kv.second);
+    }
+    m.params = std::move(params);
+    ids.insert(m.id);
+    kept.push_back(std::move(m));
+  }
+  modules = std::move(kept);
+
+  // Cables: existing output -> existing input, one cable per input.
+  std::set<std::pair<std::string, std::string>> usedInputs;
+  std::vector<Cable> cablesKept;
+  for (auto& c : cables) {
+    const PatchModule* a = find(c.from.module);
+    const PatchModule* b = find(c.to.module);
+    const ModuleDef* da = a ? findModule(a->type) : nullptr;
+    const ModuleDef* db = b ? findModule(b->type) : nullptr;
+    const std::string desc = c.from.module + "." + c.from.port + " -> " + c.to.module + "." + c.to.port;
+    if (!da || !db || da->outputIndex(c.from.port) < 0 || db->inputIndex(c.to.port) < 0) {
+      dropped.push_back("cable " + desc + ": no such port");
+      continue;
+    }
+    if (!usedInputs.insert({c.to.module, c.to.port}).second) {
+      dropped.push_back("cable " + desc + ": input already connected");
+      continue;
+    }
+    cablesKept.push_back(std::move(c));
+  }
+  cables = std::move(cablesKept);
+
+  // Modulation: existing output -> continuous parameter, one route per (source, param).
+  std::set<std::string> routes;
+  std::vector<ModRoute> modsKept;
+  for (auto& r : mods) {
+    const PatchModule* a = find(r.from.module);
+    const PatchModule* b = find(r.to.module);
+    const ModuleDef* da = a ? findModule(a->type) : nullptr;
+    const ModuleDef* db = b ? findModule(b->type) : nullptr;
+    const std::string desc = r.from.module + "." + r.from.port + " ~> " + r.to.module + "." + r.to.port;
+    const int pi = db ? db->paramIndex(r.to.port) : -1;
+    if (!da || pi < 0 || da->outputIndex(r.from.port) < 0) {
+      dropped.push_back("mod " + desc + ": no such port or parameter");
+      continue;
+    }
+    if (!std::isfinite(r.depth)) r.depth = 0;
+    r.depth = std::clamp(r.depth, -1.f, 1.f);
+    if (!routes.insert(desc).second) {
+      dropped.push_back("mod " + desc + ": duplicate");
+      continue;
+    }
+    modsKept.push_back(std::move(r));
+  }
+  mods = std::move(modsKept);
+  return dropped;
+}
+
+namespace {
+Json portJson(const PortRef& p) {
+  Json a = Json::array();
+  a.push(p.module);
+  a.push(p.port);
+  return a;
+}
+PortRef portFrom(const Json& j) { return PortRef{j[size_t(0)].asString(), j[size_t(1)].asString()}; }
+}  // namespace
+
+Json Patch::toJson() const {
+  Json j = Json::object();
+  j.set("format", "alembic.patch");
+  j.set("version", 1);
+  j.set("name", name);
+  j.set("category", category);
+  j.set("polyphony", polyphony);
+  j.set("voiceMode", voiceModeName(voiceMode));
+  j.set("glide", glide);
+  j.set("bendRange", bendRange);
+  j.set("tempo", tempo);
+  Json mac = Json::array();
+  for (int i = 0; i < kMacroCount; ++i) {
+    Json m = Json::object();
+    m.set("value", macros[size_t(i)]);
+    if (!macroNames[size_t(i)].empty()) m.set("name", macroNames[size_t(i)]);
+    mac.push(std::move(m));
+  }
+  j.set("macros", std::move(mac));
+  Json ms = Json::array();
+  for (const auto& m : modules) {
+    Json o = Json::object();
+    o.set("id", m.id);
+    o.set("type", m.type);
+    o.set("x", m.x);
+    o.set("y", m.y);
+    const ModuleDef* d = findModule(m.type);
+    if (d && d->rateSelectable) o.set("global", m.global);
+    Json p = Json::object();
+    for (const auto& kv : m.params) p.set(kv.first, kv.second);
+    o.set("params", std::move(p));
+    ms.push(std::move(o));
+  }
+  j.set("modules", std::move(ms));
+  Json cs = Json::array();
+  for (const auto& c : cables) {
+    Json o = Json::object();
+    o.set("from", portJson(c.from));
+    o.set("to", portJson(c.to));
+    cs.push(std::move(o));
+  }
+  j.set("cables", std::move(cs));
+  Json rs = Json::array();
+  for (const auto& r : mods) {
+    Json o = Json::object();
+    o.set("from", portJson(r.from));
+    o.set("to", portJson(r.to));
+    o.set("depth", r.depth);
+    rs.push(std::move(o));
+  }
+  j.set("mods", std::move(rs));
+  return j;
+}
+
+Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
+  Patch p;
+  if (j["format"].asString("alembic.patch") != "alembic.patch" && problems)
+    problems->push_back("format is not alembic.patch");
+  p.name = j["name"].asString("Untitled");
+  p.category = j["category"].asString("User");
+  p.polyphony = j["polyphony"].asInt(8);
+  p.voiceMode = voiceModeFromName(j["voiceMode"].asString("poly"));
+  p.glide = float(j["glide"].asNumber(0));
+  p.bendRange = float(j["bendRange"].asNumber(2));
+  p.tempo = float(j["tempo"].asNumber(120));
+  const Json& mac = j["macros"];
+  for (size_t i = 0; i < size_t(kMacroCount) && i < mac.size(); ++i) {
+    if (mac[i].isNumber()) {
+      p.macros[i] = float(mac[i].asNumber());
+    } else {
+      p.macros[i] = float(mac[i]["value"].asNumber(0));
+      p.macroNames[i] = mac[i]["name"].asString("");
+    }
+  }
+  for (const auto& m : j["modules"].items()) {
+    PatchModule pm;
+    pm.id = m["id"].asString("");
+    pm.type = m["type"].asString("");
+    pm.x = float(m["x"].asNumber(0));
+    pm.y = float(m["y"].asNumber(0));
+    pm.global = m["global"].asBool(false);
+    for (const auto& kv : m["params"].members())
+      if (kv.second.isNumber() || kv.second.isBool()) pm.params[kv.first] = float(kv.second.asNumber());
+    p.modules.push_back(std::move(pm));
+  }
+  for (const auto& c : j["cables"].items()) p.cables.push_back(Cable{portFrom(c["from"]), portFrom(c["to"])});
+  for (const auto& r : j["mods"].items())
+    p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
+  auto dropped = p.sanitize();
+  if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
+  return p;
+}
+
+}  // namespace alembic
