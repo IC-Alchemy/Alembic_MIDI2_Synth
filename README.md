@@ -47,8 +47,25 @@ dark glass with a copper accent.
 | Renderer | `src/cli` | `alembic-render`: plays a preset or patch file to a WAV, on any OS |
 | Tests | `tests` | 44 unit tests, a thread test for sanitizers, MIDI2Sound and Launchpad interop |
 
-Twelve factory presets ship in the app, and between them they use every
-module type (a test checks this).
+73 factory presets ship in the app, in three groups:
+
+- **The originals (1–12)**, which between them use every module type (a test
+  checks this).
+- **Pico2Seq (13–41)**: the 29 Pico2Seq factory voices in their original
+  order, rebuilt from its voice chain (source, VCA, overdrive, ladder or SVF
+  with its filter envelope, high-pass). The sequencer lanes each voice
+  re-purposes (T60, Detune, Index, Focus…) are macros here.
+- **The library (42–73)**: keys, basses, leads, pads, physical models, drums
+  and sequences, plus eight experimental patches: Feedback Cathedral
+  (self-regulating comb and amp-feedback bloom), Lorenz Choir (one attractor
+  conducting every voice), Generative Garden (plays itself in 3 against 4),
+  Spectral Smear, Clockwork Resonators, Symbiote (two oscillators
+  cross-modulating), Doppelganger (a pitch tracker listens to the output and
+  a ghost voice sings a fifth above what it hears) and Orrery (a closed ring
+  of FM operators in golden-ratio orbits).
+
+In the Pico2Seq and library presets a macro's starting position is the
+sound as written; most start mid-travel, so the knob goes both ways.
 
 ## Building
 
