@@ -128,6 +128,13 @@ class Ui {
   int dropdown(uint64_t wid, const Rect& r, std::wstring_view label, const std::vector<std::wstring>& items,
                int checked = -1);
   int segmented(uint64_t wid, const Rect& r, const std::vector<std::wstring>& items, int selected);
+  // A context menu opened by the caller (e.g. on right-click). The result
+  // arrives on a later frame through menuResult(owner).
+  void openMenu(uint64_t owner, const Rect& anchor, std::vector<std::wstring> items, int checked = -1);
+  int menuResult(uint64_t owner);
+  bool menuOpen(uint64_t owner) const { return popupOpen_ && popup_.owner == owner; }
+  // The visible area; popups are kept inside it.
+  Rect screen{0, 0, 1e6f, 1e6f};
 
   void tooltip(const std::wstring& text) { tip_ = text; }
 

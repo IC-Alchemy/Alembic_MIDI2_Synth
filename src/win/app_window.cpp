@@ -19,6 +19,7 @@
 #include "core/patch.h"
 #include "host/instrument.h"
 #include "win/audio_out.h"
+#include "win/front_panel.h"
 #include "win/gfx.h"
 #include "win/midi_io.h"
 #include "win/ui.h"
@@ -33,7 +34,7 @@ constexpr wchar_t kClassName[] = L"Alembic_MainWindow";
 constexpr float kDesignW = 1600.f, kDesignH = 960.f;
 constexpr float kMinW = 1280.f, kMinH = 760.f;
 
-constexpr float kTopH = 54.f, kBottomH = 170.f, kPaletteW = 196.f, kInspectorW = 360.f;
+constexpr float kTopH = 54.f, kStripH = 38.f, kBottomH = 170.f, kPaletteW = 196.f, kInspectorW = 360.f;
 constexpr float kCardW = 176.f, kHeadH = 24.f, kRowH = 18.f, kJackR = 5.f;
 
 std::wstring W(const std::string& s) { return widen(s); }
@@ -234,7 +235,43 @@ struct AppWindow::Impl {
   // Offline audio (screenshot mode / no device).
   std::vector<float> offL, offR;
 
-  explicit Impl(AppServices s) : sv(std::move(s)), inst(*sv.inst) { pcNote.fill(-1); }
+  // Every page but Patch.
+  std::unique_ptr<FrontPanel> front;
+  // Endpoints we've sent MIDI-CI Discovery to (cleared when the MIDI selection changes).
+  std::set<uint16_t> discovered;
+
+  explicit Impl(AppServices s) : sv(std::move(s)), inst(*sv.inst) {
+    pcNote.fill(-1);
+    FrontHost h;
+    h.say = [this](std::wstring m, double secs) { say(std::move(m), secs); };
+    h.deferCommit = [this] { deferCommit = true; };
+    h.select = [this](const std::string& mid) {
+      selected = mid;
+      selectedCable = -1;
+      tab = 0;
+      inspectorScroll = 0;
+    };
+    h.findDevices = [this] { discoverEndpoints(true); };
+    h.sourceName = [this](uint16_t src) { return sv.midi ? sv.midi->sourceName(src) : L"Source " + std::to_wstring(src); };
+    front = std::make_unique<FrontPanel>(ui, inst, std::move(h));
+  }
+
+  // MIDI-CI Discovery on every open endpoint that can answer, so a Launchpad
+  // (or any MIDI-CI device) shows up on its own. `again` re-asks all of them.
+  void discoverEndpoints(bool again) {
+    if (!sv.midi) return;
+    if (again) discovered.clear();
+    int asked = 0;
+    for (const auto& e : midiEndpoints) {
+      if (!e.canSend) continue;
+      if (!sv.midiId.empty() && e.id != sv.midiId) continue;
+      if (!discovered.insert(e.source).second) continue;
+      inst.devices().discover(e.source, 0);
+      ++asked;
+    }
+    if (again) say(asked ? L"Asking " + std::to_wstring(asked) + L" MIDI endpoint(s) for MIDI-CI devices"
+                         : L"No open MIDI endpoint can answer MIDI-CI (pick one under MIDI)", 4);
+  }
 
   Engine& engine() { return inst.engine(); }
   const Patch& patch() { return inst.engine().patch(); }
@@ -307,6 +344,7 @@ struct AppWindow::Impl {
     devicesAt = now;
     if (sv.audio) audioDevices = AudioOut::devices();
     if (sv.midi) midiEndpoints = sv.midi->endpoints();
+    discoverEndpoints(false);
   }
 
   HRESULT drawAll(ID2D1RenderTarget* target, ID2D1SolidColorBrush* b, float Wd, float Hd, bool capture) {
@@ -390,18 +428,26 @@ struct AppWindow::Impl {
 
   // ---------------------------------------------------------------- layout
   void layout(float Wd, float Hd) {
+    ui.screen = Rect{0, 0, Wd, Hd};
+    front->beginFrame();
     Rect all{0, 0, Wd, Hd};
     Rect top = cutTop(all, kTopH);
+    Rect strip = cutTop(all, kStripH);
     Rect bottom = cutBottom(all, kBottomH);
-    Rect left = cutLeft(all, kPaletteW);
-    Rect right = cutRight(all, kInspectorW);
-    canvasRect = all;
-    inspectorRect = right;
-
-    drawCanvas(all);
-    drawPalette(left);
-    drawInspector(right);
+    if (front->page() == FrontPanel::PatchPage) {
+      Rect left = cutLeft(all, kPaletteW);
+      Rect right = cutRight(all, kInspectorW);
+      canvasRect = all;
+      inspectorRect = right;
+      drawCanvas(all);
+      drawPalette(left);
+      drawInspector(right);
+    } else {
+      if (drag != Drag::None) drag = Drag::None;
+      front->drawPage(all);
+    }
     drawBottom(bottom);
+    front->drawPageStrip(strip);
     drawTopBar(top);  // last: its drop-downs open over everything
     drawToast(all);
   }
@@ -540,6 +586,8 @@ struct AppWindow::Impl {
       std::wstring err;
       if (sv.switchMidi && !sv.switchMidi(idw, &err)) say(L"MIDI: " + err, 6);
       sv.midiId = idw;
+      discovered.clear();
+      discoverEndpoints(false);
     }
   }
 
@@ -1001,11 +1049,16 @@ struct AppWindow::Impl {
     m.x = std::round((toCanvasX(canvasRect.x + canvasRect.w * 0.5f) - kCardW * 0.5f + n) / 5.f) * 5.f;
     m.y = std::round((toCanvasY(canvasRect.y + canvasRect.h * 0.4f) + n) / 5.f) * 5.f;
     p.modules.push_back(m);
+    // Cable the note into it (pitch, gate, velocity), visibly, like a patch cord you can pull out.
+    const int wired = p.wireNoteInputs(m.id);
     selected = m.id;
     selectedCable = -1;
     tab = 0;
     inspectorScroll = 0;
     inst.commitEdit();
+    if (wired > 0)
+      say(L"Added " + W(d.name) + L" with " + std::to_wstring(wired) + (wired == 1 ? L" note cable" : L" note cables") +
+          L" (pull them out to play it differently)");
   }
 
   // ---------------------------------------------------------------- palette
@@ -1339,37 +1392,9 @@ struct AppWindow::Impl {
   void drawBottom(Rect r) {
     gfx.fill(r, th::panel);
     gfx.line(r.x, r.y + 0.5f, r.r(), r.y + 0.5f, th::border);
-    Rect macros = cutTop(r, 78).inset(14, 6);
-    drawMacros(macros);
+    Rect macros = cutTop(r, 76).inset(14, 6);
+    front->drawMacros(macros);
     drawKeyboard(r.inset(14, 4));
-  }
-
-  void drawMacros(Rect r) {
-    const Patch& p = patch();
-    Rect head = cutLeft(r, 92, 8);
-    gfx.text(L"MACROS", Rect{head.x, head.y + 4, head.w, 16}, Font::Header, th::dim);
-    const int page = engine().macroPage();
-    static const std::vector<std::wstring> pages = {L"1-8", L"9-16"};
-    const int pick = ui.segmented(id("page"), Rect{head.x, head.y + 26, 84, 22}, pages, page);
-    if (pick >= 0 && pick != page) engine().command(Command{CommandType::SetMacroPage, pick, 0});
-    if (ui.isHot(id("page") ^ 0x1000) || ui.isHot(id("page") ^ 0x1001))
-      ui.tooltip(L"Which eight macros the hardware knobs (CC 16-23) control; CC 24 flips it too");
-    const float w = r.w / float(kMacroCount);
-    for (int i = 0; i < kMacroCount; ++i) {
-      Rect c{r.x + w * float(i), r.y, w, r.h};
-      const bool onPage = (i / 8) == page;
-      if (onPage) gfx.fill(Rect{c.x + 4, c.b() - 2, c.w - 8, 2}, alpha(th::copper, 0.6f));
-      float v = engine().macro(i);
-      const bool picked = engine().macroPickedUp(i);
-      if (ui.knob(id("macro", uint64_t(i)), c.x + c.w * 0.5f, c.y + 22, 16, v, 0, th::copper, !picked))
-        inst.setMacro(i, v);
-      const std::string& nm = p.macroNames[size_t(i)];
-      gfx.text(nm.empty() ? L"M" + std::to_wstring(i + 1) : W(nm), Rect{c.x, c.y + 42, c.w, 14}, Font::Tiny,
-               nm.empty() ? th::faint : th::dim, HA::C);
-      gfx.text(fmt(L"%.0f", v * 100), Rect{c.x, c.y + 55, c.w, 12}, Font::Tiny, th::faint, HA::C);
-      if (ui.isHot(id("macro", uint64_t(i))) && !picked)
-        ui.tooltip(L"Waiting for the hardware knob to reach this value (pickup)");
-    }
   }
 
   void drawKeyboard(Rect r) {
@@ -1494,7 +1519,12 @@ struct AppWindow::Impl {
       }
       return true;
     }
+    if (wp >= VK_F2 && wp < VK_F2 + FrontPanel::PageCount) {
+      front->setPage(int(wp - VK_F2));
+      return true;
+    }
     if (wp == VK_ESCAPE) {
+      if (front->escape()) return true;
       drag = Drag::None;
       detachedCable = -1;
       selectedCable = -1;
@@ -1506,7 +1536,7 @@ struct AppWindow::Impl {
       return true;
     }
     if (wp == VK_DELETE || wp == VK_BACK) {
-      deleteSelection();
+      if (front->page() == FrontPanel::PatchPage) deleteSelection();
       return true;
     }
     if (lp & (1 << 30)) return true;  // auto-repeat never retriggers
@@ -1729,7 +1759,12 @@ bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions&
   d.ui.time = d.lastFrameTime;
   if (d.testMode) {
     // Lay the canvas out for the capture size, select what was asked and play a chord so meters move.
-    d.canvasRect = Rect{kPaletteW, kTopH, float(test.width) - kPaletteW - kInspectorW, float(test.height) - kTopH - kBottomH};
+    d.canvasRect = Rect{kPaletteW, kTopH + kStripH, float(test.width) - kPaletteW - kInspectorW,
+                        float(test.height) - kTopH - kStripH - kBottomH};
+    if (test.page >= 0)
+      d.front->setPage(test.page);
+    else if (!test.select.empty())
+      d.front->setPage(FrontPanel::PatchPage);  // --select shows the module on the canvas
     d.fitView();
     d.tab = std::clamp(test.tab, 0, 2);
     if (!test.select.empty()) d.selected = test.select;

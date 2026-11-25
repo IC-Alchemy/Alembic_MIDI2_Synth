@@ -229,6 +229,25 @@ int Ui::segmented(uint64_t wid, const Rect& r, const std::vector<std::wstring>& 
   return result;
 }
 
+void Ui::openMenu(uint64_t owner, const Rect& anchor, std::vector<std::wstring> items, int checked) {
+  popupOpen_ = true;
+  popup_ = Popup{};
+  popup_.owner = owner;
+  popup_.anchor = anchor;
+  popup_.items = std::move(items);
+  popup_.checked = checked;
+}
+
+int Ui::menuResult(uint64_t owner) {
+  if (popup_.owner == owner && popup_.result >= 0) {
+    const int r = popup_.result;
+    popup_.result = -1;
+    popup_.owner = 0;
+    return r;
+  }
+  return -1;
+}
+
 void Ui::drawPopup() {
   const bool wasBlocked = blocked_;
   blocked_ = false;
@@ -237,6 +256,10 @@ void Ui::drawPopup() {
   const float fullH = float(popup_.items.size()) * kItemH + 8;
   const float h = std::min(fullH, kPopupMaxH);
   Rect r{popup_.anchor.x, popup_.anchor.b() + 3, w, h};
+  // Keep it on screen: flip above the anchor when there is no room below.
+  if (r.b() > screen.b() - 4 && popup_.anchor.y - h - 3 >= screen.y + 4) r.y = popup_.anchor.y - h - 3;
+  r.y = std::clamp(r.y, screen.y + 4, std::max(screen.y + 4, screen.b() - h - 4));
+  r.x = std::clamp(r.x, screen.x + 4, std::max(screen.x + 4, screen.r() - w - 4));
   popupRect_ = r;
   if (r.contains(in.mx, in.my) && in.wheel != 0)
     popup_.scroll = std::clamp(popup_.scroll - in.wheel * kItemH * 3, 0.f, std::max(0.f, fullH - h));
@@ -248,6 +271,10 @@ void Ui::drawPopup() {
     const Rect it{r.x + 4, r.y + 4 + float(i) * kItemH - popup_.scroll, r.w - 8, kItemH};
     if (it.b() < r.y || it.y > r.b()) continue;
     const uint64_t iid = popup_.owner ^ (0x50000 + i);
+    if (!popup_.items[i].empty() && popup_.items[i][0] == L'\x2014') {  // "— Section" rows are headers
+      g_.text(popup_.items[i].substr(1), Rect{it.x + 8, it.y, it.w - 12, it.h}, Font::Header, th::faint);
+      continue;
+    }
     const bool hov = hit(iid, it);
     pressedOn(iid);
     if (hov) g_.fillRound(it, 3, alpha(th::copper, 0.25f));

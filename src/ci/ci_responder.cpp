@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <random>
 
+#include "ci/ci_initiator.h"
 #include "ci/ms_midici.h"
 
 namespace alembic::ci {
@@ -146,6 +147,7 @@ void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, 
     if (m.TargetMuid == muid_) {
       newMuid();
     } else {
+      if (initiator_) initiator_->invalidate(m.TargetMuid);
       peers_.erase(m.TargetMuid);
       subs_.erase(std::remove_if(subs_.begin(), subs_.end(), [&](const Subscription& s) { return s.peerMuid == m.TargetMuid; }),
                   subs_.end());
@@ -162,6 +164,7 @@ void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, 
   }
 
   if (!toUs && !broadcast) return;  // for another device
+  if (toUs && initiator_ && initiator_->receive(source, group, m, payload, size)) return;
   if (log_) log_(LogEntry{false, source, type, from, subIdName(type)});
   Peer& p = peer(from, source, group);
   if (m.VersionFormat < p.version) p.version = std::max<uint8_t>(m.VersionFormat, 1);

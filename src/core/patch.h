@@ -69,6 +69,16 @@ struct Patch {
   Rate rateOf(const PatchModule& m) const;
   std::string uniqueId(const std::string& stem) const;
 
+  // Cables each unconnected input that wants the note (pitch, gate, velocity)
+  // from Note In, or from Last Note for a global module, adding either module if
+  // it isn't there yet. The cables are ordinary cables: visible and removable.
+  // Returns how many cables were added.
+  int wireNoteInputs(const std::string& moduleId);
+  int wireAllNoteInputs();
+  // The patch format this code writes. Version 1 patches relied on hidden
+  // normals; fromJson cables them explicitly so they sound the same.
+  static constexpr int kFormatVersion = 2;
+
   // Drops anything invalid (unknown types, ports, duplicate singletons, cables into
   // an already-connected input, out-of-range values) and returns what was dropped.
   std::vector<std::string> sanitize();

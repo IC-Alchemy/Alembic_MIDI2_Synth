@@ -21,6 +21,7 @@ option(ALEMBIC_BUILD_APP "Build the Windows app (Windows targets only)" ON)
 option(ALEMBIC_WMS "Use Windows MIDI Services when its SDK is installed (MSVC only)" ON)
 set(ALEMBIC_SANITIZE "" CACHE STRING "GCC/Clang sanitizers for the tests, e.g. address,undefined or thread")
 set(ALEMBIC_MIDI2SOUND_DIR "" CACHE PATH "A MIDI2Sound checkout: builds the MIDI-CI interop test against its initiator")
+set(ALEMBIC_LAUNCHPAD_DIR "" CACHE PATH "A launchpad-pro-MIDI2 checkout: builds the Initiator interop test against its firmware's MIDI-CI code")
 set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSP checkout (git submodule)")
 
 if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
@@ -59,8 +60,10 @@ add_library(alembic_core STATIC
   src/core/modules_sources.cpp
   src/core/patch.cpp
   src/ci/ci_responder.cpp
+  src/ci/ci_initiator.cpp
   src/host/instrument.cpp
   src/host/presets.cpp
+  src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
 target_link_libraries(alembic_core PUBLIC rpdsp Threads::Threads)
@@ -112,6 +115,31 @@ if(ALEMBIC_BUILD_TESTS)
     target_link_libraries(alembic-interop PRIVATE alembic_core m2s_ci_initiator)
     add_test(NAME alembic-interop COMMAND alembic-interop)
   endif()
+
+  if(ALEMBIC_LAUNCHPAD_DIR)
+    # The Launchpad Pro MIDI 2.0 firmware's own MIDI-CI responder and Property
+    # Exchange code, built for the host, against Alembic's Initiator.
+    enable_language(C)
+    set(_lp "${ALEMBIC_LAUNCHPAD_DIR}")
+    add_library(lp_ci_firmware STATIC
+      "${_lp}/src/midici/responder.cpp"
+      "${_lp}/src/midici/pe_session.cpp"
+      "${_lp}/src/midici/ci_pe.c"
+      "${_lp}/src/midici/ci_json.c"
+      "${_lp}/src/instrument/settings.c"
+      "${_lp}/src/scales/scales.c"
+      tests/interop/launchpad_shim.cpp
+    )
+    target_include_directories(lp_ci_firmware PUBLIC "${_lp}/include" "${_lp}/src" tests/interop)
+    target_compile_definitions(lp_ci_firmware PUBLIC HOST_TEST)
+    set_source_files_properties("${_lp}/src/midici/responder.cpp" "${_lp}/src/midici/pe_session.cpp"
+      tests/interop/launchpad_shim.cpp
+      PROPERTIES COMPILE_OPTIONS "-include;${_lp}/src/midici/vendor/sal_shim.h;-include;cstdint;-include;string")
+    set_target_properties(lp_ci_firmware PROPERTIES C_STANDARD 99)
+    add_executable(alembic-launchpad-interop tests/interop/launchpad_interop.cpp)
+    target_link_libraries(alembic-launchpad-interop PRIVATE alembic_core lp_ci_firmware)
+    add_test(NAME alembic-launchpad-interop COMMAND alembic-launchpad-interop)
+  endif()
 endif()
 
 # ---------------------------------------------------------------- Windows app
@@ -162,6 +190,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
   add_executable(Alembic WIN32
     src/win/main.cpp
     src/win/app_window.cpp
+    src/win/front_panel.cpp
     src/win/ui.cpp
     src/win/gfx.cpp
     src/win/audio_out.cpp

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 
 #include "rpdsp/transport.h"
@@ -40,6 +41,22 @@ struct Instance {
   std::vector<std::unique_ptr<ModuleDsp>> dsp;
   std::vector<float> out;
   float* outPtr(int lane, int port) { return out.data() + (size_t(lane) * size_t(outCount) + size_t(port)) * kBlock; }
+  // Live views for the UI, written by the audio thread every few blocks.
+  std::array<std::atomic<float>, kMaxPorts> outMean{};   // focus lane (or the global instance)
+  std::array<std::atomic<float>, kMaxPorts> outPeak{};   // peak |x| of the same
+  std::unique_ptr<std::atomic<float>[]> laneMean;        // lanes x outCount block means
+  std::array<std::atomic<float>, kMaxParams> paramNorm{}; // effective normalised value; NaN = not modulated
+  void initViews() {
+    const size_t n = size_t(lanes) * size_t(std::max(1, outCount));
+    laneMean.reset(new std::atomic<float>[n]);
+    for (size_t i = 0; i < n; ++i) laneMean[i].store(0.f, std::memory_order_relaxed);
+    for (auto& v : outMean) v.store(0.f, std::memory_order_relaxed);
+    for (auto& v : outPeak) v.store(0.f, std::memory_order_relaxed);
+    clearParamViews();
+  }
+  void clearParamViews() {
+    for (auto& v : paramNorm) v.store(std::numeric_limits<float>::quiet_NaN(), std::memory_order_relaxed);
+  }
 };
 
 struct Source {
@@ -68,6 +85,7 @@ struct Node {
   bool primed = false;
   std::vector<NodeMod> mods;
   std::array<float, kMaxParams> modAcc{};
+  std::array<bool, kMaxParams> modded{};  // has at least one route
   std::array<float, kMaxParams> laneParams{};
   std::array<std::array<float, kBlock>, kMaxPorts> scratch{};
 };
@@ -201,12 +219,15 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
       inst->lanes = lanes;
       inst->outCount = int(d->outputs.size());
       inst->out.assign(size_t(lanes) * size_t(std::max(1, inst->outCount)) * kBlock, 0.f);
+      inst->initViews();
       for (int i = 0; i < lanes; ++i) {
         auto dsp = d->make();
         dsp->prepare(sampleRate_);
         dsp->reset();
         inst->dsp.push_back(std::move(dsp));
       }
+    } else {
+      inst->clearParamViews();  // routes may have gone; the audio thread re-marks the modulated ones
     }
     byId[m.id] = inst;
     plan->instances.push_back(inst);
@@ -298,6 +319,7 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
     const int pi = b.inst->def->paramIndex(r.to.port);
     if (op < 0 || pi < 0) continue;
     b.mods.push_back(NodeMod{Source{a->second.get(), op}, pi, r.depth});
+    b.modded[size_t(pi)] = true;
   }
   return plan;
 }
@@ -337,6 +359,36 @@ float Engine::readout(const std::string& moduleId, int index) const {
   if (it == plan.index.end()) return 0;
   const Instance& inst = *plan.nodes[size_t(it->second)]->inst;
   return inst.dsp.empty() ? 0.f : inst.dsp[0]->readout(index);
+}
+
+const Instance* Engine::viewInstance(const std::string& moduleId) const {
+  if (plans_.empty()) return nullptr;
+  const Plan& plan = *plans_.back();
+  auto it = plan.index.find(moduleId);
+  return it == plan.index.end() ? nullptr : plan.nodes[size_t(it->second)]->inst.get();
+}
+
+float Engine::outputMean(const std::string& moduleId, int port) const {
+  const Instance* i = viewInstance(moduleId);
+  return (i && port >= 0 && port < i->outCount) ? i->outMean[size_t(port)].load(std::memory_order_relaxed) : 0.f;
+}
+
+float Engine::outputPeak(const std::string& moduleId, int port) const {
+  const Instance* i = viewInstance(moduleId);
+  return (i && port >= 0 && port < i->outCount) ? i->outPeak[size_t(port)].load(std::memory_order_relaxed) : 0.f;
+}
+
+float Engine::laneOutput(const std::string& moduleId, int port, int lane) const {
+  const Instance* i = viewInstance(moduleId);
+  if (!i || port < 0 || port >= i->outCount) return 0.f;
+  const int l = i->lanes > 1 ? std::clamp(lane, 0, i->lanes - 1) : 0;
+  return i->laneMean[size_t(l) * size_t(i->outCount) + size_t(port)].load(std::memory_order_relaxed);
+}
+
+float Engine::paramModulated(const std::string& moduleId, int paramIndex) const {
+  const Instance* i = viewInstance(moduleId);
+  if (!i || paramIndex < 0 || paramIndex >= kMaxParams) return std::numeric_limits<float>::quiet_NaN();
+  return i->paramNorm[size_t(paramIndex)].load(std::memory_order_relaxed);
 }
 
 bool Engine::noteHeld(int note) const {
@@ -424,12 +476,62 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
   int active = 0;
   for (int i = 0; i < laneCount_; ++i) active += lanes_[size_t(i)]->active ? 1 : 0;
   global_.activeVoices = active;
+  global_.lastPitchBlock = lastPitch_.data();
+  global_.anyGateBlock = anyGate_.data();
+  global_.lastVelocity = lastVelocity_;
+  {
+    float mp = 0;
+    for (int i = 0; i < laneCount_; ++i) {
+      const Lane& ln = *lanes_[size_t(i)];
+      if (ln.active && ln.gate) mp = std::max(mp, ln.info.pressure);
+    }
+    global_.maxPressure = mp;
+  }
 
   ProcessArgs a;
   a.sampleRate = sampleRate_;
   a.frames = frames;
   a.global = &global_;
   static thread_local std::array<float, kBlock> junk;
+
+  // Live views for the UI: refreshed every fourth block (about 375 Hz at 48 kHz).
+  const bool viewTick = (global_.blockIndex & 3u) == 0;
+  int focus = -1;
+  {
+    uint64_t best = 0;
+    bool bestGated = false;
+    uint32_t gatedMask = 0, activeMask = 0;
+    for (int i = 0; i < laneCount_; ++i) {
+      const Lane& ln = *lanes_[size_t(i)];
+      if (!ln.active) continue;
+      activeMask |= 1u << i;
+      if (ln.gate) gatedMask |= 1u << i;
+      if (focus < 0 || (ln.gate && !bestGated) || (ln.gate == bestGated && ln.order > best)) {
+        focus = i;
+        best = ln.order;
+        bestGated = ln.gate;
+      }
+    }
+    focusLaneView_.store(focus, std::memory_order_relaxed);
+    gatedLanesView_.store(gatedMask, std::memory_order_relaxed);
+    activeLanesView_.store(activeMask, std::memory_order_relaxed);
+  }
+  auto publishOutputs = [&](Instance& inst, int lane, bool isFocus) {
+    for (int k = 0; k < inst.outCount; ++k) {
+      const float* x = inst.outPtr(lane, k);
+      float sum = 0, peak = 0;
+      for (int i = 0; i < frames; ++i) {
+        sum += x[i];
+        peak = std::max(peak, std::fabs(x[i]));
+      }
+      const float mean = frames > 0 ? sum / float(frames) : 0.f;
+      inst.laneMean[size_t(lane) * size_t(inst.outCount) + size_t(k)].store(mean, std::memory_order_relaxed);
+      if (isFocus) {
+        inst.outMean[size_t(k)].store(mean, std::memory_order_relaxed);
+        inst.outPeak[size_t(k)].store(peak, std::memory_order_relaxed);
+      }
+    }
+  };
 
   for (auto& np : plan.nodes) {
     Node& nd = *np;
@@ -482,10 +584,13 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
         }
         nd.modAcc[size_t(m.param)] += m.depth * v;
       }
+      const bool show = viewTick && (!laneIsVoice || lane == focus);
       for (int i = 0; i < nd.nParam; ++i) {
         const float acc = nd.modAcc[size_t(i)];
         nd.laneParams[size_t(i)] = (acc == 0.f) ? nd.natural[size_t(i)]
                                                 : d.params[size_t(i)].fromNorm(nd.norm[size_t(i)] + acc);
+        if (show && nd.modded[size_t(i)])
+          inst.paramNorm[size_t(i)].store(std::clamp(nd.norm[size_t(i)] + acc, 0.f, 1.f), std::memory_order_relaxed);
       }
       return nd.laneParams.data();
     };
@@ -500,19 +605,14 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
           if (s.inst) {
             a.in[k] = s.inst->rate == Rate::Voice ? s.inst->outPtr(l, s.port) : s.inst->outPtr(0, s.port);
           } else {
-            switch (nd.normal[size_t(k)]) {
-              case Normal::Pitch: a.in[k] = lane.pitchBuf.data(); break;
-              case Normal::Gate: a.in[k] = lane.gateBuf.data(); break;
-              case Normal::Velocity: a.in[k] = lane.velBuf.data(); break;
-              case Normal::One: a.in[k] = ones_.data(); break;
-              default: a.in[k] = zeros_.data();
-            }
+            a.in[k] = nd.normal[size_t(k)] == Normal::One ? ones_.data() : zeros_.data();
           }
         }
         for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(l, k);
         a.p = applyMods(l, true);
         a.lane = &lane.info;
         inst.dsp[size_t(l)]->process(a);
+        if (viewTick) publishOutputs(inst, l, l == focus);
       }
     } else {
       for (int k = 0; k < nd.nIn; ++k) {
@@ -530,19 +630,14 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
         } else if (s.inst) {
           a.in[k] = s.inst->outPtr(0, s.port);
         } else {
-          switch (nd.normal[size_t(k)]) {
-            case Normal::Pitch: a.in[k] = lastPitch_.data(); break;
-            case Normal::Gate: a.in[k] = anyGate_.data(); break;
-            case Normal::Velocity: a.in[k] = lastVel_.data(); break;
-            case Normal::One: a.in[k] = ones_.data(); break;
-            default: a.in[k] = zeros_.data();
-          }
+          a.in[k] = nd.normal[size_t(k)] == Normal::One ? ones_.data() : zeros_.data();
         }
       }
       for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(0, k);
       a.p = applyMods(0, false);
       a.lane = nullptr;
       inst.dsp[0]->process(a);
+      if (viewTick) publishOutputs(inst, 0, true);
     }
   }
 
@@ -737,7 +832,7 @@ void Engine::handleCommand(const Command& c) {
       }
       break;
     case CommandType::SetMacroPage:
-      page_ = std::clamp(c.index, 0, 1);
+      page_ = std::clamp(c.index, 0, kMacroPages - 1);
       knobs_.setBank(size_t(page_));
       macroPage_.store(page_, std::memory_order_relaxed);
       break;
@@ -788,14 +883,14 @@ void Engine::syncKnobBank() {
   // KnobBank stores one value per knob per page; load ours into it and re-arm
   // the current page so hardware knobs pick up (soft takeover) from these values.
   knobs_.reset(0.f, 0.02f);
-  for (size_t b = 0; b < 2; ++b) {
+  for (size_t b = 0; b < size_t(kMacroPages); ++b) {
     knobs_.setBank(b);  // arms page b at its stored value (0 after reset)
     for (size_t k = 0; k < 8; ++k) {
       knobs_.processKnob(k, 0.f);  // picked up at 0 ...
       knobs_.processKnob(k, macros_[b * 8 + k]);  // ... so this value is stored
     }
   }
-  knobs_.setBank(1 - size_t(page_));
+  knobs_.setBank(size_t((page_ + 1) % kMacroPages));
   knobs_.setBank(size_t(page_));  // re-arm the visible page
   for (int i = 0; i < kMacroCount; ++i) {
     macroView_[size_t(i)].store(macros_[size_t(i)], std::memory_order_relaxed);
@@ -1215,7 +1310,8 @@ void Engine::controlChange(int ch, int cc, float v01, uint32_t raw32) {
     }
     case 24: {  // macro page
       if (!macroCcs_) break;
-      const int page = v01 >= 0.5f ? 1 : 0;
+      // CC 24 picks the page: 0-31 page 1, 32-63 page 2, 64-95 page 3, 96-127 page 4.
+      const int page = std::clamp(int(v01 * float(kMacroPages)), 0, kMacroPages - 1);
       if (page != page_) {
         page_ = page;
         knobs_.setBank(size_t(page_));
