@@ -1,0 +1,237 @@
+#pragma once
+// The engine: runs a compiled patch on the audio thread and turns MIDI 2.0
+// (and up-converted MIDI 1.0) into voice lanes.
+//
+// Threads:
+//  - control thread (UI / MIDI-CI): loadPatch, setParam, readouts, events, collectGarbage.
+//  - any thread: sendUmp, command (lock-free queues).
+//  - audio thread: process.
+//
+// A patch compiles into a Plan: nodes in processing order, each holding a
+// shared Instance (the module's DSP objects and output buffers). Instances are
+// reused across recompiles when the module id, type, rate and lane count are
+// unchanged, so editing cables or adding a module never resets what is already
+// sounding. Feedback cables are allowed: a node that reads an output not yet
+// computed this block gets the previous block's (one-block delay).
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/module.h"
+#include "core/patch.h"
+#include "core/queue.h"
+#include "core/ump.h"
+#include "rpdsp/knob_bank.h"
+#include "rpdsp/parameter_smoother.h"
+#include "rpdsp/perf_meter.h"
+
+namespace alembic {
+
+struct Instance;
+struct Plan;
+
+enum class CommandType : uint8_t {
+  SetMacro,       // index, value
+  SetMacroPage,   // index = page
+  Panic,          // all notes off, reset every module
+  TransportPlay,  // internal clock
+  TransportStop,
+  SetMasterGain,  // value (linear)
+  SetMpe,         // index = 0/1
+  SetTempo,       // value (BPM, internal clock)
+  SetGlide,       // value (s)
+  SetBendRange,   // value (semitones)
+  SetMacroCcs,    // index = 0/1: CC 16-24 drive the macros (hardware knob profile)
+  SetClockFollow, // index = 0/1: follow incoming MIDI clock/start/stop
+};
+
+struct Command {
+  CommandType type = CommandType::Panic;
+  int index = 0;
+  float value = 0;
+};
+
+// Things the audio thread tells the control thread.
+enum class EventType : uint8_t { ProgramChange };
+struct EngineEvent {
+  EventType type = EventType::ProgramChange;
+  int channel = 0;
+  int value = 0;    // program, or note
+  int bank = -1;    // program change bank (MSB << 7 | LSB) or -1
+};
+
+class Engine {
+ public:
+  Engine();
+  ~Engine();
+  Engine(const Engine&) = delete;
+  Engine& operator=(const Engine&) = delete;
+
+  // Control thread, audio stopped.
+  void prepare(float sampleRate, int maxFrames);
+  float sampleRate() const { return sampleRate_; }
+
+  // Control thread. Compiles and publishes; the audio thread picks it up at its next block.
+  void loadPatch(const Patch& patch);
+  const Patch& patch() const { return patch_; }
+  // Structural edits: change patch() via edit() then call commit().
+  Patch& edit() { return patch_; }
+  void commit();
+  // Parameter change without recompiling.
+  bool setParam(const std::string& moduleId, const std::string& key, float value);
+  float param(const std::string& moduleId, const std::string& key) const;
+  // UI readout of a module (meters, tuner). 0 if unknown.
+  float readout(const std::string& moduleId, int index) const;
+  // Releases plans the audio thread no longer uses. Call regularly.
+  void collectGarbage();
+  bool popEvent(EngineEvent& e) { return events_.pop(e); }
+
+  // Any thread.
+  bool sendUmp(const Ump& p) { return umpIn_.push(p); }
+  bool command(const Command& c) { return commands_.push(c); }
+
+  // Audio thread. Writes `frames` samples to left/right (overwrites).
+  void process(float* left, float* right, int frames);
+
+  // Status, any thread.
+  int activeVoices() const { return activeVoices_.load(std::memory_order_relaxed); }
+  float cpuLoad() const { return cpuLoad_.load(std::memory_order_relaxed); }      // 0..1+ of the callback budget
+  float cpuPeak() const { return cpuPeak_.load(std::memory_order_relaxed); }
+  uint32_t overruns() const { return overruns_.load(std::memory_order_relaxed); }
+  float macro(int i) const { return (i >= 0 && i < kMacroCount) ? macroView_[size_t(i)].load(std::memory_order_relaxed) : 0.f; }
+  bool macroPickedUp(int i) const { return (i >= 0 && i < kMacroCount) ? macroPicked_[size_t(i)].load(std::memory_order_relaxed) : true; }
+  int macroPage() const { return macroPage_.load(std::memory_order_relaxed); }
+  float tempo() const { return tempoView_.load(std::memory_order_relaxed); }
+  bool externalClock() const { return externalClockView_.load(std::memory_order_relaxed); }
+  bool running() const { return runningView_.load(std::memory_order_relaxed); }
+  double beatPosition() const { return beatView_.load(std::memory_order_relaxed); }
+  bool mpe() const { return mpeView_.load(std::memory_order_relaxed); }
+  bool macroCcs() const { return macroCcsView_.load(std::memory_order_relaxed); }
+  bool clockFollow() const { return clockFollowView_.load(std::memory_order_relaxed); }
+  // Bitmask of MIDI notes currently gated (for the on-screen keyboard), 128 bits.
+  bool noteHeld(int note) const;
+  uint64_t blocksProcessed() const { return blocks_.load(std::memory_order_relaxed); }
+
+  // Lane introspection for tests (audio thread data, read only when audio is not running).
+  struct LaneView {
+    bool active, gate;
+    int note;
+    float pitchVoct, pressure, timbre, velocity;
+  };
+  LaneView laneView(int lane) const;
+
+ private:
+  struct Lane;
+  void publish(std::shared_ptr<Plan> plan);
+  std::shared_ptr<Plan> compile(const Patch& p, const Plan* previous);
+
+  // Audio thread.
+  void processBlock(Plan& plan, float* left, float* right, int frames);
+  void handleUmp(const Ump& p);
+  void handleCommand(const Command& c);
+  void noteOn(int ch, int note, float vel, int attrType, uint16_t attr);
+  void noteOff(int ch, int note, float relVel);
+  void releaseLane(Lane& l, float relVel);
+  void startLane(Lane& l, int ch, int note, float vel, bool retrigger, bool glide, float pitchOverride);
+  int allocateLane(int ch, int note);
+  float lanePitchSemis(const Lane& l) const;
+  void controlChange(int ch, int cc, float v01, uint32_t raw32);
+  void registeredController(int ch, int bank, int index, uint32_t v);
+  void assignableController(int ch, int bank, int index, uint32_t v, bool relative);
+  void perNoteController(int ch, int note, bool registered, int index, uint32_t v);
+  void allNotesOff(bool hard);
+  void setSustain(bool on);
+  void syncKnobBank();
+  void updateClock(int frames);
+  void prepareLanes(int frames);
+  void finishLanes(Plan& plan, int frames);
+  void resetLaneDsp(Plan& plan, int lane);
+  void resetAllDsp(Plan& plan);
+  static float blockMeanOf(const float* x, int n);
+
+  // Control-thread state.
+  float sampleRate_ = 48000;
+  int maxFrames_ = 4096;
+  Patch patch_;
+  uint64_t nextSerial_ = 1;
+  std::deque<std::shared_ptr<Plan>> plans_;  // newest at back
+
+  // Hand-over.
+  std::atomic<Plan*> pending_{nullptr};
+  std::atomic<uint64_t> activeSerial_{0};
+  MpscQueue<Ump, 2048> umpIn_;
+  MpscQueue<Command, 256> commands_;
+  SpscQueue<EngineEvent, 256> events_;
+
+  // Audio-thread state.
+  Plan* cur_ = nullptr;
+  std::vector<std::unique_ptr<Lane>> lanes_;
+  int laneCount_ = 1;
+  VoiceMode mode_ = VoiceMode::Poly;
+  uint64_t startCounter_ = 0;
+  uint32_t noteSerial_ = 0;
+  std::array<int8_t, 16> noteStack_{};
+  int noteStackSize_ = 0;
+  std::array<uint8_t, 16> stackChannel_{};
+  bool sustain_ = false;
+  bool mpeOn_ = false;
+  bool macroCcs_ = true;
+  bool clockFollow_ = true;
+  float mpeBendRange_ = 48.f;
+  float perNoteBendRange_ = 48.f;
+  float bendRange_ = 2.f;
+  float glide_ = 0.f;
+  std::array<float, 16> chBend_{};      // -1..1 per channel
+  std::array<float, 16> chPressure_{};  // 0..1 per channel
+  std::array<float, 16> chTimbre_{};    // 0..1 per channel (CC74)
+  std::array<bool, 16> chTimbreSet_{};
+  std::array<int, 16> rpnMsb_{}, rpnLsb_{};
+  std::array<int, 16> bankMsb_{}, bankLsb_{};
+  float masterGain_ = 1.f, channelVolume_ = 1.f;
+  float gainSmoothed_ = 1.f;
+  GlobalInfo global_;
+  std::array<float, kMacroCount> macros_{};
+  rpdsp::KnobBank<2, 8> knobs_;
+  int page_ = 0;
+  bool knobsDirty_ = false;
+  rpdsp::CallbackPerformanceMeter perf_;
+  uint32_t perfBudget_ = 0;
+  float lastPitchVoct_ = 0, lastVelocity_ = 0;
+
+  // Clock.
+  bool internalRunning_ = true;
+  double internalBeat_ = 0;
+  double extBeat_ = 0;
+  uint64_t extClocks_ = 0;
+  double samplesSinceClock_ = 0;
+  double extBpm_ = 120;
+  double samplesTotal_ = 0;
+  bool extRunning_ = false;
+  bool extActive_ = false;
+  double extLastSeen_ = -1e9;
+
+  // Shared constant buffers.
+  std::array<float, kBlock> zeros_{}, ones_{};
+  std::array<float, kBlock> anyGate_{}, lastPitch_{}, lastVel_{};
+
+  // Views.
+  std::atomic<int> activeVoices_{0};
+  std::atomic<float> cpuLoad_{0}, cpuPeak_{0};
+  std::atomic<uint32_t> overruns_{0};
+  std::array<std::atomic<float>, kMacroCount> macroView_{};
+  std::array<std::atomic<bool>, kMacroCount> macroPicked_{};
+  std::atomic<int> macroPage_{0};
+  std::atomic<float> tempoView_{120};
+  std::atomic<bool> externalClockView_{false}, runningView_{true}, mpeView_{false};
+  std::atomic<bool> macroCcsView_{true}, clockFollowView_{true};
+  std::atomic<double> beatView_{0};
+  std::array<std::atomic<uint64_t>, 2> heldNotes_{};
+  std::atomic<uint64_t> blocks_{0};
+};
+
+}  // namespace alembic
