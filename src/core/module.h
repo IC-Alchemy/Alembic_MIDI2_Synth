@@ -1,0 +1,149 @@
+#pragma once
+// Module system. A module type (ModuleDef) wraps one or more rpDSP classes or
+// recipes behind named ports and parameters. The engine instantiates a type
+// once per voice lane (Rate::Voice) or once for the whole instrument
+// (Rate::Global) and calls process() on fixed 32-sample blocks.
+//
+// Signals are plain floats. Pitch inputs use 1.0 per octave with 0.0 = C4
+// (261.63 Hz), like a modular's V/oct. Gates are > 0.5 high. Audio is nominal +/-1.
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace alembic {
+
+inline constexpr int kBlock = 32;
+inline constexpr int kMaxLanes = 16;
+inline constexpr int kMaxPorts = 8;
+inline constexpr int kMaxParams = 16;
+inline constexpr int kMacroCount = 16;  // two pages of eight (rpdsp::KnobBank<2, 8>)
+inline constexpr float kC4Hz = 261.625565f;
+
+enum class Rate : uint8_t { Voice, Global };
+
+enum class Curve : uint8_t {
+  Linear,  // min..max
+  Exp,     // log-scaled (frequencies, times); min must be > 0
+  Int,     // integer steps
+  Enum,    // integer index into labels
+  Toggle,  // 0 / 1
+};
+
+struct ParamSpec {
+  std::string key;
+  std::string name;
+  float min = 0, max = 1, def = 0;
+  Curve curve = Curve::Linear;
+  std::string unit;
+  std::vector<std::string> labels;  // Enum
+
+  float clampValue(float v) const;
+  float toNorm(float v) const;    // natural -> 0..1
+  float fromNorm(float n) const;  // 0..1 -> natural (quantised for Int/Enum/Toggle)
+  std::string format(float v) const;
+};
+
+enum class PortKind : uint8_t { Audio, Cv, Gate, Pitch };
+
+// What an unconnected input reads. Voice-rate only: a global module reads zeros.
+// Normals are what make a two-cable patch play: an oscillator's pitch input is
+// normalled to the note's pitch, an envelope's gate to the note's gate.
+enum class Normal : uint8_t { Zero, Pitch, Gate, Velocity, One };
+
+struct PortSpec {
+  std::string key;
+  std::string name;
+  PortKind kind = PortKind::Audio;
+  Normal normal = Normal::Zero;
+};
+
+// What a voice lane knows about the note it plays. Filled by the engine.
+struct LaneInfo {
+  int index = 0;
+  bool gate = false;
+  bool triggered = false;      // a new note started at the start of this block
+  float pitchVoct = 0;         // smoothed, includes per-note and channel bend
+  float velocity = 0;          // 0..1 (16-bit MIDI 2.0 velocity)
+  float releaseVelocity = 0;   // 0..1
+  float pressure = 0;          // 0..1 smoothed per-note pressure
+  float timbre = 0;            // 0..1 smoothed per-note timbre (APNC 74 / CC74)
+  float perNoteMod = 0;        // 0..1 registered per-note controller #1
+  float perNoteVolume = 1;     // registered per-note controller #7
+  float perNotePan = 0;        // -1..1 registered per-note controller #10
+  float random = 0;            // -1..1 fixed per note
+  int note = 60;
+  uint32_t noteSerial = 0;
+  // Per-sample smoothed streams for this block (written by the engine).
+  const float* pitchBlock = nullptr;
+  const float* pressureBlock = nullptr;
+  const float* timbreBlock = nullptr;
+};
+
+// Instrument-wide state for this block.
+struct GlobalInfo {
+  float sampleRate = 48000;
+  uint64_t blockIndex = 0;
+  float modWheel = 0, breath = 0, expression = 1, sustain = 0;
+  float channelPressure = 0;
+  float pitchBendSemis = 0;
+  std::array<float, kMacroCount> macros{};
+  float tempoBpm = 120;
+  bool running = false;     // transport (MIDI Start/Stop, or the internal clock)
+  double beatPosition = 0;  // quarter notes since start, at block start
+  int activeVoices = 0;
+};
+
+struct ProcessArgs {
+  float sampleRate = 48000;
+  int frames = kBlock;
+  const float* in[kMaxPorts] = {};     // never null: unconnected inputs read zeros
+  bool connected[kMaxPorts] = {};
+  float* out[kMaxPorts] = {};
+  const float* p = nullptr;            // effective (modulated) parameter values, natural units
+  const LaneInfo* lane = nullptr;      // null for global modules
+  const GlobalInfo* global = nullptr;
+};
+
+class ModuleDsp {
+ public:
+  virtual ~ModuleDsp() = default;
+  virtual void prepare(float sampleRate) = 0;
+  virtual void reset() {}
+  virtual void process(ProcessArgs& a) = 0;
+  // Optional readout for the UI (meters, tuner). Written on the audio thread, read anywhere.
+  virtual float readout(int /*index*/) const { return 0; }
+};
+
+struct ModuleDef {
+  std::string type;      // stable id used in patches, e.g. "osc.bspline"
+  std::string name;      // UI title
+  std::string category;  // Sources, Physical, Filters, Shapers, Envelopes, Modulation, Utility, Effects, Sequencing, I/O
+  std::string wraps;     // the rpDSP classes / recipes inside
+  std::string help;      // one line for the UI
+  Rate rate = Rate::Voice;
+  std::vector<PortSpec> inputs;
+  std::vector<PortSpec> outputs;
+  std::vector<ParamSpec> params;
+  int readouts = 0;
+  bool singleton = false;  // at most one per patch (Note In, Output)
+  bool rateSelectable = false;  // a patch may run it per voice or once (modulators, utilities)
+  std::function<std::unique_ptr<ModuleDsp>()> make;
+
+  int inputIndex(const std::string& key) const;
+  int outputIndex(const std::string& key) const;
+  int paramIndex(const std::string& key) const;
+};
+
+// The registry is built once on first use and never changes.
+const std::vector<ModuleDef>& moduleRegistry();
+const ModuleDef* findModule(const std::string& type);
+
+// Helpers shared by the module implementations.
+float voctToHz(float voct);
+float hzToVoct(float hz);
+
+}  // namespace alembic
