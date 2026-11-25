@@ -1,0 +1,187 @@
+cmake_minimum_required(VERSION 3.20)
+project(Alembic VERSION 0.1.0 LANGUAGES CXX)
+
+# The core (engine, modules, MIDI-CI, presets) is portable C++17 so it can be
+# built and tested anywhere; the Windows app adds WASAPI, MIDI and Direct2D.
+# MSVC builds use C++20 because the Windows MIDI Services projection
+# (C++/WinRT) wants coroutines.
+if(MSVC)
+  set(CMAKE_CXX_STANDARD 20)
+else()
+  set(CMAKE_CXX_STANDARD 17 CACHE STRING "")
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+option(ALEMBIC_BUILD_TESTS "Build the unit tests" ON)
+option(ALEMBIC_BUILD_APP "Build the Windows app (Windows targets only)" ON)
+option(ALEMBIC_WMS "Use Windows MIDI Services when its SDK is installed (MSVC only)" ON)
+set(ALEMBIC_SANITIZE "" CACHE STRING "GCC/Clang sanitizers for the tests, e.g. address,undefined or thread")
+set(ALEMBIC_MIDI2SOUND_DIR "" CACHE PATH "A MIDI2Sound checkout: builds the MIDI-CI interop test against its initiator")
+set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSP checkout (git submodule)")
+
+if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
+  message(FATAL_ERROR "rpDSP not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
+endif()
+
+if(MSVC)
+  add_compile_options(/W4 /permissive- /utf-8 /EHsc /Zc:__cplusplus /MP)
+else()
+  add_compile_options(-Wall -Wextra)
+endif()
+if(WIN32)
+  add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+
+if(ALEMBIC_SANITIZE AND NOT MSVC)
+  add_compile_options(-fsanitize=${ALEMBIC_SANITIZE} -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=${ALEMBIC_SANITIZE})
+endif()
+
+find_package(Threads REQUIRED)
+
+# rpDSP: header-only, every DSP algorithm in Alembic comes from it.
+add_library(rpdsp INTERFACE)
+target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
+
+# ---------------------------------------------------------------- core
+add_library(alembic_core STATIC
+  src/core/engine.cpp
+  src/core/json.cpp
+  src/core/module.cpp
+  src/core/modules_filters.cpp
+  src/core/modules_fx.cpp
+  src/core/modules_mod.cpp
+  src/core/modules_physical.cpp
+  src/core/modules_sources.cpp
+  src/core/patch.cpp
+  src/ci/ci_responder.cpp
+  src/host/instrument.cpp
+  src/host/presets.cpp
+)
+target_include_directories(alembic_core PUBLIC src)
+target_link_libraries(alembic_core PUBLIC rpdsp Threads::Threads)
+if(MSVC)
+  # C4324: alignas padding in the lock-free queues (intended).
+  target_compile_options(alembic_core PUBLIC /wd4324)
+endif()
+
+# Offline renderer: plays a preset or patch into a WAV; prints the module table.
+add_executable(alembic-render src/cli/render_main.cpp)
+target_link_libraries(alembic-render PRIVATE alembic_core)
+
+# ---------------------------------------------------------------- tests
+if(ALEMBIC_BUILD_TESTS)
+  enable_testing()
+  add_executable(alembic-tests
+    tests/test_main.cpp
+    tests/test_modules.cpp
+    tests/test_engine.cpp
+    tests/test_ci.cpp
+    tests/test_presets.cpp
+    tests/test_threads.cpp
+  )
+  target_link_libraries(alembic-tests PRIVATE alembic_core)
+  add_test(NAME alembic-tests COMMAND alembic-tests)
+
+  if(ALEMBIC_MIDI2SOUND_DIR)
+    # MIDI2Sound's own MIDI-CI initiator (CiAgent) against Alembic's responder,
+    # in memory. Off Windows, small shims stand in for its Windows-only bits.
+    # Both projects have a ci/sysex7.h, so MIDI2Sound's sources build in their
+    # own target with only its include path, and the test sees Alembic's first.
+    add_library(m2s_ci_initiator STATIC
+      "${ALEMBIC_MIDI2SOUND_DIR}/src/ci/ci_agent.cpp"
+      "${ALEMBIC_MIDI2SOUND_DIR}/src/common/ump_text.cpp"
+    )
+    if(NOT WIN32)
+      target_include_directories(m2s_ci_initiator BEFORE PRIVATE tests/interop/shim)
+      target_compile_options(m2s_ci_initiator PRIVATE
+        -include "${CMAKE_CURRENT_SOURCE_DIR}/tests/interop/shim/msvc_compat.h" -w)
+    endif()
+    target_include_directories(m2s_ci_initiator PUBLIC "${ALEMBIC_MIDI2SOUND_DIR}/src")
+    target_link_libraries(m2s_ci_initiator PUBLIC Threads::Threads)
+
+    add_executable(alembic-interop tests/interop/midi2sound_interop.cpp)
+    target_include_directories(alembic-interop BEFORE PRIVATE src)
+    if(NOT WIN32)
+      target_include_directories(alembic-interop BEFORE PRIVATE tests/interop/shim)
+    endif()
+    target_link_libraries(alembic-interop PRIVATE alembic_core m2s_ci_initiator)
+    add_test(NAME alembic-interop COMMAND alembic-interop)
+  endif()
+endif()
+
+# ---------------------------------------------------------------- Windows app
+if(WIN32 AND ALEMBIC_BUILD_APP)
+  set(_have_wms OFF)
+  if(MSVC AND ALEMBIC_WMS)
+    # Windows MIDI Services: generate the C++/WinRT projection of the
+    # installed SDK runtime's winmd at configure time (same approach as
+    # MIDI2Sound). Without it the app builds WinMM-only.
+    set(ALEMBIC_MIDI2_SDK_DIR "C:/Program Files/Windows MIDI Services/Desktop App SDK Runtime"
+        CACHE PATH "Folder containing Microsoft.Windows.Devices.Midi2.winmd")
+    set(_winmd "${ALEMBIC_MIDI2_SDK_DIR}/Microsoft.Windows.Devices.Midi2.winmd")
+    set(_sdk_ver "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
+    if(NOT _sdk_ver)
+      set(_sdk_ver "${CMAKE_SYSTEM_VERSION}")
+    endif()
+    get_filename_component(_kits_root
+      "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" ABSOLUTE)
+    find_program(ALEMBIC_CPPWINRT_EXE cppwinrt
+      HINTS "${_kits_root}/bin/${_sdk_ver}/x64"
+            "C:/Program Files (x86)/Windows Kits/10/bin/${_sdk_ver}/x64"
+            "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+      NO_DEFAULT_PATH)
+    set(_cppwinrt_out "${CMAKE_BINARY_DIR}/cppwinrt")
+    if(EXISTS "${_winmd}" AND ALEMBIC_CPPWINRT_EXE)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_winmd}")
+      set(_marker "${_cppwinrt_out}/winrt/Microsoft.Windows.Devices.Midi2.h")
+      if(NOT EXISTS "${_marker}" OR "${_winmd}" IS_NEWER_THAN "${_marker}")
+        message(STATUS "Alembic: generating the C++/WinRT projection for Windows MIDI Services")
+        execute_process(
+          COMMAND "${ALEMBIC_CPPWINRT_EXE}" -input "${_winmd}" -reference sdk -output "${_cppwinrt_out}"
+          RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+        if(NOT _rc EQUAL 0)
+          message(WARNING "Alembic: cppwinrt failed (${_rc}): ${_out} ${_err}")
+        endif()
+      endif()
+      if(EXISTS "${_marker}")
+        set(_have_wms ON)
+      endif()
+    endif()
+  endif()
+  if(_have_wms)
+    message(STATUS "Alembic: Windows MIDI Services backend ENABLED")
+  else()
+    message(STATUS "Alembic: Windows MIDI Services SDK not found or not MSVC - WinMM only")
+  endif()
+
+  add_executable(Alembic WIN32
+    src/win/main.cpp
+    src/win/app_window.cpp
+    src/win/ui.cpp
+    src/win/gfx.cpp
+    src/win/audio_out.cpp
+    src/win/midi_io.cpp
+    src/win/midi_winmm.cpp
+    src/win/midi_wms.cpp
+  )
+  target_link_libraries(Alembic PRIVATE alembic_core
+    d2d1 dwrite avrt winmm ole32 uuid dwmapi windowscodecs shell32)
+  if(_have_wms)
+    target_include_directories(Alembic BEFORE PRIVATE "${_cppwinrt_out}")
+    target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=1)
+    target_link_libraries(Alembic PRIVATE windowsapp)
+  else()
+    target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=0)
+  endif()
+  if(MSVC)
+    target_compile_options(Alembic PRIVATE /bigobj)
+    set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Alembic)
+  elseif(MINGW)
+    target_link_options(Alembic PRIVATE -municode -static)
+  endif()
+endif()

@@ -1,0 +1,55 @@
+# Tests
+
+## Unit tests
+
+```
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+`alembic-tests` holds 36 tests in five groups:
+
+| File | Covers |
+|---|---|
+| `test_modules.cpp` | Registry specs are valid; every module type runs finite with defaults and at parameter extremes; sources sound from their normals alone |
+| `test_engine.cpp` | Pitch accuracy, polyphony and stealing, MIDI 2.0 per-note bend, pitch attribute, pressure and timbre, MIDI 1.0 bytes, sustain, mono/legato/drone, MPE, program change, macros and pickup, mod routes, recompiling without dropouts, feedback cycles, MIDI clock, patch JSON round trip |
+| `test_ci.cpp` | Discovery, other MUIDs and NAKs, endpoint and invalidate MUID, profiles, Property Exchange capabilities and resources, chunking to the peer's limit, setting parameters and the patch, subscriptions, CI over UMP SysEx7 |
+| `test_presets.cpp` | Every factory preset loads cleanly, together they use every module type, and each plays a chord and releases |
+| `test_threads.cpp` | MIDI, control and audio threads running at once (meant for ThreadSanitizer) |
+
+Run one test with `alembic-tests <name-substring>`.
+
+## Sanitizers (GCC or Clang)
+
+```
+cmake -B build-asan -G Ninja -DALEMBIC_SANITIZE=address,undefined
+cmake --build build-asan && ctest --test-dir build-asan
+
+cmake -B build-tsan -G Ninja -DALEMBIC_SANITIZE=thread
+cmake --build build-tsan && ctest --test-dir build-tsan
+```
+
+## MIDI-CI interop with MIDI2Sound
+
+Builds MIDI2Sound's own MIDI-CI initiator and points it at Alembic's responder
+in memory. Off Windows, the files in `interop/shim` stand in for the few
+Windows-only headers it includes.
+
+```
+cmake -B build -G Ninja -DALEMBIC_MIDI2SOUND_DIR=/path/to/MIDI2Sound
+cmake --build build && ctest --test-dir build -R interop --output-on-failure
+```
+
+It checks that MIDI2Sound discovers Alembic (MUID, MIDI-CI version, categories,
+max SysEx size), lists its profiles with the right on/off states, and reads
+`ResourceList` and `DeviceInfo` with status 200.
+
+## Offline renders
+
+```
+build/alembic-render --list                         # factory presets
+build/alembic-render --modules                      # the module table in the README
+build/alembic-render --preset "Chaos Engine" -o chaos.wav
+build/alembic-render --preset 5 --summary           # peak, RMS and CPU, no file
+build/alembic-render --patch my.alembic.json --notes 48,60,67 --arp 0.25 -o arp.wav
+```
