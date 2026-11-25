@@ -22,6 +22,7 @@
 #include "ci/ci_responder.h"
 #include "ci/sysex7.h"
 #include "core/engine.h"
+#include "core/intonation.h"
 #include "host/presets.h"
 #include "host/remote_devices.h"
 
@@ -65,6 +66,25 @@ class Instrument : public ci::Delegate {
   bool setParam(const std::string& moduleId, const std::string& key, float value);
   void setMacro(int index, float value);
 
+  // --- intonation (core/intonation.h), control thread ---
+  // The tuning, tonic, A4 and scale Alembic plays in. Plain MIDI notes play
+  // the setting's pitches; a note with a MIDI 2.0 pitch attribute keeps its
+  // own. Invalid fields are coerced (an unoffered scale becomes the tuning's
+  // default).
+  const intonation::Setting& intonation() const { return intonation_; }
+  void setIntonation(const intonation::Setting& s);
+  // Linked (the default): Alembic and the first Launchpad with intonation
+  // share one setting over MIDI-CI. A change on either side shows on the
+  // other. When a Launchpad appears, Alembic takes its setting; turning the
+  // link on sends Alembic's setting to it.
+  enum class Link { Off, NoDevice, Waiting, OldFirmware, Linked };
+  bool intonationLinked() const { return link_; }
+  void setIntonationLink(bool on);
+  Link linkState() const { return linkState_; }
+  uint32_t linkedDevice() const { return linkMuid_; }
+  // Bumps whenever the setting changes, from either side.
+  uint64_t intonationRevision() const { return intonationRevision_; }
+
   // Profiles (MIDI-CI and the UI share these).
   enum ProfileIndex : size_t { kProfileMpe = 0, kProfileMacroKnobs = 1, kProfileClock = 2, kProfileCount = 3 };
   bool profileOn(size_t i) const { return i < kProfileCount && profileState_[i]; }
@@ -99,6 +119,8 @@ class Instrument : public ci::Delegate {
   void load(const Patch& p, int program);
   void applyProfile(size_t i, bool on);
   void notifyChanges(bool force);
+  void applyIntonation(const intonation::Setting& s);
+  void syncIntonation();
 
   ci::Identity identity_;
   Engine engine_;
@@ -119,6 +141,17 @@ class Instrument : public ci::Delegate {
   std::map<std::string, float> lastParams_;
   std::chrono::steady_clock::time_point lastNotify_{};
   bool channelDirty_ = false;
+
+  // Intonation and the Launchpad link.
+  intonation::Setting intonation_;
+  uint64_t intonationRevision_ = 1;
+  bool link_ = true;
+  Link linkState_ = Link::NoDevice;
+  uint32_t linkMuid_ = 0;
+  bool haveRemote_ = false;       // lastRemote_ holds the linked device's setting
+  intonation::Setting lastRemote_;
+  bool pushPending_ = false;      // a local change to send
+  bool pushOnLink_ = false;       // the link was just turned on: Alembic's setting wins
 
   mutable std::mutex logMutex_;
   std::deque<ci::LogEntry> log_;

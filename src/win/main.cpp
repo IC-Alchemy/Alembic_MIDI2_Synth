@@ -5,9 +5,9 @@
 //   Alembic.exe --no-audio --no-midi  editor only (the window renders the engine)
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 //               [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
-//               [--page play|expression|mod|fx|launchpad|ci|patch]
+//               [--page play|expression|mod|fx|intonation|launchpad|ci|patch]
 //
-// Settings live in %APPDATA%\Alembic\settings.json, user presets in
+// Settings (devices, preset, intonation) live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
 
 #include "win/win_common.h"  // windows.h first
@@ -44,6 +44,8 @@ std::filesystem::path appDataDir() {
 struct Settings {
   std::wstring audioId, midiId;
   std::string preset;
+  intonation::Setting intonation;
+  bool intonationLink = true;
 
   static Settings load(const std::filesystem::path& file) {
     Settings s;
@@ -55,6 +57,14 @@ struct Settings {
     s.audioId = widen(j["audio"].asString());
     s.midiId = widen(j["midi"].asString());
     s.preset = j["preset"].asString();
+    const Json& it = j["intonation"];
+    if (it.isObject()) {
+      s.intonation.tuningId = it["tuning"].asInt(0);
+      s.intonation.tonic = it["tonic"].asInt(0);
+      s.intonation.a4Tenths = it["a4Tenths"].asInt(intonation::kA4Default);
+      s.intonation.scale = it["scale"].asInt(0);
+      s.intonationLink = it["link"].asBool(true);
+    }
     return s;
   }
 
@@ -65,6 +75,13 @@ struct Settings {
     j.set("audio", narrow(audioId));
     j.set("midi", narrow(midiId));
     j.set("preset", preset);
+    Json it = Json::object();
+    it.set("tuning", intonation.tuningId);
+    it.set("tonic", intonation.tonic);
+    it.set("a4Tenths", intonation.a4Tenths);
+    it.set("scale", intonation.scale);
+    it.set("link", intonationLink);
+    j.set("intonation", it);
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     f << j.dump(true);
   }
@@ -191,6 +208,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (at >= 0) inst.loadProgram(at);
   }
 
+  // ---- intonation (a linked Launchpad's own setting replaces it when it appears) ----
+  inst.setIntonation(settings.intonation);
+  inst.setIntonationLink(settings.intonationLink);
+
   // ---- MIDI ----
   MidiIo midi;
   bool midiOk = false;
@@ -253,6 +274,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   if (!screenshot) {
     const int prog = inst.program();
     if (prog >= 0 && prog < inst.presets().size()) settings.preset = inst.presets().at(prog).patch.name;
+    settings.intonation = inst.intonation();
+    settings.intonationLink = inst.intonationLinked();
     settings.save(settingsFile);
   }
   return code;
