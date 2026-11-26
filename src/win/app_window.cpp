@@ -18,6 +18,7 @@
 
 #include "core/module.h"
 #include "core/patch.h"
+#include "core/patch_layout.h"
 #include "host/instrument.h"
 #include "host/module_suggest.h"
 #include "win/audio_out.h"
@@ -37,7 +38,8 @@ constexpr float kDesignW = 1600.f, kDesignH = 960.f;
 constexpr float kMinW = 1280.f, kMinH = 760.f;
 
 constexpr float kTopH = 54.f, kStripH = 38.f, kBottomH = 170.f, kPaletteW = 196.f, kInspectorW = 360.f;
-constexpr float kCardW = 176.f, kHeadH = 24.f, kRowH = 18.f, kJackR = 5.f;
+constexpr float kJackR = 5.5f;
+constexpr float kMinCanvasZoom = 0.1f, kInitialCanvasZoom = 0.8f;
 
 std::wstring W(const std::string& s) { return widen(s); }
 
@@ -102,28 +104,55 @@ std::wstring readoutValue(const std::string& type, int i, float v) {
   return fmt(L"%.3f", v);
 }
 
-float cardHeight(const ModuleDef& d) {
-  const size_t rows = std::max<size_t>(std::max(d.inputs.size(), d.outputs.size()), 1);
-  return kHeadH + float(rows) * kRowH + 8.f;
-}
-
 D2D1_POINT_2F pt(float x, float y) { return D2D1::Point2F(x, y); }
 
-void cableCurve(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F& c1, D2D1_POINT_2F& c2) {
-  const float dx = std::max(40.f, std::fabs(b.x - a.x) * 0.5f);
-  c1 = pt(a.x + dx, a.y);
-  c2 = pt(b.x - dx, b.y);
+bool hasSignalPorts(const std::vector<PortSpec>& ports) {
+  return std::any_of(ports.begin(), ports.end(), [](const PortSpec& p) { return p.kind != PortKind::Audio; });
 }
 
-float bezierDistance(D2D1_POINT_2F a, D2D1_POINT_2F b, float px, float py) {
-  D2D1_POINT_2F c1, c2;
-  cableCurve(a, b, c1, c2);
+D2D1_POINT_2F jackPosition(const ModuleDef& d, size_t index, bool input) {
+  const auto& ports = input ? d.inputs : d.outputs;
+  const bool audio = ports[index].kind == PortKind::Audio;
+  const auto sameEdge = [audio](const PortSpec& port) { return (port.kind == PortKind::Audio) == audio; };
+  const float slot = float(std::count_if(ports.begin(), ports.begin() + index, sameEdge));
+  const float width = patchCardWidth(d);
+  if (audio) {
+    const float y = (hasSignalPorts(d.inputs) ? kPatchCardModBandHeight : 0.f) + kPatchCardHeaderHeight;
+    return pt(input ? 0.f : width, y + (slot + 0.5f) * kPatchCardAudioRowHeight);
+  }
+  const float count = float(std::count_if(ports.begin(), ports.end(), sameEdge));
+  return pt(width * 0.5f + (slot - (count - 1.f) * 0.5f) * kPatchCardPortPitch,
+            input ? 0.f : patchCardHeight(d));
+}
+
+// Both handles point away from their modules, so a cable follows the edge its socket sits on.
+D2D1_POINT_2F jackNormal(PortKind kind, bool input) {
+  const float sign = input ? -1.f : 1.f;
+  return kind == PortKind::Audio ? pt(sign, 0.f) : pt(0.f, sign);
+}
+
+struct CableCurve {
+  D2D1_POINT_2F a, c1, c2, b;
+};
+
+CableCurve cableCurve(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F an, D2D1_POINT_2F bn) {
+  const float bend = std::clamp(std::hypot(b.x - a.x, b.y - a.y) * 0.5f, 40.f, 220.f);
+  return {a, pt(a.x + bend * an.x, a.y + bend * an.y), pt(b.x + bend * bn.x, b.y + bend * bn.y), b};
+}
+
+float bezierDistance(const CableCurve& c, float px, float py) {
+  const auto& [a, c1, c2, b] = c;
   float best = 1e9f;
-  for (int i = 0; i <= 32; ++i) {
+  D2D1_POINT_2F p = a;
+  for (int i = 1; i <= 32; ++i) {
     const float t = float(i) / 32.f, u = 1 - t;
     const float x = u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x;
     const float y = u * u * u * a.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.y;
-    best = std::min(best, std::hypot(x - px, y - py));
+    const float dx = x - p.x, dy = y - p.y;
+    const float d2 = dx * dx + dy * dy;
+    const float at = d2 > 0.f ? std::clamp(((px - p.x) * dx + (py - p.y) * dy) / d2, 0.f, 1.f) : 0.f;
+    best = std::min(best, std::hypot(p.x + at * dx - px, p.y + at * dy - py));
+    p = pt(x, y);
   }
   return best;
 }
@@ -188,7 +217,7 @@ struct AppWindow::Impl {
   bool deferCommit = false;
 
   // Left-button gestures on the canvas. Panning lives on the right/middle buttons (panButton).
-  enum class Drag { None, Marquee, Module, Cable, CableFromInput };
+  enum class Drag { None, Marquee, Module, Amount, Cable, CableFromInput };
   Drag drag = Drag::None;
   std::string dragModule;    // the card grabbed; the whole selection moves with it
   float grabX = 0, grabY = 0;  // canvas point under the mouse at the press
@@ -200,7 +229,10 @@ struct AppWindow::Impl {
   bool collapseOnClick = false;  // pressed a card inside a multi-selection: a plain click selects just it
   float marqueeX = 0, marqueeY = 0;  // screen point where the marquee started
   bool marqueeAdd = false;           // Shift/Ctrl: add to the selection instead of replacing it
-  PortRef dragPort;          // output (Cable) or input (CableFromInput)
+  PortRef dragPort;          // fixed end of a cable or the port whose Amount is being dragged
+  bool amountInput = false;
+  float amountAtPress = 1.f;
+  float amountDragStep = 0.02f;
   int detachedCable = -1;    // cable lifted off its input, applied on release
   bool dragMoved = false;
   // Right or middle button held on the canvas. A right press that never moves past
@@ -236,10 +268,24 @@ struct AppWindow::Impl {
   };
 
   struct Jack {
-    std::string module, port;
+    std::string module;
+    const PortSpec* spec;
     bool input;
-    PortKind kind;
-    float x, y;  // canvas units
+    D2D1_POINT_2F pos;  // canvas units
+
+    const std::string& port() const { return spec->key; }
+    PortKind kind() const { return spec->kind; }
+    D2D1_POINT_2F normal() const { return jackNormal(kind(), input); }
+
+    Rect amountRect() const {
+      constexpr float w = kPatchCardPortPitch - 10.f, h = 17.f;
+      return {pos.x - w * 0.5f, input ? pos.y + 23.f : pos.y - 23.f - h, w, h};
+    }
+
+    Rect signalLabelRect() const {
+      constexpr float w = kPatchCardPortPitch - 4.f;
+      return {pos.x - w * 0.5f, input ? pos.y + 7.f : pos.y - 21.f, w, 14.f};
+    }
   };
   std::vector<Jack> jacks;
   struct ParamRow {
@@ -318,7 +364,7 @@ struct AppWindow::Impl {
   }
 
   Engine& engine() { return inst.engine(); }
-  const Patch& patch() { return inst.engine().patch(); }
+  const Patch& patch() const { return inst.engine().patch(); }
 
   void say(std::wstring s, double seconds = 3.5) {
     toast = std::move(s);
@@ -482,8 +528,10 @@ struct AppWindow::Impl {
     if (front->page() == FrontPanel::PatchPage) {
       Rect left = cutLeft(all, kPaletteW);
       Rect right = cutRight(all, kInspectorW);
+      const bool firstCanvas = canvasRect.w <= 0.f;
       canvasRect = all;
       inspectorRect = right;
+      if (firstCanvas) fitView(true);
       drawCanvas(all);
       drawPalette(left);
       drawInspector(right);
@@ -682,12 +730,16 @@ struct AppWindow::Impl {
   float toCanvasY(float sy) const { return (sy - canvasRect.y - panY) / zoom; }
 
   const Jack* jackAt(float sx, float sy, bool wantInput) const {
+    if (!canvasRect.contains(sx, sy)) return nullptr;
     const float x = toCanvasX(sx), y = toCanvasY(sy);
+    const PatchModule* card = cardAt(sx, sy);
     const Jack* best = nullptr;
-    float bestD = 11.f;
-    for (const auto& j : jacks) {
+    float bestD = std::clamp(7.f / zoom, 9.f, 15.f);
+    for (auto it = jacks.rbegin(); it != jacks.rend(); ++it) {
+      const Jack& j = *it;
       if (j.input != wantInput) continue;
-      const float d = std::hypot(j.x - x, j.y - y);
+      if (card && card->id != j.module) continue;
+      const float d = std::hypot(j.pos.x - x, j.pos.y - y);
       if (d < bestD) {
         bestD = d;
         best = &j;
@@ -696,9 +748,21 @@ struct AppWindow::Impl {
     return best;
   }
 
+  const Jack* signalPortAt(float sx, float sy, bool amount) const {
+    const PatchModule* card = cardAt(sx, sy);
+    if (!card) return nullptr;
+    const float x = toCanvasX(sx), y = toCanvasY(sy);
+    for (const auto& j : jacks) {
+      if (j.module != card->id || j.kind() == PortKind::Audio) continue;
+      const Rect r = amount ? j.amountRect() : j.signalLabelRect();
+      if (r.contains(x, y)) return &j;
+    }
+    return nullptr;
+  }
+
   const Jack* findJack(const std::string& module, const std::string& port, bool input) const {
     for (const auto& j : jacks)
-      if (j.input == input && j.module == module && j.port == port) return &j;
+      if (j.input == input && j.module == module && j.port() == port) return &j;
     return nullptr;
   }
 
@@ -707,12 +771,24 @@ struct AppWindow::Impl {
     for (const auto& m : patch().modules) {
       const ModuleDef* d = findModule(m.type);
       if (!d) continue;
-      for (size_t i = 0; i < d->inputs.size(); ++i)
-        jacks.push_back({m.id, d->inputs[i].key, true, d->inputs[i].kind, m.x, m.y + kHeadH + kRowH * (float(i) + 0.5f)});
-      for (size_t i = 0; i < d->outputs.size(); ++i)
-        jacks.push_back(
-            {m.id, d->outputs[i].key, false, d->outputs[i].kind, m.x + kCardW, m.y + kHeadH + kRowH * (float(i) + 0.5f)});
+      for (bool input : {true, false}) {
+        const auto& ports = input ? d->inputs : d->outputs;
+        for (size_t i = 0; i < ports.size(); ++i) {
+          const auto pos = jackPosition(*d, i, input);
+          jacks.push_back({m.id, &ports[i], input, pt(m.x + pos.x, m.y + pos.y)});
+        }
+      }
     }
+  }
+
+  void drawCable(const CableCurve& c, Color color, float width, ID2D1StrokeStyle* style = nullptr) {
+    gfx.bezier(c.a, c.c1, c.c2, c.b, color, width, style);
+  }
+
+  CableCurve looseCable(const Jack& fixed, D2D1_POINT_2F free, const Jack* target = nullptr) const {
+    const auto looseNormal = target ? target->normal() : jackNormal(fixed.kind(), !fixed.input);
+    return fixed.input ? cableCurve(free, fixed.pos, looseNormal, fixed.normal())
+                       : cableCurve(fixed.pos, free, fixed.normal(), looseNormal);
   }
 
   void drawGrid(const Rect& r) {
@@ -733,7 +809,7 @@ struct AppWindow::Impl {
     // ---- input ----
     if (hot && ui.in.wheel != 0 && drag == Drag::None && panButton == PanButton::None) {
       const float before = zoom;
-      zoom = std::clamp(zoom * std::pow(1.12f, ui.in.wheel), 0.35f, 2.0f);
+      zoom = std::clamp(zoom * std::pow(1.12f, ui.in.wheel), kMinCanvasZoom, 2.0f);
       // Keep the point under the mouse still.
       const float mx = ui.in.mx - r.x, my = ui.in.my - r.y;
       panX = mx - (mx - panX) * zoom / before;
@@ -741,22 +817,22 @@ struct AppWindow::Impl {
       ui.in.wheel = 0;
     }
     if (ui.pressedOn(cid)) beginCanvasDrag(p);
-    if (ui.isActive(cid) && ui.in.down) continueCanvasDrag();
+    if (ui.isActive(cid) && (ui.in.down || (ui.in.released && drag == Drag::Amount))) continueCanvasDrag();
+    if (drag == Drag::Module && dragMoved) buildJacks();
     if (drag != Drag::None && (ui.in.released || !ui.in.down)) endCanvasDrag();
     panGesture(p, hot);
+    const Jack* hotAmount = nullptr;
     if (hot && drag == Drag::None && !panning) {
-      if (jackAt(ui.in.mx, ui.in.my, false) || jackAt(ui.in.mx, ui.in.my, true)) {
-        ui.cursor = IDC_HAND;
+      hotAmount = signalPortAt(ui.in.mx, ui.in.my, true);
+      if (hotAmount) {
+        ui.cursor = IDC_SIZEWE;
+        ui.tooltip(W(hotAmount->spec->name) + L" Amount · Shift drags finely · Double-click resets to +100%");
+      } else {
         const Jack* j = jackAt(ui.in.mx, ui.in.my, false);
         if (!j) j = jackAt(ui.in.mx, ui.in.my, true);
-        const PatchModule* m = p.find(j->module);
-        const ModuleDef* d = m ? findModule(m->type) : nullptr;
-        if (d) {
-          const auto& ports = j->input ? d->inputs : d->outputs;
-          for (const auto& ps : ports)
-            if (ps.key == j->port)
-              ui.tooltip(W(ps.name) + L"  ·  " + kindName(ps.kind) + (j->input ? L" in" : L" out"));
-        }
+        if (j) ui.cursor = IDC_HAND;
+        if (!j) j = signalPortAt(ui.in.mx, ui.in.my, false);
+        if (j) ui.tooltip(W(j->spec->name) + L"  ·  " + kindName(j->kind()) + (j->input ? L" in" : L" out"));
       }
     }
 
@@ -767,18 +843,6 @@ struct AppWindow::Impl {
     cur->SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom) *
                       D2D1::Matrix3x2F::Translation(r.x + panX, r.y + panY));
 
-    // Modulation routes: dashed, from the source output to the target card's top edge.
-    for (const auto& mr : p.mods) {
-      const Jack* a = findJack(mr.from.module, mr.from.port, false);
-      const PatchModule* tm = p.find(mr.to.module);
-      if (!a || !tm) continue;
-      const D2D1_POINT_2F p0 = pt(a->x, a->y), p3 = pt(tm->x + kCardW * 0.5f, tm->y);
-      const D2D1_POINT_2F c1 = pt(p0.x + 60, p0.y), c2 = pt(p3.x, p3.y - 60);
-      const bool sel = mr.to.module == selected || mr.from.module == selected;
-      gfx.bezier(p0, c1, c2, p3, alpha(th::mod, sel ? 0.9f : 0.45f), sel ? 2.f : 1.5f, gfx.dashed());
-      gfx.fillCircle(p3.x, p3.y, 3, th::mod);
-    }
-
     // Cards. While a marquee is out, show what releasing it would select.
     const bool marquee = drag == Drag::Marquee && dragMoved;
     const std::vector<std::string> hits = marquee ? marqueeHits() : std::vector<std::string>{};
@@ -787,7 +851,20 @@ struct AppWindow::Impl {
       drawCard(m, marquee ? inMarquee || (marqueeAdd && isSelected(m.id)) : isSelected(m.id));
     }
 
-    // Cables over the cards so they stay visible.
+    // Older modulation routes end at the same parameter socket as a regular CV cable.
+    for (const auto& mr : p.mods) {
+      const Jack* a = findJack(mr.from.module, mr.from.port, false);
+      const Jack* b = findJack(mr.to.module, paramPortKey(mr.to.port), true);
+      if (!a || !b) continue;
+      const bool sel = mr.to.module == selected || mr.from.module == selected;
+      const Color color = alpha(th::mod, sel ? 0.9f : 0.55f);
+      drawCable(cableCurve(a->pos, b->pos, a->normal(), b->normal()), color, sel ? 2.f : 1.5f, gfx.dashed());
+      const float x = b->pos.x, y = b->pos.y;
+      gfx.line(x - 3.5f, y - 10.f, x, y - 6.f, color, 1.5f);
+      gfx.line(x + 3.5f, y - 10.f, x, y - 6.f, color, 1.5f);
+    }
+
+    // Cables are above the card bodies and below their sockets and Amount controls.
     const float flowPhase = float(std::fmod(ui.time * 0.8, 1.0));
     for (size_t i = 0; i < p.cables.size(); ++i) {
       if (int(i) == detachedCable && dragMoved) continue;
@@ -795,41 +872,36 @@ struct AppWindow::Impl {
       const Jack* a = findJack(c.from.module, c.from.port, false);
       const Jack* b = findJack(c.to.module, c.to.port, true);
       if (!a || !b) continue;
-      D2D1_POINT_2F c1, c2;
-      cableCurve(pt(a->x, a->y), pt(b->x, b->y), c1, c2);
-      const Color col = kindColor(a->kind);
+      const CableCurve curve = cableCurve(a->pos, b->pos, a->normal(), b->normal());
+      const Color col = kindColor(a->kind());
       const bool sel = int(i) == selectedCable;
-      gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), alpha(th::bg, 0.8f), sel ? 6.f : 4.5f);
-      gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), sel ? th::text : alpha(col, 0.9f), sel ? 3.f : 2.f);
-      if (a->kind == PortKind::Audio && engine().activeVoices() > 0)
-        gfx.bezier(pt(a->x, a->y), c1, c2, pt(b->x, b->y), alpha(th::text, 0.25f), 1.f, gfx.flow(flowPhase));
+      drawCable(curve, alpha(th::bg, 0.8f), sel ? 6.f : 4.5f);
+      drawCable(curve, sel ? th::text : alpha(col, 0.9f), sel ? 3.f : 2.f);
+      if (a->kind() == PortKind::Audio && engine().activeVoices() > 0)
+        drawCable(curve, alpha(th::text, 0.25f), 1.f, gfx.flow(flowPhase));
     }
 
     // Cable being dragged.
-    if (drag == Drag::Cable || drag == Drag::CableFromInput) {
+    if ((drag == Drag::Cable || drag == Drag::CableFromInput) && (detachedCable < 0 || dragMoved)) {
       const Jack* fixed = findJack(dragPort.module, dragPort.port, drag == Drag::CableFromInput);
       if (fixed) {
-        const D2D1_POINT_2F m = pt(toCanvasX(ui.in.mx), toCanvasY(ui.in.my));
-        const D2D1_POINT_2F a = drag == Drag::Cable ? pt(fixed->x, fixed->y) : m;
-        const D2D1_POINT_2F b = drag == Drag::Cable ? m : pt(fixed->x, fixed->y);
-        D2D1_POINT_2F c1, c2;
-        cableCurve(a, b, c1, c2);
+        const Jack* target = jackAt(ui.in.mx, ui.in.my, !fixed->input);
+        const D2D1_POINT_2F m = target ? target->pos : pt(toCanvasX(ui.in.mx), toCanvasY(ui.in.my));
         const bool overInspector = inspectorRect.contains(ui.in.mx, ui.in.my);
-        gfx.bezier(a, c1, c2, b, overInspector ? th::mod : kindColor(fixed->kind), 2.5f);
+        drawCable(looseCable(*fixed, m, target), overInspector ? th::mod : kindColor(fixed->kind()), 2.5f);
       }
     }
     // A dropped cable waiting on the chooser: dashed, to where the new module will go.
     if (chooser.open && chooser.wire) {
       if (const Jack* fixed = findJack(chooser.port.module, chooser.port.port, !chooser.fromOutput)) {
         const D2D1_POINT_2F m = pt(chooser.dropX, chooser.dropY);
-        const D2D1_POINT_2F a = chooser.fromOutput ? pt(fixed->x, fixed->y) : m;
-        const D2D1_POINT_2F b = chooser.fromOutput ? m : pt(fixed->x, fixed->y);
-        D2D1_POINT_2F c1, c2;
-        cableCurve(a, b, c1, c2);
-        gfx.bezier(a, c1, c2, b, alpha(kindColor(fixed->kind), 0.8f), 2.f, gfx.dashed());
-        gfx.fillCircle(m.x, m.y, 3.5f, kindColor(fixed->kind));
+        drawCable(looseCable(*fixed, m), alpha(kindColor(fixed->kind()), 0.8f), 2.f, gfx.dashed());
+        gfx.fillCircle(m.x, m.y, 3.5f, kindColor(fixed->kind()));
       }
     }
+
+    for (const auto& j : jacks)
+      if (const PatchModule* m = p.find(j.module)) drawJack(j, *m, hotAmount == &j);
 
     cur->SetTransform(D2D1::Matrix3x2F::Identity());
 
@@ -853,8 +925,7 @@ struct AppWindow::Impl {
     if (p.modules.empty())
       gfx.text(L"Click a module on the left to add it", r, Font::Normal, th::faint, HA::C);
     else
-      gfx.text(L"Output → input patches · onto a parameter modulates · drag empty space to select · "
-               L"right-drag to pan · right-click to add · Delete removes",
+      gfx.text(L"Drag between sockets to patch · Drag Amount to scale · Right-drag to pan · Right-click to add",
                Rect{r.x + 220, r.b() - 34, r.w - 230, 24}, Font::Tiny, th::faint, HA::R);
     gfx.popClip();
   }
@@ -862,63 +933,80 @@ struct AppWindow::Impl {
   void drawCard(const PatchModule& m, bool sel) {
     const ModuleDef* d = findModule(m.type);
     if (!d) return;
-    const float h = cardHeight(*d);
-    const Rect r{m.x, m.y, kCardW, h};
+    const Rect r{m.x, m.y, patchCardWidth(*d), patchCardHeight(*d)};
     const Color cat = th::category(d->category);
     gfx.fillRound(Rect{r.x + 2, r.y + 3, r.w, r.h}, 6, rgb(0x000000, 0.35f));
     gfx.fillRound(r, 6, th::panel);
     gfx.strokeRound(r, 6, sel ? th::copper : th::border, sel ? 2.f : 1.f);
-    Rect head{r.x, r.y, r.w, kHeadH};
-    gfx.fillRound(head, 6, alpha(cat, 0.16f));
-    gfx.fill(Rect{r.x + 1, r.y + kHeadH - 6, r.w - 2, 6}, alpha(cat, 0.16f));
-    gfx.fill(Rect{r.x + 1, r.y + 6, 3, kHeadH - 12}, cat);
-    const bool global = p_rateGlobal(m);
-    gfx.text(W(d->name), Rect{r.x + 10, r.y, r.w - 60, kHeadH}, Font::Label, th::text);
-    gfx.text(W(m.id), Rect{r.x + r.w - 76, r.y, 70, kHeadH}, Font::Tiny, th::faint, HA::R);
-    if (global) gfx.text(L"●", Rect{r.x + r.w - 14, r.y - 9, 12, 12}, Font::Tiny, th::glass, HA::R);
-
-    const Patch& p = patch();
-    for (size_t i = 0; i < d->inputs.size(); ++i) {
-      const auto& ps = d->inputs[i];
-      const float y = r.y + kHeadH + kRowH * (float(i) + 0.5f);
-      bool connected = false;
-      for (const auto& c : p.cables)
-        if (c.to.module == m.id && c.to.port == ps.key) connected = true;
-      gfx.fillCircle(r.x, y, kJackR, th::inset);
-      gfx.strokeCircle(r.x, y, kJackR, kindColor(ps.kind), 1.5f);
-      if (connected) gfx.fillCircle(r.x, y, 2.5f, kindColor(ps.kind));
-      gfx.text(W(ps.name), Rect{r.x + 10, y - kRowH * 0.5f, kCardW * 0.5f, kRowH}, Font::Tiny,
-               connected ? th::text : th::dim);
-    }
-    for (size_t i = 0; i < d->outputs.size(); ++i) {
-      const auto& ps = d->outputs[i];
-      const float y = r.y + kHeadH + kRowH * (float(i) + 0.5f);
-      gfx.fillCircle(r.r(), y, kJackR, kindColor(ps.kind));
-      gfx.fillCircle(r.r(), y, 2, th::bg);
-      gfx.text(W(ps.name), Rect{r.x + kCardW * 0.45f, y - kRowH * 0.5f, kCardW * 0.55f - 10, kRowH}, Font::Tiny,
-               th::dim, HA::R);
-    }
-    // Modulated parameters on this card: a small count badge.
-    int mods = 0;
-    for (const auto& mr : p.mods)
-      if (mr.to.module == m.id) ++mods;
-    if (mods > 0) {
-      Rect b{r.x + r.w - 30, r.b() - 14, 24, 11};
-      gfx.fillRound(b, 5, alpha(th::mod, 0.25f));
-      gfx.text(L"∿" + std::to_wstring(mods), b, Font::Tiny, th::mod, HA::C);
-    }
+    const float headY = r.y + (hasSignalPorts(d->inputs) ? kPatchCardModBandHeight : 0.f);
+    Rect head{r.x + 2.f, headY + 1.f, r.w - 4.f, kPatchCardHeaderHeight - 2.f};
+    gfx.fillRound(head, 4.f, alpha(cat, 0.16f));
+    gfx.fill(Rect{head.x, head.y + 5.f, 3.f, head.h - 10.f}, cat);
+    gfx.text(W(d->name), Rect{head.x + 10.f, head.y, head.w - 88.f, head.h}, Font::Bold, th::text);
+    const bool global = patch().rateOf(m) == Rate::Global;
+    const float idRight = global ? 19.f : 8.f;
+    gfx.text(W(m.id), Rect{head.r() - idRight - 58.f, head.y, 58.f, head.h}, Font::Tiny, th::dim, HA::R);
+    if (global) gfx.fillCircle(head.r() - 9.f, head.cy(), 2.5f, th::glass);
   }
 
-  bool p_rateGlobal(const PatchModule& m) { return patch().rateOf(m) == Rate::Global; }
+  void drawJack(const Jack& j, const PatchModule& m, bool amountHot) {
+    const float x = j.pos.x, y = j.pos.y;
+    const bool audio = j.kind() == PortKind::Audio;
+    const Color color = kindColor(j.kind());
+    const Patch& p = patch();
+    bool connected = false;
+    for (size_t i = 0; i < p.cables.size(); ++i) {
+      if (int(i) == detachedCable && dragMoved) continue;
+      const PortRef& end = j.input ? p.cables[i].to : p.cables[i].from;
+      if (end.module == m.id && end.port == j.port()) {
+        connected = true;
+        break;
+      }
+    }
+    if (j.input && j.spec->paramIndex >= 0) {
+      const ModuleDef* d = findModule(m.type);
+      const std::string& key = d->params[size_t(j.spec->paramIndex)].key;
+      connected = connected || std::any_of(p.mods.begin(), p.mods.end(), [&](const ModRoute& route) {
+        return route.to.module == m.id && route.to.port == key;
+      });
+    }
+    gfx.fillCircle(x, y, kJackR, j.input ? th::inset : color);
+    if (j.input) {
+      gfx.strokeCircle(x, y, kJackR, color, 1.5f);
+      if (connected) gfx.fillCircle(x, y, 2.6f, color);
+    } else {
+      gfx.fillCircle(x, y, 2.2f, th::bg);
+    }
+    if (audio) {
+      const float w = patchCardWidth(*findModule(m.type)) * 0.5f - 16.f;
+      gfx.text(W(j.spec->name), Rect{j.input ? x + 11.f : x - 11.f - w, y - 8.f, w, 16.f},
+               Font::Small, connected ? th::text : th::dim, j.input ? HA::L : HA::R);
+      return;
+    }
+    gfx.text(W(j.spec->name), j.signalLabelRect(), Font::Small, connected ? th::text : th::dim, HA::C);
 
-  const PatchModule* cardAt(float sx, float sy, bool headerOnly) {
+    const Rect amount = j.amountRect();
+    const bool active = drag == Drag::Amount && amountInput == j.input && dragPort.module == m.id &&
+                        dragPort.port == j.port();
+    const float value = m.portAmount(j.port(), j.input);
+    gfx.fillRound(amount, 4.f, amountHot || active ? th::panelHi : th::inset);
+    gfx.strokeRound(amount, 4.f, amountHot || active ? alpha(color, 0.85f) : th::borderHi);
+    const float trackY = amount.b() - 2.5f;
+    const float half = amount.w * 0.5f - 4.f;
+    gfx.line(amount.cx() - half, trackY, amount.cx() + half, trackY, th::borderHi);
+    gfx.line(amount.cx(), trackY, amount.cx() + value * half, trackY, color, 1.5f);
+    gfx.fillCircle(amount.cx(), trackY, 1.f, th::dim);
+    gfx.text(fmt(L"%+.0f%%", value * 100.f), Rect{amount.x, amount.y, amount.w, amount.h - 2.5f},
+             Font::MonoSmall, amountHot || active ? th::text : th::dim, HA::C);
+  }
+
+  const PatchModule* cardAt(float sx, float sy) const {
     const float x = toCanvasX(sx), y = toCanvasY(sy);
     const Patch& p = patch();
     for (auto it = p.modules.rbegin(); it != p.modules.rend(); ++it) {
       const ModuleDef* d = findModule(it->type);
       if (!d) continue;
-      const float h = headerOnly ? kHeadH : cardHeight(*d);
-      if (x >= it->x && x < it->x + kCardW && y >= it->y && y < it->y + h) return &*it;
+      if (Rect{it->x, it->y, patchCardWidth(*d), patchCardHeight(*d)}.contains(x, y)) return &*it;
     }
     return nullptr;
   }
@@ -932,7 +1020,7 @@ struct AppWindow::Impl {
       const Jack* a = findJack(p.cables[i].from.module, p.cables[i].from.port, false);
       const Jack* b = findJack(p.cables[i].to.module, p.cables[i].to.port, true);
       if (!a || !b) continue;
-      const float d = bezierDistance(pt(a->x, a->y), pt(b->x, b->y), x, y);
+      const float d = bezierDistance(cableCurve(a->pos, b->pos, a->normal(), b->normal()), x, y);
       if (d < bestD) {
         bestD = d;
         best = int(i);
@@ -988,7 +1076,8 @@ struct AppWindow::Impl {
     for (const auto& m : patch().modules) {
       const ModuleDef* d = findModule(m.type);
       if (!d) continue;
-      if (m.x < x1 && m.x + kCardW > x0 && m.y < y1 && m.y + cardHeight(*d) > y0) out.push_back(m.id);
+      if (m.x < x1 && m.x + patchCardWidth(*d) > x0 && m.y < y1 && m.y + patchCardHeight(*d) > y0)
+        out.push_back(m.id);
     }
     return out;
   }
@@ -1283,11 +1372,11 @@ struct AppWindow::Impl {
     float x = c.dropX, y = c.dropY;
     if (c.wire) {
       // Put the new module's jack right where the cable was dropped.
-      const auto& ports = c.fromOutput ? d.inputs : d.outputs;
-      for (size_t i = 0; i < ports.size(); ++i)
-        if (ports[i].key == s.port) y = c.dropY - (kHeadH + kRowH * (float(i) + 0.5f));
-      if (!c.fromOutput) x = c.dropX - kCardW;
-      y = std::round(y / 5.f) * 5.f;
+      const int index = c.fromOutput ? d.inputIndex(s.port) : d.outputIndex(s.port);
+      if (index < 0) return;
+      const auto jack = jackPosition(d, size_t(index), c.fromOutput);
+      x -= jack.x;
+      y -= jack.y;
     }
     std::function<void(Patch&, const std::string&)> wire;
     if (c.wire)
@@ -1382,14 +1471,28 @@ struct AppWindow::Impl {
   void beginCanvasDrag(const Patch& p) {
     dragMoved = false;
     collapseOnClick = false;
+    if (const Jack* j = signalPortAt(ui.in.mx, ui.in.my, true)) {
+      if (const PatchModule* m = p.find(j->module)) {
+        if (ui.in.dbl) {
+          engine().setPortAmount(j->module, j->port(), j->input, 1.f);
+          return;
+        }
+        drag = Drag::Amount;
+        dragPort = {j->module, j->port()};
+        amountInput = j->input;
+        amountAtPress = m->portAmount(j->port(), j->input);
+        amountDragStep = ui.in.shift ? 0.0025f : 0.02f;
+      }
+      return;
+    }
     if (const Jack* j = jackAt(ui.in.mx, ui.in.my, false)) {
       drag = Drag::Cable;
-      dragPort = {j->module, j->port};
+      dragPort = {j->module, j->port()};
       return;
     }
     if (const Jack* j = jackAt(ui.in.mx, ui.in.my, true)) {
       for (size_t i = 0; i < p.cables.size(); ++i)
-        if (p.cables[i].to.module == j->module && p.cables[i].to.port == j->port) {
+        if (p.cables[i].to.module == j->module && p.cables[i].to.port == j->port()) {
           // Lift the cable off this input and carry it from its source.
           detachedCable = int(i);
           drag = Drag::Cable;
@@ -1397,10 +1500,15 @@ struct AppWindow::Impl {
           return;
         }
       drag = Drag::CableFromInput;
-      dragPort = {j->module, j->port};
+      dragPort = {j->module, j->port()};
       return;
     }
-    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my, false)) {
+    const int c = cableAt(ui.in.mx, ui.in.my);
+    if (c >= 0) {
+      selectedCable = c;
+      return;
+    }
+    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my)) {
       const std::string mid = m->id;
       selectedCable = -1;
       if (ui.in.shift || ui.in.ctrl) {
@@ -1425,11 +1533,6 @@ struct AppWindow::Impl {
         selectOnly(mid);
       }
       startGroupDrag(mid);
-      return;
-    }
-    const int c = cableAt(ui.in.mx, ui.in.my);
-    if (c >= 0) {
-      selectedCable = c;
       return;
     }
     selectedCable = -1;
@@ -1463,6 +1566,14 @@ struct AppWindow::Impl {
         ui.cursor = IDC_SIZEALL;
         break;
       }
+      case Drag::Amount: {
+        ui.cursor = IDC_SIZEWE;
+        if (!dragMoved) break;
+        const float relative = (ui.in.mx - ui.dragStartX) * amountDragStep;
+        const float amount = std::clamp(std::round((amountAtPress + relative) * 100.f) / 100.f, -1.f, 1.f);
+        engine().setPortAmount(dragPort.module, dragPort.port, amountInput, amount);
+        break;
+      }
       case Drag::Cable:
       case Drag::CableFromInput: ui.cursor = IDC_HAND; break;
       default: break;
@@ -1472,6 +1583,7 @@ struct AppWindow::Impl {
   void endCanvasDrag() {
     const Drag d = drag;
     drag = Drag::None;
+    if (d == Drag::Amount) return;
     if (d == Drag::Marquee) {
       endMarquee();
       return;
@@ -1487,16 +1599,19 @@ struct AppWindow::Impl {
     }
     // A fresh cable (from an output, or from an empty input) dropped on bare canvas asks for a
     // module to finish the connection. A cable lifted off an input just goes away (below).
+    if (!dragMoved) {
+      detachedCable = -1;
+      return;
+    }
     const float sx = ui.in.mx, sy = ui.in.my;
     const bool fresh = d == Drag::CableFromInput || (d == Drag::Cable && detachedCable < 0);
     const bool onEmptyCanvas = canvasRect.contains(sx, sy) && !inspectorRect.contains(sx, sy) &&
-                               !jackAt(sx, sy, false) && !jackAt(sx, sy, true) && !cardAt(sx, sy, false);
-    const bool askChooser = fresh && dragMoved && onEmptyCanvas;
+                               !jackAt(sx, sy, false) && !jackAt(sx, sy, true) && !cardAt(sx, sy);
+    const bool askChooser = fresh && onEmptyCanvas;
     Patch& p = engine().edit();
     bool changed = false;
     if (d == Drag::Cable || d == Drag::CableFromInput) {
-      // A click on a patched input without dragging leaves the cable where it is.
-      if (detachedCable >= 0 && detachedCable < int(p.cables.size()) && dragMoved) {
+      if (detachedCable >= 0 && detachedCable < int(p.cables.size())) {
         p.cables.erase(p.cables.begin() + detachedCable);
         changed = true;
       }
@@ -1517,8 +1632,8 @@ struct AppWindow::Impl {
       } else {
         const Jack* j = jackAt(ui.in.mx, ui.in.my, d == Drag::Cable);
         if (j) {
-          const PortRef from = d == Drag::Cable ? dragPort : PortRef{j->module, j->port};
-          const PortRef to = d == Drag::Cable ? PortRef{j->module, j->port} : dragPort;
+          const PortRef from = d == Drag::Cable ? dragPort : PortRef{j->module, j->port()};
+          const PortRef to = d == Drag::Cable ? PortRef{j->module, j->port()} : dragPort;
           // An input takes one cable: the new one replaces any already there.
           p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(), [&](const Cable& c) { return c.to == to; }),
                          p.cables.end());
@@ -1527,7 +1642,10 @@ struct AppWindow::Impl {
         }
       }
     }
-    if (changed) inst.commitEdit();
+    if (changed) {
+      selectedCable = -1;
+      inst.commitEdit();
+    }
     detachedCable = -1;
     if (askChooser) openWireChooser(dragPort, d == Drag::Cable, sx, sy);
   }
@@ -1535,6 +1653,7 @@ struct AppWindow::Impl {
   // A right click (released without dragging): on a cable it removes the cable; anywhere else on
   // the canvas it opens the module chooser, selecting the card under the mouse first.
   void rightClick(const Patch& p) {
+    if (signalPortAt(ui.in.mx, ui.in.my, true)) return;
     const int c = cableAt(ui.in.mx, ui.in.my);
     if (c >= 0 && c < int(p.cables.size())) {
       engine().edit().cables.erase(engine().edit().cables.begin() + c);
@@ -1543,12 +1662,12 @@ struct AppWindow::Impl {
       say(L"Cable removed");
       return;
     }
-    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my, false))
+    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my))
       if (!isSelected(m->id)) selectOnly(m->id);
     openCanvasChooser(ui.in.mx, ui.in.my);
   }
 
-  void fitView() {
+  void fitView(bool initial = false) {
     const Patch& p = patch();
     if (p.modules.empty()) return;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
@@ -1556,13 +1675,14 @@ struct AppWindow::Impl {
       const ModuleDef* d = findModule(m.type);
       x0 = std::min(x0, m.x);
       y0 = std::min(y0, m.y);
-      x1 = std::max(x1, m.x + kCardW);
-      y1 = std::max(y1, m.y + (d ? cardHeight(*d) : 60));
+      x1 = std::max(x1, m.x + (d ? patchCardWidth(*d) : 240.f));
+      y1 = std::max(y1, m.y + (d ? patchCardHeight(*d) : 70.f));
     }
     const float pad = 40;
-    zoom = std::clamp(std::min((canvasRect.w - 2 * pad) / (x1 - x0), (canvasRect.h - 2 * pad - 30) / (y1 - y0)), 0.35f,
-                      1.4f);
-    panX = pad - x0 * zoom + ((canvasRect.w - 2 * pad) - (x1 - x0) * zoom) * 0.5f;
+    const float availableW = canvasRect.w - 2 * pad, availableH = canvasRect.h - 2 * pad - 30;
+    const float overviewZoom = std::min(availableW / (x1 - x0), availableH / (y1 - y0));
+    zoom = initial && overviewZoom < 0.65f ? kInitialCanvasZoom : std::clamp(overviewZoom, kMinCanvasZoom, 1.4f);
+    panX = pad - x0 * zoom + std::max(0.f, availableW - (x1 - x0) * zoom) * 0.5f;
     panY = pad - y0 * zoom;
   }
 
@@ -1630,8 +1750,8 @@ struct AppWindow::Impl {
     } else {
       // Drop it at the middle of the view, nudged so repeated adds don't stack.
       const float n = float(p.modules.size() % 5) * 18.f;
-      m.x = std::round((toCanvasX(canvasRect.x + canvasRect.w * 0.5f) - kCardW * 0.5f + n) / 5.f) * 5.f;
-      m.y = std::round((toCanvasY(canvasRect.y + canvasRect.h * 0.4f) + n) / 5.f) * 5.f;
+      m.x = std::round((toCanvasX(canvasRect.cx()) - patchCardWidth(d) * 0.5f + n) / 5.f) * 5.f;
+      m.y = std::round((toCanvasY(canvasRect.cy()) - patchCardHeight(d) * 0.5f + n) / 5.f) * 5.f;
     }
     p.modules.push_back(m);
     if (wire) wire(p, m.id);
@@ -2126,6 +2246,8 @@ struct AppWindow::Impl {
             m->y = g.y;
           }
       }
+      if (drag == Drag::Amount && dragMoved)
+        engine().setPortAmount(dragPort.module, dragPort.port, amountInput, amountAtPress);
       grabs.clear();
       drag = Drag::None;
       panButton = PanButton::None;
@@ -2430,7 +2552,6 @@ bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions&
 int AppWindow::run() {
   Impl& d = *impl_;
   MSG msg{};
-  bool fitted = false;
   for (;;) {
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
       if (msg.message == WM_QUIT) return int(msg.wParam);
@@ -2447,10 +2568,6 @@ int AppWindow::run() {
       continue;
     }
     d.render();
-    if (!fitted && !d.testMode && d.framesRendered == 2) {
-      d.fitView();  // the canvas size is known after the first frame
-      fitted = true;
-    }
     if (FAILED(DwmFlush())) Sleep(8);
   }
 }

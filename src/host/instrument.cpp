@@ -350,7 +350,7 @@ Json Instrument::resourceList() const {
   add("ProgramList", true, nullptr, false);
   add("ChCtrlList", false, nullptr, false);
   add("X-ModuleCatalog", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
-  add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch v1)"})j");
+  add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch)"})j");
   add("X-ParamValues", false, "partial", true,
       R"j({"type":"object","title":"Every parameter as module.param, and macro.1-macro.32"})j");
   return a;

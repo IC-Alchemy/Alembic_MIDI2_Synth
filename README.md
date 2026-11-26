@@ -137,13 +137,17 @@ The window has pages along the top; F2 to F9 switch between them.
   **Save** (Ctrl+S) writes the patch to `%APPDATA%\Alembic\Presets` as
   `<name>.alembic.json`; user presets follow the factory ones.
 - **Patching (Patch page):** click a module in the left column to add it; it
-  arrives with the note cabled in. Drag from an output jack (right edge of a
-  card) to an input jack (left edge). Drag a patched input to move or remove its
+  arrives with the note cabled in. Audio goes in on the left and out on the
+  right. Modulation, gate and pitch go in at the top and out at the bottom.
+  Drag from an output jack to an input jack. The **Amount** control just
+  inside each modulation jack scales or inverts the signal. A cable to a
+  parameter jack adds modulation to that parameter's knob value. Drag a
+  patched input to move or remove its
   cable; right-click a cable to delete it; select a cable or module and press
   Delete. Drop a cable on a parameter in the inspector to make a modulation
   route (depth starts at 25%). Note In feeds voice modules; Last Note gives
   global modules (a sequencer, a drone) the newest note.
-- **Canvas:** drag empty space to pan, wheel to zoom, **Tidy** lays modules out
+- **Canvas:** right-drag to pan, wheel to zoom, **Tidy** lays modules out
   by signal flow, **Fit** frames the patch.
 - **Playing:** the on-screen keyboard sends MIDI 2.0: where you press sets
   velocity, dragging up adds per-note pressure and sideways bends that note
