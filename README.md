@@ -1,6 +1,6 @@
 # Alembic
 
-A polyphonic modular synthesizer for Windows where **every [rpDSP](https://github.com/IC-Alchemy/rpdsp) block is a module you can patch**, played over MIDI 2.0 and configurable over MIDI-CI.
+A polyphonic modular synthesizer for Windows where **every [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch**, played over MIDI 2.0 and configurable over MIDI-CI.
 
 - **Per-voice MIDI 2.0:** Per-note pitch bend, pressure, timbre, and registered per-note controllers route directly to their target voice. MIDI 1.0 and MPE input are up-converted to the same voice model.
 - **MIDI-CI responder:** Implements Discovery, three Profiles (MPE, hardware macro knobs, clock follow), and Property Exchange—exposing resources for the module catalogue, the full patch, and all parameters (with subscriptions). A MIDI-CI initiator can reconstruct or edit the patch remotely.
@@ -33,7 +33,7 @@ In the Pico2Seq and library presets, a macro's default position reflects the sou
 
 ## Building
 
-rpDSP is a git submodule pinned to the commit this was built against:
+rpDSP comes from [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86), our Windows x64 build of [rpDSP](https://github.com/IC-Alchemy/rpdsp) (same `rpdsp` namespace and headers, float reverb tank and float delay storage). It is a git submodule pinned to the commit this was built against:
 
     git clone --recurse-submodules <this repo>
     # or, in an existing clone
