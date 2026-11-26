@@ -1,3 +1,3 @@
 [submodule "external/rpdsp"]
 	path = external/rpdsp
-	url = https://github.com/IC-Alchemy/rpdsp
+	url = https://github.com/IC-Alchemy/rpDSPx86
