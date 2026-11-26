@@ -91,8 +91,11 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
 
 ## Modulation and performance
 
-- Mod routes add `depth x mean(source block)` to a parameter after smoothing.
-  A voice source on a global parameter uses the mean over sounding voices.
+- Parameter input cables and mod routes add the source's block mean to the
+  smoothed base parameter in its normalized range. The signal is scaled by
+  the signed amounts at the source and destination sockets. Mod routes also
+  apply their saved depth. A voice source on a global parameter uses the mean
+  over sounding voices.
 - The engine publishes live views for the UI every fourth block, through
   atomics: each output's mean and peak for the *focus* voice (a gated lane,
   newest first), and each modulated parameter's current normalised value.

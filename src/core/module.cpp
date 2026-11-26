@@ -81,12 +81,20 @@ int indexOf(const std::vector<PortSpec>& v, const std::string& key) {
 }  // namespace
 
 int ModuleDef::inputIndex(const std::string& key) const { return indexOf(inputs, key); }
+int ModuleDef::dspInputCount() const {
+  const auto firstParam = std::find_if(inputs.begin(), inputs.end(), [](const PortSpec& port) {
+    return port.paramIndex >= 0;
+  });
+  return int(firstParam - inputs.begin());
+}
 int ModuleDef::outputIndex(const std::string& key) const { return indexOf(outputs, key); }
 int ModuleDef::paramIndex(const std::string& key) const {
   for (size_t i = 0; i < params.size(); ++i)
     if (params[i].key == key) return int(i);
   return -1;
 }
+
+std::string paramPortKey(const std::string& key) { return "param:" + key; }
 
 const std::vector<ModuleDef>& moduleRegistry() {
   static const std::vector<ModuleDef> registry = [] {
@@ -96,6 +104,13 @@ const std::vector<ModuleDef>& moduleRegistry() {
     mods::registerFilters(r);
     mods::registerModulation(r);
     mods::registerEffects(r);
+    for (auto& d : r) {
+      d.inputs.reserve(d.inputs.size() + d.params.size());
+      for (size_t i = 0; i < d.params.size(); ++i) {
+        const auto& p = d.params[i];
+        d.inputs.push_back({paramPortKey(p.key), p.name, PortKind::Cv, Normal::Zero, int(i)});
+      }
+    }
     return r;
   }();
   return registry;

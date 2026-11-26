@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/patch.h"
+#include "core/patch_layout.h"
 
 namespace alembic {
 

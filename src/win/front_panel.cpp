@@ -95,6 +95,27 @@ Color kindColor(PortKind k) {
 
 bool knobParam(const ParamSpec& s) { return s.curve != Curve::Enum && s.curve != Curve::Toggle; }
 
+const PortSpec* endpointSpec(const ModuleDef* d, const std::string& key, bool input) {
+  if (!d) return nullptr;
+  const int i = input ? d->inputIndex(key) : d->outputIndex(key);
+  const auto& ports = input ? d->inputs : d->outputs;
+  return i >= 0 ? &ports[size_t(i)] : nullptr;
+}
+
+float endpointAmount(const Patch& p, const PortRef& ref, bool input) {
+  const PatchModule* m = p.find(ref.module);
+  const PortSpec* spec = endpointSpec(m ? findModule(m->type) : nullptr, ref.port, input);
+  return spec && spec->kind != PortKind::Audio ? m->portAmount(ref.port, input) : 1.f;
+}
+
+float connectionGain(const Patch& p, const PortRef& from, const PortRef& to) {
+  return endpointAmount(p, from, false) * endpointAmount(p, to, true);
+}
+
+float routeGain(const Patch& p, const ModRoute& route) {
+  return connectionGain(p, route.from, PortRef{route.to.module, paramPortKey(route.to.port)});
+}
+
 struct NoteSrc {
   const char* port;
   const wchar_t* label;
@@ -203,13 +224,15 @@ void FrontPanel::drawPageStrip(Rect r) {
     Rect x = Rect{a.r() - 52, a.y + 3, 48, a.h - 6};
     if (ui.button(id("disarm"), x, L"Done", true)) armed_.clear();
   } else {
-    static const wchar_t* hints[] = {L"The voice: right-click a knob to modulate it",
-                                     L"What each note's velocity, pressure and slide control",
-                                     L"Modulators and every modulation route",
-                                     L"Effects and the output",
-                                     L"Scale and pad settings over MIDI-CI",
-                                     L"Alembic's MIDI-CI responder and the devices it found",
-                                     L"Modules, cables and routes as a graph"};
+    static constexpr const wchar_t* hints[] = {L"The voice: right-click a knob to modulate it",
+                                               L"What each note's velocity, pressure and slide control",
+                                               L"Modulators and every modulation route",
+                                               L"Effects and the output",
+                                               L"Tuning, scales and pitch intervals",
+                                               L"Scale and pad settings over MIDI-CI",
+                                               L"Alembic's MIDI-CI responder and the devices it found",
+                                               L"Modules, cables and routes as a graph"};
+    static_assert(std::size(hints) == PageCount);
     gfx.text(hints[page_], row, Font::Small, th::faint, HA::R);
   }
 }
@@ -408,16 +431,28 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   const uint64_t wid = id(mid + "/" + spec.key, 7);
   const Patch& p = patch();
 
-  // Routes into this parameter.
+  // Both direct cables and depth-controlled routes can modulate this parameter.
   float up = 0, down = 0;
   int routes = 0;
   int armedRoute = -1;
+  float armedGain = 1.f;
+  auto includeDepth = [&](float depth) {
+    ++routes;
+    (depth >= 0 ? up : down) += depth;
+  };
   for (size_t i = 0; i < p.mods.size(); ++i) {
     const ModRoute& r = p.mods[i];
     if (r.to.module != mid || r.to.port != spec.key) continue;
-    ++routes;
-    (r.depth >= 0 ? up : down) += r.depth;
-    if (!armed_.empty() && keyOf(r.from) == armed_) armedRoute = int(i);
+    const float gain = routeGain(p, r);
+    includeDepth(r.depth * gain);
+    if (!armed_.empty() && keyOf(r.from) == armed_) {
+      armedRoute = int(i);
+      armedGain = gain;
+    }
+  }
+  const std::string socket = paramPortKey(spec.key);
+  for (const auto& c : p.cables) {
+    if (c.to.module == mid && c.to.port == socket) includeDepth(connectionGain(p, c.from, c.to));
   }
 
   const float value = engine().param(mid, spec.key);
@@ -455,7 +490,7 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
     if (armedRoute >= 0) {
       const float dep = p.mods[size_t(armedRoute)].depth;
       const float a = kA0 + (kA1 - kA0) * norm;
-      const float b = kA0 + (kA1 - kA0) * std::clamp(norm + dep, 0.f, 1.f);
+      const float b = kA0 + (kA1 - kA0) * std::clamp(norm + dep * armedGain, 0.f, 1.f);
       gfx.arc(cx, cy, rad + 5, std::min(a, b), std::max(a, b) + 0.001f, th::mod, 3);
       gfx.text(fmt(L"%+.0f%%", dep * 100), Rect{cx - 30, cy - 7, 60, 14}, Font::MonoSmall, th::text, HA::C);
     }
@@ -875,11 +910,21 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     gfx.text(L"Turn it in the strip below, from a MIDI 2.0 assignable controller, or with CC 16-23 on its page.",
              cutTop(body, 18), Font::Small, th::faint);
   else
-    gfx.text(L"Depth is added in each parameter's own range: +100% sweeps it end to end.", cutTop(body, 18),
+    gfx.text(L"An effective depth of +100% spans the parameter's full range.", cutTop(body, 18),
              Font::Small, th::faint);
   cutTop(body, 6);
 
-  const float v = sourceValue(key);
+  auto drawLiveParam = [&](Rect live, const PortRef& to, const ModuleDef* d, int pi) {
+    gfx.fillRound(live, 3, th::inset);
+    if (!d || pi < 0) return;
+    const ParamSpec& spec = d->params[size_t(pi)];
+    const float base = spec.toNorm(engine().param(to.module, spec.key));
+    const float now = engine().paramModulated(to.module, pi);
+    Rect track = live.inset(6, live.h * 0.5f - 2);
+    gfx.fill(track, th::ghost);
+    gfx.fill(Rect{track.x + track.w * base - 1, track.y - 4, 2, track.h + 8}, th::glass);
+    if (std::isfinite(now)) gfx.fillCircle(track.x + track.w * std::clamp(now, 0.f, 1.f), track.cy(), 4, th::mod);
+  };
   int removeMod = -1, removeCable = -1;
   int rows = 0;
   for (size_t i = 0; i < p.mods.size(); ++i) {
@@ -893,22 +938,15 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     Rect row = cutTop(body, 30, 6);
     Rect x = cutRight(row, 26, 6);
     Rect live = cutRight(row, 150, 10);
+    const float amount = routeGain(p, mr);
+    std::wstring depth = fmt(L"%+.0f%%", mr.depth * 100);
+    if (amount != 1.f) depth += fmt(L" (%+.0f%% effective)", mr.depth * amount * 100);
     float norm = (mr.depth + 1.f) * 0.5f;
-    if (ui.slider(id("depth", i * 7919 + hs(mr.to.module + mr.to.port)), row, norm, 0.5f, dest,
-                  fmt(L"%+.0f%%", (norm * 2 - 1) * 100), th::mod)) {
+    if (ui.slider(id("depth", i * 7919 + hs(mr.to.module + mr.to.port)), row, norm, 0.5f, dest, depth, th::mod)) {
       engine().edit().mods[i].depth = std::clamp(norm * 2.f - 1.f, -1.f, 1.f);
       host.deferCommit();
     }
-    // Live: where the parameter is now, against its knob value.
-    gfx.fillRound(live, 3, th::inset);
-    if (dd && pi >= 0) {
-      const float base = dd->params[size_t(pi)].toNorm(engine().param(mr.to.module, mr.to.port));
-      const float now = engine().paramModulated(mr.to.module, pi);
-      Rect track = live.inset(6, live.h * 0.5f - 2);
-      gfx.fill(track, th::ghost);
-      gfx.fill(Rect{track.x + track.w * base - 1, track.y - 4, 2, track.h + 8}, th::glass);
-      if (std::isfinite(now)) gfx.fillCircle(track.x + track.w * std::clamp(now, 0.f, 1.f), track.cy(), 4, th::mod);
-    }
+    drawLiveParam(live, mr.to, dd, pi);
     if (ui.button(id("rmroute", i * 31 + std::hash<std::wstring>{}(dest)), x, L"\x00D7")) removeMod = int(i);
   }
   for (size_t i = 0; i < p.cables.size(); ++i) {
@@ -917,13 +955,15 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     ++rows;
     const PatchModule* dm = p.find(c.to.module);
     const ModuleDef* dd = dm ? findModule(dm->type) : nullptr;
-    const int ii = dd ? dd->inputIndex(c.to.port) : -1;
+    const PortSpec* input = endpointSpec(dd, c.to.port, true);
     Rect row = cutTop(body, 30, 6);
     Rect x = cutRight(row, 26, 6);
+    if (input && input->paramIndex >= 0) drawLiveParam(cutRight(row, 150, 10), c.to, dd, input->paramIndex);
     gfx.fillRound(row, 3, th::inset);
-    gfx.text(L"Cable into " + W(c.to.module) + L" · " + (ii >= 0 ? W(dd->inputs[size_t(ii)].name) : W(c.to.port)),
-             Rect{row.x + 8, row.y, row.w - 180, row.h}, Font::Small, th::dim);
-    gfx.text(L"full strength, patched", Rect{row.r() - 170, row.y, 160, row.h}, Font::Tiny, th::faint, HA::R);
+    Rect amount = cutRight(row, 65, 8);
+    gfx.text(L"Cable into " + W(c.to.module) + L" · " + W(input ? input->name : c.to.port), row.inset(8, 0),
+             Font::Small, th::dim);
+    gfx.text(fmt(L"%+.0f%%", connectionGain(p, c.from, c.to) * 100), amount.inset(6, 0), Font::Mono, th::text, HA::R);
     if (ui.button(id("rmcable", i * 37 + hs(c.to.module + c.to.port)), x, L"\x00D7")) removeCable = int(i);
   }
   if (!rows) {
@@ -932,7 +972,6 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     gfx.text(L"Add a destination above, or press Assign and click knobs on the Play, Mod or FX pages.",
              cutTop(body, 20), Font::Small, th::faint);
   }
-  (void)v;
   ui.clearHitClip();
   gfx.popClip();
   if (removeMod >= 0) {
@@ -943,9 +982,10 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     const Cable c = e.cables[size_t(removeCable)];
     e.cables.erase(e.cables.begin() + removeCable);
     inst.commitEdit();
-    host.say(L"Unplugged " + sourceLabel(key) + L" from " + W(c.to.module) + L" " + W(c.to.port) +
-                 L". It now reads its default (patch it back on the Patch page).",
-             5);
+    const PatchModule* dm = patch().find(c.to.module);
+    const PortSpec* input = endpointSpec(dm ? findModule(dm->type) : nullptr, c.to.port, true);
+    host.say(L"Unplugged " + sourceLabel(key) + L" from " + W(c.to.module) + L" " +
+                 W(input ? input->name : c.to.port), 5);
   }
 }
 
@@ -1251,10 +1291,17 @@ void FrontPanel::drawLaunchpad(Rect r) {
   const Patch& p = patch();
   for (const char* src : {"note:vel", "note:press", "note:timbre"}) {
     std::vector<std::wstring> dests;
-    for (const auto& m : p.mods)
-      if (keyOf(m.from) == src) dests.push_back(W(m.to.module) + L" " + W(m.to.port) + fmt(L" %+.0f%%", m.depth * 100));
-    for (const auto& c : p.cables)
-      if (keyOf(c.from) == src) dests.push_back(W(c.to.module) + L" " + W(c.to.port) + L" (cable)");
+    for (const auto& m : p.mods) {
+      if (keyOf(m.from) != src) continue;
+      dests.push_back(W(m.to.module) + L" " + W(m.to.port) + fmt(L" %+.0f%%", m.depth * routeGain(p, m) * 100));
+    }
+    for (const auto& c : p.cables) {
+      if (keyOf(c.from) != src) continue;
+      const PatchModule* dm = p.find(c.to.module);
+      const PortSpec* input = endpointSpec(dm ? findModule(dm->type) : nullptr, c.to.port, true);
+      dests.push_back(W(c.to.module) + L" " + W(input ? input->name : c.to.port) +
+                      fmt(L" %+.0f%% (cable)", connectionGain(p, c.from, c.to) * 100));
+    }
     Rect head = cutTop(body, 22);
     gfx.text(sourceLabel(src), head, Font::Bold, th::text);
     const uint64_t eid = id("lpedit", hs(src));

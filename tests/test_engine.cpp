@@ -4,6 +4,7 @@
 
 #include "core/engine.h"
 #include "core/patch.h"
+#include "core/patch_layout.h"
 #include "test_main.h"
 
 using namespace alembic;
@@ -346,6 +347,100 @@ TEST(engine_modulation_route_moves_a_parameter) {
   CHECK_MSG(bright > dark * 1.5f, "dark %g bright %g", dark, bright);
 }
 
+TEST(engine_parameter_cv_cable_moves_adsr_sustain) {
+  Patch p = sinePatch(1);
+  p.find("env")->params["s"] = 0.5f;
+  PatchModule cv;
+  cv.id = "bias";
+  cv.type = "util.cv";
+  cv.global = true;
+  cv.params["offset"] = 0.25f;
+  p.modules.push_back(cv);
+  p.cables.push_back(Cable{{"bias", "out"}, {"env", "param:s"}});
+
+  Rig rig(p);
+  rig.on(69);
+  rig.run(0.15f);
+  CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.75f) < 0.001f);
+
+  CHECK(rig.e.setPortAmount("bias", "out", false, 0.5f));
+  CHECK(rig.e.setPortAmount("env", "param:s", true, -0.5f));
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.4375f) < 0.001f);
+
+  CHECK(rig.e.setPortAmount("env", "param:s", true, 0.f));
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.5f) < 0.001f);
+
+  CHECK(rig.e.setPortAmount("bias", "out", false, 2.f));
+  CHECK(rig.e.setPortAmount("env", "param:s", true, -2.f));
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.25f) < 0.001f);
+  CHECK(rig.e.param("env", "s") == 0.5f);
+  CHECK(rig.e.noteHeld(69));
+}
+
+TEST(engine_legacy_modulation_respects_both_port_amounts) {
+  PatchBuilder b;
+  b.mod("bias", "util.cv", {{"offset", 0.25f}}, true)
+      .mod("target", "util.cv", {}, true)
+      .route("bias", "out", "target", "offset", 0.5f);
+  Rig rig(b.p);
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("target", 0) - 1.f) < 0.001f);
+
+  CHECK(rig.e.setPortAmount("bias", "out", false, 0.5f));
+  CHECK(rig.e.setPortAmount("target", "param:offset", true, -0.5f));
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("target", 0) + 0.25f) < 0.001f);
+}
+
+TEST(engine_discrete_parameter_cv_tracks_the_current_quantized_value) {
+  PatchBuilder b;
+  b.mod("bias", "util.cv", {{"offset", 0.2f}}, true)
+      .mod("target", "util.cv", {}, true)
+      .cable("bias", "out", "target", "param:mode");
+  Rig rig(b.p);
+  const int mode = findModule("util.cv")->paramIndex("mode");
+  rig.run(0.02f);
+  CHECK(rig.e.paramModulated("target", mode) == 0.f);
+
+  CHECK(rig.e.setParam("target", "mode", 1.f));
+  rig.run(0.02f);
+  CHECK(rig.e.paramModulated("target", mode) == 0.5f);
+}
+
+TEST(engine_moving_a_cv_output_amount_preserves_the_envelope_release) {
+  PatchBuilder b;
+  b.mod("env", "env.adsr", {{"a", 0.002f}, {"s", 1.f}, {"r", 1.f}})
+      .mod("tap", "util.cv", {}, true)
+      .cable("env", "env", "tap", "in");
+  b.p.wireAllNoteInputs();
+  Rig rig(b.p);
+  rig.on(69);
+  rig.run(0.05f);
+  rig.off(69);
+  CHECK(rig.e.setPortAmount("env", "env", false, 0.f));
+  rig.run(0.1f);
+  CHECK(rig.e.outputMean("tap", 0) == 0.f);
+
+  CHECK(rig.e.setPortAmount("env", "env", false, 1.f));
+  rig.run(0.02f);
+  CHECK(rig.e.outputMean("tap", 0) > 0.5f);
+  rig.run(1.1f);
+  CHECK(rig.e.activeVoices() == 0);
+}
+
+TEST(engine_audio_port_levels_remain_at_unity) {
+  Rig rig(sinePatch(1));
+  rig.on(69);
+  const float peak = rig.run(0.15f);
+  CHECK(peak > 0.3f);
+  CHECK(!rig.e.setPortAmount("osc", "out", false, 0.f));
+  CHECK(!rig.e.setPortAmount("vca", "in", true, 0.f));
+  CHECK(std::fabs(rig.run(0.1f) - peak) < 0.001f);
+}
+
 TEST(engine_unwired_inputs_hear_no_midi) {
   // Without the Note In cables, notes reach nothing: no hidden routing.
   Patch p = sinePatch();
@@ -385,6 +480,22 @@ TEST(patch_wiring_adds_visible_note_cables) {
   CHECK(up.cables.size() == 1 && up.cables[0].to.port == "pitch");
   j.set("version", 2);
   CHECK(Patch::fromJson(j).cables.empty());
+}
+
+TEST(patch_legacy_positions_make_room_for_larger_cards_once) {
+  Patch p;
+  p.modules.push_back({"a", "env.adsr", 40.f, 40.f, false, {}});
+  p.modules.push_back({"b", "env.adsr", 250.f, 40.f, false, {}});
+  p.modules.push_back({"c", "env.adsr", 40.f, 190.f, false, {}});
+  Json j = p.toJson();
+  j.set("version", 2);
+  const Patch migrated = Patch::fromJson(j);
+  CHECK(migrated.find("a")->x == 40.f);
+  CHECK(migrated.find("b")->x == 40.f + patchCardWidth(*findModule("env.adsr")) + 34.f);
+  CHECK(migrated.find("c")->y == 40.f + patchCardHeight(*findModule("env.adsr")) + 82.f);
+  const Patch reloaded = Patch::fromJson(migrated.toJson());
+  CHECK(reloaded.find("b")->x == migrated.find("b")->x);
+  CHECK(reloaded.find("c")->y == migrated.find("c")->y);
 }
 
 TEST(engine_recompile_keeps_sound_going) {
@@ -492,4 +603,26 @@ TEST(patch_json_round_trip_and_sanitize) {
   const auto dropped = bad.sanitize();
   CHECK_MSG(dropped.size() == 5, "%zu", dropped.size());
   CHECK(bad.modules[0].params["semi"] <= 48);
+}
+
+TEST(patch_json_preserves_cv_port_amounts_and_parameter_cables) {
+  PatchBuilder b;
+  b.mod("bias", "util.cv", {{"offset", 0.25f}}, true)
+      .mod("scale", "util.cv", {}, true)
+      .mod("offset", "util.cv", {}, true)
+      .cable("bias", "out", "scale", "in")
+      .cable("bias", "out", "offset", "param:offset");
+  b.p.find("bias")->outputAmounts["out"] = 0.5f;
+  b.p.find("scale")->inputAmounts["in"] = -0.5f;
+  b.p.find("offset")->inputAmounts["param:offset"] = 0.5f;
+
+  std::vector<std::string> problems;
+  const Patch restored = Patch::fromJson(Json::parse(b.p.toJson().dump()), &problems);
+  CHECK(problems.empty());
+  CHECK(restored.cables.size() == 2);
+  CHECK(restored.mods.empty());
+  Rig rig(restored);
+  rig.run(0.02f);
+  CHECK(std::fabs(rig.e.outputMean("scale", 0) + 0.0625f) < 0.001f);
+  CHECK(std::fabs(rig.e.outputMean("offset", 0) - 0.5f) < 0.001f);
 }

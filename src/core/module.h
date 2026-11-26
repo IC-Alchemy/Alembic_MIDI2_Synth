@@ -61,6 +61,7 @@ struct PortSpec {
   std::string name;
   PortKind kind = PortKind::Audio;
   Normal normal = Normal::Zero;
+  int paramIndex = -1;  // virtual input routed to params instead of ProcessArgs::in
 };
 
 // What a voice lane knows about the note it plays. Filled by the engine.
@@ -141,6 +142,7 @@ struct ModuleDef {
   std::function<std::unique_ptr<ModuleDsp>()> make;
 
   int inputIndex(const std::string& key) const;
+  int dspInputCount() const;
   int outputIndex(const std::string& key) const;
   int paramIndex(const std::string& key) const;
 };
@@ -148,6 +150,7 @@ struct ModuleDef {
 // The registry is built once on first use and never changes.
 const std::vector<ModuleDef>& moduleRegistry();
 const ModuleDef* findModule(const std::string& type);
+std::string paramPortKey(const std::string& key);
 
 // Helpers shared by the module implementations.
 float voctToHz(float voct);
