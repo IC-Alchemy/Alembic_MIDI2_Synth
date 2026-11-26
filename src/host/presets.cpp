@@ -43,12 +43,26 @@ void autoLayout(Patch& p) {
   for (const auto& r : p.mods)
     if (depth.count(r.from.module) && depth.count(r.to.module) && depth[r.from.module] == 0)
       depth[r.from.module] = std::max(0, depth[r.to.module] - 1);
-  std::map<int, int> rows;
+  std::map<int, float> widths, xByColumn, yByColumn;
+  for (const auto& m : p.modules) {
+    if (const auto* d = findModule(m.type)) {
+      const int col = depth[m.id];
+      widths[col] = std::max(widths[col], patchCardWidth(*d));
+    }
+  }
+  float x = 40.f;
+  for (const auto& column : widths) {
+    xByColumn[column.first] = x;
+    yByColumn[column.first] = 40.f;
+    x += column.second + 72.f;
+  }
   for (auto& m : p.modules) {
+    const auto* d = findModule(m.type);
+    if (!d) continue;
     const int col = depth[m.id];
-    const int row = rows[col]++;
-    m.x = 40.f + col * 210.f;
-    m.y = 40.f + row * 150.f;
+    m.x = xByColumn[col];
+    m.y = yByColumn[col];
+    yByColumn[col] += patchCardHeight(*d) + 64.f;
   }
 }
 

@@ -3,7 +3,7 @@
 // (and up-converted MIDI 1.0) into voice lanes.
 //
 // Threads:
-//  - control thread (UI / MIDI-CI): loadPatch, setParam, readouts, events, collectGarbage.
+//  - control thread (UI / MIDI-CI): loadPatch, setParam, setPortAmount, readouts, events, collectGarbage.
 //  - any thread: sendUmp, command (lock-free queues).
 //  - audio thread: process.
 //
@@ -85,6 +85,8 @@ class Engine {
   // Parameter change without recompiling.
   bool setParam(const std::string& moduleId, const std::string& key, float value);
   float param(const std::string& moduleId, const std::string& key) const;
+  // Bipolar amount for a non-audio port, without recompiling.
+  bool setPortAmount(const std::string& moduleId, const std::string& key, bool input, float amount);
   // UI readout of a module (meters, tuner). 0 if unknown.
   float readout(const std::string& moduleId, int index) const;
   // Releases plans the audio thread no longer uses. Call regularly.
@@ -170,7 +172,7 @@ class Engine {
   void syncKnobBank();
   void updateClock(int frames);
   void prepareLanes(int frames);
-  void finishLanes(Plan& plan, int frames);
+  void finishLanes(Plan& plan, const std::array<float, kMaxLanes>& tapPeaks);
   void resetLaneDsp(Plan& plan, int lane);
   void resetAllDsp(Plan& plan);
   static float blockMeanOf(const float* x, int n);

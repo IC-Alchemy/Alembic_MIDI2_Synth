@@ -46,6 +46,7 @@ float runModule(const ModuleDef& d, const std::vector<float>& params, int blocks
   a.lane = voice ? &lane : nullptr;
   a.global = &g;
   float peak = 0;
+  const int nativeInputs = d.dspInputCount();
   for (int b = 0; b < blocks; ++b) {
     lane.gate = (b % 200) < 150;
     lane.triggered = (b % 200) == 0;
@@ -55,7 +56,7 @@ float runModule(const ModuleDef& d, const std::vector<float>& params, int blocks
       timbre[n] = 0.5f;
     }
     for (int k = 0; k < kMaxPorts; ++k) {
-      const bool has = k < int(d.inputs.size());
+      const bool has = k < nativeInputs;
       // Without random inputs the module is fed as if cabled from Note In.
       a.connected[k] = has && (randomIn || (voice && d.inputs[size_t(k)].normal != Normal::Zero &&
                                             d.inputs[size_t(k)].normal != Normal::One));
@@ -102,8 +103,10 @@ TEST(registry_specs_are_valid) {
   CHECK(r.size() >= 60);
   std::set<std::string> types;
   for (const auto& d : r) {
+    const int nativeInputs = d.dspInputCount();
     CHECK_MSG(types.insert(d.type).second, "duplicate type %s", d.type.c_str());
-    CHECK_MSG(d.inputs.size() <= size_t(kMaxPorts), "%s inputs", d.type.c_str());
+    CHECK_MSG(nativeInputs <= kMaxPorts, "%s DSP inputs", d.type.c_str());
+    CHECK_MSG(d.inputs.size() == size_t(nativeInputs) + d.params.size(), "%s input count", d.type.c_str());
     CHECK_MSG(d.outputs.size() <= size_t(kMaxPorts), "%s outputs", d.type.c_str());
     CHECK_MSG(d.params.size() <= size_t(kMaxParams), "%s params", d.type.c_str());
     CHECK_MSG(!d.outputs.empty(), "%s has no outputs", d.type.c_str());
@@ -124,6 +127,18 @@ TEST(registry_specs_are_valid) {
     std::set<std::string> in, out;
     for (const auto& p : d.inputs) CHECK_MSG(in.insert(p.key).second, "%s dup input %s", d.type.c_str(), p.key.c_str());
     for (const auto& p : d.outputs) CHECK_MSG(out.insert(p.key).second, "%s dup output %s", d.type.c_str(), p.key.c_str());
+    for (int i = 0; i < nativeInputs; ++i)
+      CHECK_MSG(d.inputs[size_t(i)].paramIndex < 0, "%s DSP input %d is a parameter", d.type.c_str(), i);
+    for (size_t i = 0; i < d.params.size(); ++i) {
+      const std::string key = "param:" + d.params[i].key;
+      const int input = d.inputIndex(key);
+      CHECK_MSG(input == nativeInputs + int(i), "%s missing parameter input %s", d.type.c_str(), key.c_str());
+      if (input >= 0) {
+        const auto& port = d.inputs[size_t(input)];
+        CHECK_MSG(port.kind == PortKind::Cv && port.normal == Normal::Zero && port.paramIndex == int(i),
+                  "%s invalid parameter input %s", d.type.c_str(), key.c_str());
+      }
+    }
   }
   CHECK(findModule("io.out") != nullptr);
   CHECK(findModule("io.note") != nullptr);
