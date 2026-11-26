@@ -12,12 +12,14 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cwctype>
 #include <map>
 #include <set>
 
 #include "core/module.h"
 #include "core/patch.h"
 #include "host/instrument.h"
+#include "host/module_suggest.h"
 #include "win/audio_out.h"
 #include "win/front_panel.h"
 #include "win/gfx.h"
@@ -175,21 +177,63 @@ struct AppWindow::Impl {
 
   // ---- editor state ----
   float panX = 30, panY = 20, zoom = 1.f;
+  // `selected` is the primary module (the inspector shows it); `selection` is every selected
+  // module, primary included. syncSelection() keeps the two consistent with the patch.
   std::string selected;
+  std::vector<std::string> selection;
   int selectedCable = -1;
   int tab = 0;  // 0 Module, 1 Patch, 2 MIDI-CI
   float inspectorScroll = 0, paletteScroll = 0;
   float inspectorContentH = 0, paletteContentH = 0;
   bool deferCommit = false;
 
-  enum class Drag { None, Pan, Module, Cable, CableFromInput };
+  // Left-button gestures on the canvas. Panning lives on the right/middle buttons (panButton).
+  enum class Drag { None, Marquee, Module, Cable, CableFromInput };
   Drag drag = Drag::None;
-  std::string dragModule;
-  float grabX = 0, grabY = 0;
+  std::string dragModule;    // the card grabbed; the whole selection moves with it
+  float grabX = 0, grabY = 0;  // canvas point under the mouse at the press
+  struct Grab {
+    std::string id;
+    float x, y;
+  };
+  std::vector<Grab> grabs;   // selected cards' positions at the press
+  bool collapseOnClick = false;  // pressed a card inside a multi-selection: a plain click selects just it
+  float marqueeX = 0, marqueeY = 0;  // screen point where the marquee started
+  bool marqueeAdd = false;           // Shift/Ctrl: add to the selection instead of replacing it
   PortRef dragPort;          // output (Cable) or input (CableFromInput)
   int detachedCable = -1;    // cable lifted off its input, applied on release
-  float panStartX = 0, panStartY = 0;
   bool dragMoved = false;
+  // Right or middle button held on the canvas. A right press that never moves past
+  // kClickSlop is a right click (decided on release); otherwise both buttons pan.
+  enum class PanButton { None, Right, Middle };
+  PanButton panButton = PanButton::None;
+  bool panning = false;
+  float panStartX = 0, panStartY = 0, panPressX = 0, panPressY = 0;
+  static constexpr float kClickSlop = 4.f;
+
+  // The module chooser: a searchable list that opens on a right click (every module, by
+  // category) or when a fresh cable is dropped on empty canvas (only modules with a compatible
+  // port, most likely first, ranked from the factory presets by suggestModules()).
+  struct Chooser {
+    bool open = false;
+    bool wire = false;        // opened by a dropped cable
+    PortRef port;             // the dragged port (wire only)
+    bool fromOutput = true;   // the dragged port is an output
+    PortKind kind = PortKind::Audio;
+    float sx = 0, sy = 0;     // screen point it opened at
+    float dropX = 0, dropY = 0;  // the same point in canvas units: where the new module goes
+    std::wstring filter;      // typed search text
+    int hover = 0;            // index into the visible picks
+    float scroll = 0;
+    bool scrollToHover = false;
+    std::vector<ModuleSuggestion> items;  // wire: ranked; canvas: registry order
+    int suggested = 0;        // wire: how many items lead with preset evidence
+    Rect rect;                // last frame's panel
+  } chooser;
+  struct ChooserRow {
+    const ModuleSuggestion* item = nullptr;  // null: a section header
+    std::wstring header;
+  };
 
   struct Jack {
     std::string module, port;
@@ -434,6 +478,7 @@ struct AppWindow::Impl {
     Rect top = cutTop(all, kTopH);
     Rect strip = cutTop(all, kStripH);
     Rect bottom = cutBottom(all, kBottomH);
+    chooserPreInput();
     if (front->page() == FrontPanel::PatchPage) {
       Rect left = cutLeft(all, kPaletteW);
       Rect right = cutRight(all, kInspectorW);
@@ -442,8 +487,10 @@ struct AppWindow::Impl {
       drawCanvas(all);
       drawPalette(left);
       drawInspector(right);
+      drawChooser();  // after the canvas and side panels so it sits on top and takes the mouse
     } else {
       if (drag != Drag::None) drag = Drag::None;
+      panButton = PanButton::None;
       front->drawPage(all);
     }
     drawBottom(bottom);
@@ -680,10 +727,11 @@ struct AppWindow::Impl {
     const uint64_t cid = id("canvas");
     const bool hot = ui.hit(cid, r);
     buildJacks();
+    syncSelection();
     const Patch& p = patch();
 
     // ---- input ----
-    if (hot && ui.in.wheel != 0 && drag == Drag::None) {
+    if (hot && ui.in.wheel != 0 && drag == Drag::None && panButton == PanButton::None) {
       const float before = zoom;
       zoom = std::clamp(zoom * std::pow(1.12f, ui.in.wheel), 0.35f, 2.0f);
       // Keep the point under the mouse still.
@@ -695,8 +743,8 @@ struct AppWindow::Impl {
     if (ui.pressedOn(cid)) beginCanvasDrag(p);
     if (ui.isActive(cid) && ui.in.down) continueCanvasDrag();
     if (drag != Drag::None && (ui.in.released || !ui.in.down)) endCanvasDrag();
-    if (ui.rightClickedOn(cid)) rightClick(p);
-    if (hot && drag == Drag::None) {
+    panGesture(p, hot);
+    if (hot && drag == Drag::None && !panning) {
       if (jackAt(ui.in.mx, ui.in.my, false) || jackAt(ui.in.mx, ui.in.my, true)) {
         ui.cursor = IDC_HAND;
         const Jack* j = jackAt(ui.in.mx, ui.in.my, false);
@@ -731,8 +779,13 @@ struct AppWindow::Impl {
       gfx.fillCircle(p3.x, p3.y, 3, th::mod);
     }
 
-    // Cards.
-    for (const auto& m : p.modules) drawCard(m, m.id == selected);
+    // Cards. While a marquee is out, show what releasing it would select.
+    const bool marquee = drag == Drag::Marquee && dragMoved;
+    const std::vector<std::string> hits = marquee ? marqueeHits() : std::vector<std::string>{};
+    for (const auto& m : p.modules) {
+      const bool inMarquee = std::find(hits.begin(), hits.end(), m.id) != hits.end();
+      drawCard(m, marquee ? inMarquee || (marqueeAdd && isSelected(m.id)) : isSelected(m.id));
+    }
 
     // Cables over the cards so they stay visible.
     const float flowPhase = float(std::fmod(ui.time * 0.8, 1.0));
@@ -765,8 +818,28 @@ struct AppWindow::Impl {
         gfx.bezier(a, c1, c2, b, overInspector ? th::mod : kindColor(fixed->kind), 2.5f);
       }
     }
+    // A dropped cable waiting on the chooser: dashed, to where the new module will go.
+    if (chooser.open && chooser.wire) {
+      if (const Jack* fixed = findJack(chooser.port.module, chooser.port.port, !chooser.fromOutput)) {
+        const D2D1_POINT_2F m = pt(chooser.dropX, chooser.dropY);
+        const D2D1_POINT_2F a = chooser.fromOutput ? pt(fixed->x, fixed->y) : m;
+        const D2D1_POINT_2F b = chooser.fromOutput ? m : pt(fixed->x, fixed->y);
+        D2D1_POINT_2F c1, c2;
+        cableCurve(a, b, c1, c2);
+        gfx.bezier(a, c1, c2, b, alpha(kindColor(fixed->kind), 0.8f), 2.f, gfx.dashed());
+        gfx.fillCircle(m.x, m.y, 3.5f, kindColor(fixed->kind));
+      }
+    }
 
     cur->SetTransform(D2D1::Matrix3x2F::Identity());
+
+    // Marquee, in screen space over the cards.
+    if (marquee) {
+      const Rect mr{std::min(marqueeX, ui.in.mx), std::min(marqueeY, ui.in.my), std::fabs(ui.in.mx - marqueeX),
+                    std::fabs(ui.in.my - marqueeY)};
+      gfx.fill(mr, alpha(th::copper, 0.08f));
+      gfx.stroke(mr, alpha(th::copper, 0.85f), 1.f);
+    }
 
     // Canvas overlay: hints and tools.
     Rect tools{r.x + 10, r.b() - 34, 360, 24};
@@ -780,7 +853,8 @@ struct AppWindow::Impl {
     if (p.modules.empty())
       gfx.text(L"Click a module on the left to add it", r, Font::Normal, th::faint, HA::C);
     else
-      gfx.text(L"Drag from an output to an input to patch · drop on a parameter to modulate · Delete removes",
+      gfx.text(L"Output → input patches · onto a parameter modulates · drag empty space to select · "
+               L"right-drag to pan · right-click to add · Delete removes",
                Rect{r.x + 220, r.b() - 34, r.w - 230, 24}, Font::Tiny, th::faint, HA::R);
     gfx.popClip();
   }
@@ -867,8 +941,447 @@ struct AppWindow::Impl {
     return best;
   }
 
+  // ---- selection ----
+  bool isSelected(const std::string& mid) const {
+    return std::find(selection.begin(), selection.end(), mid) != selection.end();
+  }
+
+  void setPrimary(const std::string& mid) {
+    selected = mid;
+    tab = 0;
+    inspectorScroll = 0;
+  }
+
+  void selectOnly(const std::string& mid) {
+    selection.assign(1, mid);
+    setPrimary(mid);
+  }
+
+  void clearSelection() {
+    selection.clear();
+    selected.clear();
+  }
+
+  void selectAll() {
+    selection.clear();
+    for (const auto& m : patch().modules) selection.push_back(m.id);
+    if (!isSelected(selected)) selected = selection.empty() ? std::string() : selection.front();
+  }
+
+  // The patch changes underneath us (preset load, undo, MIDI-CI, the inspector's Remove), and
+  // FrontHost::select / --select set `selected` directly: drop ids that are gone, and treat a
+  // primary that isn't in the selection as "select only that one".
+  void syncSelection() {
+    const Patch& p = patch();
+    selection.erase(std::remove_if(selection.begin(), selection.end(), [&](const std::string& s) { return !p.find(s); }),
+                    selection.end());
+    if (!selected.empty() && !p.find(selected)) selected.clear();
+    if (!selected.empty() && !isSelected(selected)) selection.assign(1, selected);
+    if (selected.empty() && !selection.empty()) selected = selection.front();
+  }
+
+  // Cards touched by the marquee, in patch order.
+  std::vector<std::string> marqueeHits() {
+    const float x0 = toCanvasX(std::min(marqueeX, ui.in.mx)), x1 = toCanvasX(std::max(marqueeX, ui.in.mx));
+    const float y0 = toCanvasY(std::min(marqueeY, ui.in.my)), y1 = toCanvasY(std::max(marqueeY, ui.in.my));
+    std::vector<std::string> out;
+    for (const auto& m : patch().modules) {
+      const ModuleDef* d = findModule(m.type);
+      if (!d) continue;
+      if (m.x < x1 && m.x + kCardW > x0 && m.y < y1 && m.y + cardHeight(*d) > y0) out.push_back(m.id);
+    }
+    return out;
+  }
+
+  void endMarquee() {
+    if (!dragMoved) {
+      // A plain click on empty canvas clears the selection; Shift/Ctrl+click leaves it alone.
+      if (!marqueeAdd) clearSelection();
+      return;
+    }
+    const std::vector<std::string> hits = marqueeHits();
+    if (!marqueeAdd) selection.clear();
+    for (const auto& h : hits)
+      if (!isSelected(h)) selection.push_back(h);
+    const std::string primary =
+        marqueeAdd && !selected.empty() ? selected : (hits.empty() ? std::string() : hits.front());
+    if (primary.empty())
+      selected.clear();
+    else if (primary != selected)
+      setPrimary(primary);
+  }
+
+  // Remember where every selected card starts so the group moves as one.
+  void startGroupDrag(const std::string& mid) {
+    drag = Drag::Module;
+    dragModule = mid;
+    grabX = toCanvasX(ui.in.mx);
+    grabY = toCanvasY(ui.in.my);
+    grabs.clear();
+    for (const auto& s : selection)
+      if (const PatchModule* m = patch().find(s)) grabs.push_back({s, m->x, m->y});
+  }
+
+  // ---- module chooser ----
+  void openChooserAt(float sx, float sy) {
+    chooser.open = true;
+    chooser.sx = sx;
+    chooser.sy = sy;
+    chooser.dropX = std::round(toCanvasX(sx) / 5.f) * 5.f;
+    chooser.dropY = std::round(toCanvasY(sy) / 5.f) * 5.f;
+    chooser.filter.clear();
+    chooser.hover = 0;
+    chooser.scroll = 0;
+    chooser.scrollToHover = false;
+    chooser.rect = Rect{sx, sy, 0, 0};
+  }
+
+  // Right click (no drag) on the canvas, not on a cable: every module, by category.
+  void openCanvasChooser(float sx, float sy) {
+    openChooserAt(sx, sy);
+    chooser.wire = false;
+    chooser.items.clear();
+    chooser.suggested = 0;
+    for (const char* cat : kCategories)
+      for (const auto& d : moduleRegistry())
+        if (d.category == cat) chooser.items.push_back(ModuleSuggestion{&d, {}, 0, 0});
+  }
+
+  // A fresh cable from `port` (an output if fromOutput, else an input) was dropped on empty canvas:
+  // only modules it can plug into, the ones the presets use most for this port first.
+  void openWireChooser(const PortRef& port, bool fromOutput, float sx, float sy) {
+    const PatchModule* m = patch().find(port.module);
+    const ModuleDef* d = m ? findModule(m->type) : nullptr;
+    if (!d) return;
+    const auto& ports = fromOutput ? d->outputs : d->inputs;
+    const auto it = std::find_if(ports.begin(), ports.end(), [&](const PortSpec& ps) { return ps.key == port.port; });
+    if (it == ports.end()) return;
+    openChooserAt(sx, sy);
+    chooser.wire = true;
+    chooser.port = port;
+    chooser.fromOutput = fromOutput;
+    chooser.kind = it->kind;
+    chooser.items = suggestModules(m->type, port.port, fromOutput, &patch());
+    // Only the head of the ranking is "suggested"; the rest stays in rank order below it.
+    chooser.suggested = std::min(suggestedCount(chooser.items), 8);
+  }
+
+  void closeChooser() { chooser.open = false; }
+
+  static std::wstring lower(std::wstring s) {
+    for (auto& c : s) c = wchar_t(towlower(c));
+    return s;
+  }
+
+  // What the list shows this frame. With no search text: sections (Suggested / Compatible for a
+  // cable, categories for a right click). With text: a flat list, name-prefix matches first.
+  std::vector<ChooserRow> chooserRows() const {
+    std::vector<ChooserRow> rows;
+    if (chooser.filter.empty()) {
+      if (chooser.wire) {
+        for (size_t i = 0; i < chooser.items.size(); ++i) {
+          if (i == 0 && chooser.suggested > 0) rows.push_back({nullptr, L"Suggested"});
+          if (int(i) == chooser.suggested)
+            rows.push_back({nullptr, chooser.suggested > 0 ? L"Also compatible" : L"Compatible"});
+          rows.push_back({&chooser.items[i], {}});
+        }
+      } else {
+        std::string cat;
+        for (const auto& it : chooser.items) {
+          if (it.def->category != cat) {
+            cat = it.def->category;
+            rows.push_back({nullptr, W(cat)});
+          }
+          rows.push_back({&it, {}});
+        }
+      }
+      return rows;
+    }
+    const std::wstring f = lower(chooser.filter);
+    std::vector<ChooserRow> later;
+    for (const auto& it : chooser.items) {
+      const std::wstring name = lower(W(it.def->name));
+      if (name.rfind(f, 0) == 0)
+        rows.push_back({&it, {}});
+      else if (name.find(f) != std::wstring::npos || lower(W(it.def->type)).find(f) != std::wstring::npos ||
+               lower(W(it.def->category)).find(f) != std::wstring::npos)
+        later.push_back({&it, {}});
+    }
+    rows.insert(rows.end(), later.begin(), later.end());
+    return rows;
+  }
+
+  static int pickCount(const std::vector<ChooserRow>& rows) {
+    int n = 0;
+    for (const auto& r : rows) n += r.item ? 1 : 0;
+    return n;
+  }
+
+  // Clicks outside the open chooser close it and are swallowed, like a popup. Runs before the
+  // page draws so the canvas never sees that click.
+  void chooserPreInput() {
+    if (!chooser.open) return;
+    if (front->page() != FrontPanel::PatchPage) {
+      closeChooser();
+      return;
+    }
+    if (chooser.rect.contains(ui.in.mx, ui.in.my)) return;
+    if (ui.in.pressed || ui.in.rpressed || ui.in.mpressed) {
+      closeChooser();
+      ui.in.pressed = ui.in.rpressed = ui.in.mpressed = false;
+    }
+  }
+
+  void drawChooser() {
+    if (!chooser.open) return;
+    const std::vector<ChooserRow> rows = chooserRows();
+    const int picks = pickCount(rows);
+    chooser.hover = picks > 0 ? std::clamp(chooser.hover, 0, picks - 1) : 0;
+
+    constexpr float kW = 270, kSearchH = 34, kTitleH = 22, kItemH = 22, kMaxListH = 396;
+    const float listH = std::min(kMaxListH, std::max(kItemH, float(rows.size()) * kItemH) + 6);
+    const float h = kTitleH + kSearchH + listH;
+    Rect r{chooser.sx, chooser.sy, kW, h};
+    // Inside the canvas: flip left/up when there is no room.
+    const Rect area = canvasRect.inset(6);
+    if (r.r() > area.r()) r.x = chooser.sx - kW;
+    if (r.b() > area.b()) r.y = std::max(area.y, area.b() - h);
+    r.x = std::clamp(r.x, area.x, std::max(area.x, area.r() - kW));
+    chooser.rect = r;
+
+    const uint64_t pid = id("chooser");
+    ui.hit(pid, r);  // the panel itself takes the mouse so the canvas under it doesn't
+    gfx.fillRound(Rect{r.x + 2, r.y + 4, r.w, r.h}, 7, rgb(0x000000, 0.45f));
+    gfx.fillRound(r, 7, th::panelHi);
+    gfx.strokeRound(r, 7, th::borderHi);
+
+    // Title: what it's for.
+    Rect title = Rect{r.x + 12, r.y + 4, r.w - 24, kTitleH};
+    std::wstring what = L"Add module";
+    if (chooser.wire) {
+      const PatchModule* m = patch().find(chooser.port.module);
+      const ModuleDef* d = m ? findModule(m->type) : nullptr;
+      std::wstring pname = W(chooser.port.port);
+      if (d)
+        for (const auto& ps : chooser.fromOutput ? d->outputs : d->inputs)
+          if (ps.key == chooser.port.port) pname = W(ps.name);
+      what = (chooser.fromOutput ? L"Patch " : L"Feed ") + W(chooser.port.module) + L" › " + pname +
+             (chooser.fromOutput ? L" into…" : L" from…");
+    }
+    gfx.fillCircle(title.x + 4, title.cy(), 3.5f, chooser.wire ? kindColor(chooser.kind) : th::copper);
+    gfx.text(what, Rect{title.x + 14, title.y, title.w - 14, title.h}, Font::Small, th::dim);
+
+    // Search field (always focused: typing goes here while the chooser is open).
+    Rect search{r.x + 8, r.y + kTitleH + 4, r.w - 16, kSearchH - 8};
+    gfx.fillRound(search, 4, th::inset);
+    gfx.strokeRound(search, 4, th::copper);
+    const bool caret = std::fmod(ui.time, 1.0) < 0.55;
+    if (chooser.filter.empty())
+      gfx.text(std::wstring(caret ? L"│" : L" ") + L"Type to search", search.inset(8, 0), Font::Normal, th::faint);
+    else
+      gfx.text(chooser.filter + (caret ? L"│" : L""), search.inset(8, 0), Font::Normal, th::text);
+
+    // List.
+    Rect list{r.x + 4, search.b() + 4, r.w - 8, r.b() - search.b() - 8};
+    const float contentH = float(rows.size()) * kItemH;
+    if (list.contains(ui.in.mx, ui.in.my) && ui.in.wheel != 0) {
+      chooser.scroll -= ui.in.wheel * kItemH * 3;
+      ui.in.wheel = 0;
+    }
+    if (chooser.scrollToHover) {
+      int pick = -1;
+      for (size_t i = 0; i < rows.size(); ++i) {
+        if (!rows[i].item) continue;
+        if (++pick == chooser.hover) {
+          const float top = float(i) * kItemH, bot = top + kItemH;
+          // Keep the header above the first pick visible too.
+          const float want = pick == 0 ? 0.f : top;
+          if (want < chooser.scroll) chooser.scroll = want;
+          if (bot > chooser.scroll + list.h) chooser.scroll = bot - list.h;
+          break;
+        }
+      }
+      chooser.scrollToHover = false;
+    }
+    chooser.scroll = std::clamp(chooser.scroll, 0.f, std::max(0.f, contentH - list.h));
+
+    gfx.pushClip(list);
+    ui.setHitClip(list);
+    if (picks == 0)
+      gfx.text(chooser.items.empty() ? L"Nothing can plug in here" : L"No module matches",
+               Rect{list.x + 10, list.y, list.w - 20, kItemH}, Font::Small, th::faint);
+    int pick = -1;
+    const ModuleSuggestion* chosen = nullptr;
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const ChooserRow& row = rows[i];
+      const Rect it{list.x, list.y + float(i) * kItemH - chooser.scroll, list.w, kItemH};
+      if (row.item) ++pick;
+      if (it.b() < list.y || it.y > list.b()) continue;
+      if (!row.item) {
+        gfx.text(row.header, Rect{it.x + 8, it.y + 2, it.w - 12, it.h}, Font::Header, th::faint);
+        continue;
+      }
+      const ModuleDef& d = *row.item->def;
+      const uint64_t wid = id(d.type, 0xC405E);
+      const bool hov = ui.hit(wid, it);
+      ui.pressedOn(wid);
+      if (hov && (ui.in.mx != lastChooserMx || ui.in.my != lastChooserMy)) chooser.hover = pick;
+      const bool lit = pick == chooser.hover;
+      if (lit) gfx.fillRound(it, 3, alpha(th::copper, 0.22f));
+      gfx.fill(Rect{it.x + 8, it.cy() - 3, 6, 6}, th::category(d.category));
+      // A singleton already in the patch: picking it selects that one.
+      bool present = false;
+      if (d.singleton)
+        for (const auto& m : patch().modules) present |= m.type == d.type;
+      gfx.text(W(d.name), Rect{it.x + 22, it.y, it.w - 110, it.h}, Font::Normal,
+               present ? th::faint : (lit ? th::text : th::dim));
+      if (chooser.wire) {
+        // Which jack on it the cable will use.
+        std::wstring pn = W(row.item->port);
+        for (const auto& ps : chooser.fromOutput ? d.inputs : d.outputs)
+          if (ps.key == row.item->port) pn = W(ps.name);
+        gfx.text(chooser.fromOutput ? L"→ " + pn : pn + L" →", Rect{it.r() - 96, it.y, 88, it.h}, Font::Tiny,
+                 lit ? th::dim : th::faint, HA::R);
+      } else if (!chooser.filter.empty()) {
+        gfx.text(W(d.category), Rect{it.r() - 96, it.y, 88, it.h}, Font::Tiny, th::faint, HA::R);
+      }
+      if (hov) {
+        ui.cursor = IDC_HAND;
+        if (!d.help.empty()) ui.tooltip(W(d.help));
+      }
+      if (ui.clickedOn(wid)) chosen = row.item;
+    }
+    gfx.popClip();
+    ui.clearHitClip();
+    lastChooserMx = ui.in.mx;
+    lastChooserMy = ui.in.my;
+
+    // Scroll hint.
+    if (contentH > list.h) {
+      const float th_ = std::max(18.f, list.h * list.h / contentH);
+      const float ty = list.y + (list.h - th_) * (chooser.scroll / (contentH - list.h));
+      gfx.fillRound(Rect{list.r() - 3, ty, 3, th_}, 1.5f, th::borderHi);
+    }
+    if (chosen) pickChooser(*chosen);
+  }
+  float lastChooserMx = -1, lastChooserMy = -1;
+
+  // The hovered pick, for Enter.
+  const ModuleSuggestion* chooserHovered() const {
+    const std::vector<ChooserRow> rows = chooserRows();
+    int pick = -1;
+    for (const auto& r : rows)
+      if (r.item && ++pick == chooser.hover) return r.item;
+    return nullptr;
+  }
+
+  // Adds the module where the chooser opened and, for a dropped cable, patches it in.
+  void pickChooser(const ModuleSuggestion& s) {
+    const ModuleDef& d = *s.def;
+    const Chooser c = chooser;
+    closeChooser();
+    float x = c.dropX, y = c.dropY;
+    if (c.wire) {
+      // Put the new module's jack right where the cable was dropped.
+      const auto& ports = c.fromOutput ? d.inputs : d.outputs;
+      for (size_t i = 0; i < ports.size(); ++i)
+        if (ports[i].key == s.port) y = c.dropY - (kHeadH + kRowH * (float(i) + 0.5f));
+      if (!c.fromOutput) x = c.dropX - kCardW;
+      y = std::round(y / 5.f) * 5.f;
+    }
+    std::function<void(Patch&, const std::string&)> wire;
+    if (c.wire)
+      wire = [c, port = s.port](Patch& p, const std::string& mid) {
+        const PortRef from = c.fromOutput ? c.port : PortRef{mid, port};
+        const PortRef to = c.fromOutput ? PortRef{mid, port} : c.port;
+        // An input takes one cable.
+        p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(), [&](const Cable& k) { return k.to == to; }),
+                       p.cables.end());
+        p.cables.push_back(Cable{from, to});
+      };
+    addModule(d, true, x, y, wire);
+  }
+
+  // Keys while the chooser is open: it owns the keyboard (so typing doesn't play notes).
+  bool chooserKey(WPARAM wp) {
+    if (!chooser.open) return false;
+    const int picks = pickCount(chooserRows());
+    switch (wp) {
+      case VK_ESCAPE: closeChooser(); break;
+      case VK_RETURN:
+        if (const ModuleSuggestion* s = chooserHovered()) pickChooser(*s);
+        break;
+      case VK_DOWN:
+      case VK_UP:
+      case VK_NEXT:
+      case VK_PRIOR: {
+        const int step = wp == VK_DOWN ? 1 : wp == VK_UP ? -1 : wp == VK_NEXT ? 10 : -10;
+        if (picks > 0) chooser.hover = std::clamp(chooser.hover + step, 0, picks - 1);
+        chooser.scrollToHover = true;
+        break;
+      }
+      case VK_HOME:
+        chooser.hover = 0;
+        chooser.scrollToHover = true;
+        break;
+      case VK_END:
+        chooser.hover = std::max(0, picks - 1);
+        chooser.scrollToHover = true;
+        break;
+      default: break;  // characters arrive through WM_CHAR
+    }
+    return true;
+  }
+
+  void chooserChar(wchar_t ch) {
+    if (ch == 8) {
+      if (!chooser.filter.empty()) chooser.filter.pop_back();
+    } else if (ch >= 32 && chooser.filter.size() < 32) {
+      chooser.filter.push_back(ch);
+    } else {
+      return;
+    }
+    chooser.hover = 0;
+    chooser.scroll = 0;
+  }
+
+  // ---- canvas gestures ----
+
+  // Right/middle button on the canvas: dragging pans. A right press released within kClickSlop is
+  // a right click, decided on release; nothing happens on the right press itself.
+  void panGesture(const Patch& p, bool hot) {
+    if (panButton == PanButton::None && drag == Drag::None && hot) {
+      if (ui.in.mpressed)
+        panButton = PanButton::Middle;
+      else if (ui.in.rpressed)
+        panButton = PanButton::Right;
+      if (panButton != PanButton::None) {
+        panning = panButton == PanButton::Middle;
+        panPressX = ui.in.mx;
+        panPressY = ui.in.my;
+        panStartX = panX - ui.in.mx;
+        panStartY = panY - ui.in.my;
+      }
+    }
+    if (panButton == PanButton::None) return;
+    const bool right = panButton == PanButton::Right;
+    if (!panning && std::hypot(ui.in.mx - panPressX, ui.in.my - panPressY) > kClickSlop) panning = true;
+    if (panning) {
+      panX = panStartX + ui.in.mx;
+      panY = panStartY + ui.in.my;
+      ui.cursor = IDC_SIZEALL;
+    }
+    if (right ? ui.in.rreleased || !ui.in.rdown : ui.in.mreleased || !ui.in.mdown) {
+      const bool click = right && !panning;
+      panButton = PanButton::None;
+      panning = false;
+      if (click) rightClick(p);
+    }
+  }
+
   void beginCanvasDrag(const Patch& p) {
     dragMoved = false;
+    collapseOnClick = false;
     if (const Jack* j = jackAt(ui.in.mx, ui.in.my, false)) {
       drag = Drag::Cable;
       dragPort = {j->module, j->port};
@@ -888,14 +1401,30 @@ struct AppWindow::Impl {
       return;
     }
     if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my, false)) {
-      selected = m->id;
+      const std::string mid = m->id;
       selectedCable = -1;
-      tab = 0;
-      inspectorScroll = 0;
-      drag = Drag::Module;
-      dragModule = m->id;
-      grabX = toCanvasX(ui.in.mx) - m->x;
-      grabY = toCanvasY(ui.in.my) - m->y;
+      if (ui.in.shift || ui.in.ctrl) {
+        // Shift/Ctrl+click toggles the card. Adding it also lets this press drag the group.
+        if (isSelected(mid)) {
+          selection.erase(std::find(selection.begin(), selection.end(), mid));
+          if (selected == mid) {
+            if (selection.empty())
+              selected.clear();
+            else
+              setPrimary(selection.back());
+          }
+          return;
+        }
+        selection.push_back(mid);
+        setPrimary(mid);
+      } else if (isSelected(mid) && selection.size() > 1) {
+        // Keep the group so it can be dragged; a click without moving collapses it on release.
+        setPrimary(mid);
+        collapseOnClick = true;
+      } else {
+        selectOnly(mid);
+      }
+      startGroupDrag(mid);
       return;
     }
     const int c = cableAt(ui.in.mx, ui.in.my);
@@ -904,40 +1433,67 @@ struct AppWindow::Impl {
       return;
     }
     selectedCable = -1;
-    drag = Drag::Pan;
-    panStartX = panX - ui.in.mx;
-    panStartY = panY - ui.in.my;
+    drag = Drag::Marquee;
+    marqueeX = ui.in.mx;
+    marqueeY = ui.in.my;
+    marqueeAdd = ui.in.shift || ui.in.ctrl;
   }
 
   void continueCanvasDrag() {
     if (std::hypot(ui.in.mx - ui.dragStartX, ui.in.my - ui.dragStartY) > 3) dragMoved = true;
     switch (drag) {
-      case Drag::Pan:
-        panX = panStartX + ui.in.mx;
-        panY = panStartY + ui.in.my;
-        ui.cursor = IDC_SIZEALL;
-        break;
       case Drag::Module: {
         if (!dragMoved) break;
-        PatchModule* m = engine().edit().find(dragModule);
-        if (m) {
-          // Positions are layout only: no recompile while dragging.
-          m->x = std::round((toCanvasX(ui.in.mx) - grabX) / 5.f) * 5.f;
-          m->y = std::round((toCanvasY(ui.in.my) - grabY) / 5.f) * 5.f;
-        }
+        // Snap the grabbed card to the 5-unit grid and move every selected card by that same
+        // delta, so the group keeps its shape. Positions are layout only: no recompile while dragging.
+        float ax = 0, ay = 0;
+        for (const auto& g : grabs)
+          if (g.id == dragModule) {
+            ax = g.x;
+            ay = g.y;
+          }
+        const float dx = std::round((ax + toCanvasX(ui.in.mx) - grabX) / 5.f) * 5.f - ax;
+        const float dy = std::round((ay + toCanvasY(ui.in.my) - grabY) / 5.f) * 5.f - ay;
+        Patch& ep = engine().edit();
+        for (const auto& g : grabs)
+          if (PatchModule* m = ep.find(g.id)) {
+            m->x = g.x + dx;
+            m->y = g.y + dy;
+          }
         ui.cursor = IDC_SIZEALL;
         break;
       }
-      default: ui.cursor = IDC_HAND; break;
+      case Drag::Cable:
+      case Drag::CableFromInput: ui.cursor = IDC_HAND; break;
+      default: break;
     }
   }
 
   void endCanvasDrag() {
     const Drag d = drag;
     drag = Drag::None;
+    if (d == Drag::Marquee) {
+      endMarquee();
+      return;
+    }
+    if (d == Drag::Module) {
+      if (dragMoved)
+        inst.commitEdit();
+      else if (collapseOnClick)
+        selectOnly(dragModule);
+      collapseOnClick = false;
+      grabs.clear();
+      return;
+    }
+    // A fresh cable (from an output, or from an empty input) dropped on bare canvas asks for a
+    // module to finish the connection. A cable lifted off an input just goes away (below).
+    const float sx = ui.in.mx, sy = ui.in.my;
+    const bool fresh = d == Drag::CableFromInput || (d == Drag::Cable && detachedCable < 0);
+    const bool onEmptyCanvas = canvasRect.contains(sx, sy) && !inspectorRect.contains(sx, sy) &&
+                               !jackAt(sx, sy, false) && !jackAt(sx, sy, true) && !cardAt(sx, sy, false);
+    const bool askChooser = fresh && dragMoved && onEmptyCanvas;
     Patch& p = engine().edit();
     bool changed = false;
-    if (d == Drag::Module && dragMoved) changed = true;
     if (d == Drag::Cable || d == Drag::CableFromInput) {
       // A click on a patched input without dragging leaves the cable where it is.
       if (detachedCable >= 0 && detachedCable < int(p.cables.size()) && dragMoved) {
@@ -973,8 +1529,11 @@ struct AppWindow::Impl {
     }
     if (changed) inst.commitEdit();
     detachedCable = -1;
+    if (askChooser) openWireChooser(dragPort, d == Drag::Cable, sx, sy);
   }
 
+  // A right click (released without dragging): on a cable it removes the cable; anywhere else on
+  // the canvas it opens the module chooser, selecting the card under the mouse first.
   void rightClick(const Patch& p) {
     const int c = cableAt(ui.in.mx, ui.in.my);
     if (c >= 0 && c < int(p.cables.size())) {
@@ -982,7 +1541,11 @@ struct AppWindow::Impl {
       selectedCable = -1;
       inst.commitEdit();
       say(L"Cable removed");
+      return;
     }
+    if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my, false))
+      if (!isSelected(m->id)) selectOnly(m->id);
+    openCanvasChooser(ui.in.mx, ui.in.my);
   }
 
   void fitView() {
@@ -1011,12 +1574,29 @@ struct AppWindow::Impl {
       inst.commitEdit();
       return;
     }
-    if (selected.empty() || !p.find(selected)) return;
-    removeModule(selected);
+    syncSelection();
+    if (selection.empty()) return;
+    if (selection.size() == 1) {
+      removeModule(selection.front());
+      return;
+    }
+    // Copy: eraseModule() edits the patch, and the ids are what we're removing.
+    const std::vector<std::string> doomed = selection;
+    for (const auto& mid : doomed) eraseModule(p, mid);
+    clearSelection();
+    inst.commitEdit();
+    say(L"Removed " + std::to_wstring(doomed.size()) + L" modules");
   }
 
   void removeModule(const std::string& mid) {
-    Patch& p = engine().edit();
+    eraseModule(engine().edit(), mid);
+    if (selected == mid) selected.clear();
+    inst.commitEdit();
+    say(L"Removed " + W(mid));
+  }
+
+  // Takes a module out of the patch with its cables and mod routes (no commit).
+  static void eraseModule(Patch& p, const std::string& mid) {
     p.modules.erase(std::remove_if(p.modules.begin(), p.modules.end(), [&](const PatchModule& m) { return m.id == mid; }),
                     p.modules.end());
     p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(),
@@ -1025,12 +1605,12 @@ struct AppWindow::Impl {
     p.mods.erase(std::remove_if(p.mods.begin(), p.mods.end(),
                                 [&](const ModRoute& r) { return r.from.module == mid || r.to.module == mid; }),
                  p.mods.end());
-    if (selected == mid) selected.clear();
-    inst.commitEdit();
-    say(L"Removed " + W(mid));
   }
 
-  void addModule(const ModuleDef& d) {
+  // Adds a module at (x, y) in canvas units, or in the middle of the view when !at. `wire`, if
+  // given, cables it in before its note inputs are auto-wired (so those skip what it patched).
+  void addModule(const ModuleDef& d, bool at = false, float x = 0, float y = 0,
+                 const std::function<void(Patch&, const std::string&)>& wire = {}) {
     Patch& p = engine().edit();
     if (d.singleton)
       for (const auto& m : p.modules)
@@ -1044,11 +1624,17 @@ struct AppWindow::Impl {
     const size_t dot = d.type.find('.');
     m.id = p.uniqueId(dot == std::string::npos ? d.type : d.type.substr(dot + 1));
     m.type = d.type;
-    // Drop it at the middle of the view, nudged so repeated adds don't stack.
-    const float n = float(p.modules.size() % 5) * 18.f;
-    m.x = std::round((toCanvasX(canvasRect.x + canvasRect.w * 0.5f) - kCardW * 0.5f + n) / 5.f) * 5.f;
-    m.y = std::round((toCanvasY(canvasRect.y + canvasRect.h * 0.4f) + n) / 5.f) * 5.f;
+    if (at) {
+      m.x = x;
+      m.y = y;
+    } else {
+      // Drop it at the middle of the view, nudged so repeated adds don't stack.
+      const float n = float(p.modules.size() % 5) * 18.f;
+      m.x = std::round((toCanvasX(canvasRect.x + canvasRect.w * 0.5f) - kCardW * 0.5f + n) / 5.f) * 5.f;
+      m.y = std::round((toCanvasY(canvasRect.y + canvasRect.h * 0.4f) + n) / 5.f) * 5.f;
+    }
     p.modules.push_back(m);
+    if (wire) wire(p, m.id);
     // Cable the note into it (pitch, gate, velocity), visibly, like a patch cord you can pull out.
     const int wired = p.wireNoteInputs(m.id);
     selected = m.id;
@@ -1492,6 +2078,11 @@ struct AppWindow::Impl {
     ui.in.ctrl = (wp & MK_CONTROL) != 0;
   }
 
+  // Keep the capture while any button is still held (e.g. left released mid right-drag).
+  void releaseCaptureIfIdle() {
+    if (!ui.in.down && !ui.in.rdown && !ui.in.mdown && GetCapture() == hwnd) ReleaseCapture();
+  }
+
   void keyboardNote(int note, bool on) {
     if (note < 0 || note > 127) return;
     inst.receiveUmp(on ? m2NoteOn(0, uint8_t(note), uint16_t(0.75f * 65535)) : m2NoteOff(0, uint8_t(note)));
@@ -1519,20 +2110,38 @@ struct AppWindow::Impl {
       }
       return true;
     }
+    if (chooserKey(wp)) return true;
     if (wp >= VK_F2 && wp < VK_F2 + FrontPanel::PageCount) {
       front->setPage(int(wp - VK_F2));
       return true;
     }
     if (wp == VK_ESCAPE) {
       if (front->escape()) return true;
+      // First Escape cancels a gesture in progress; with nothing going on it clears the selection.
+      const bool busy = drag != Drag::None || panButton != PanButton::None;
+      if (drag == Drag::Module && dragMoved) {  // put the cards back where they were
+        for (const auto& g : grabs)
+          if (PatchModule* m = engine().edit().find(g.id)) {
+            m->x = g.x;
+            m->y = g.y;
+          }
+      }
+      grabs.clear();
       drag = Drag::None;
+      panButton = PanButton::None;
+      panning = false;
       detachedCable = -1;
       selectedCable = -1;
+      if (!busy && front->page() == FrontPanel::PatchPage) clearSelection();
       return true;
     }
     const bool ctrl = GetKeyState(VK_CONTROL) < 0;
     if (ctrl && wp == 'S') {
       savePreset();
+      return true;
+    }
+    if (ctrl && wp == 'A' && front->page() == FrontPanel::PatchPage) {
+      selectAll();
       return true;
     }
     if (wp == VK_DELETE || wp == VK_BACK) {
@@ -1627,17 +2236,56 @@ struct AppWindow::Impl {
         mouseAt(lp, wp);
         ui.in.down = false;
         ui.in.released = true;
-        if (GetCapture() == hwnd) ReleaseCapture();
+        releaseCaptureIfIdle();
         return 0;
+      // Right and middle buttons capture too, so a pan or a right click finishes off the window.
+      // CS_DBLCLKS turns a quick second press into *DBLCLK, which is just another press here.
       case WM_RBUTTONDOWN:
+      case WM_RBUTTONDBLCLK:
         if (!inputOk) return 0;
         mouseAt(lp, wp);
+        SetCapture(hwnd);
+        SetFocus(hwnd);
+        ui.in.rdown = true;
         ui.in.rpressed = true;
         return 0;
+      case WM_RBUTTONUP:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        ui.in.rdown = false;
+        ui.in.rreleased = true;
+        releaseCaptureIfIdle();
+        return 0;
+      case WM_MBUTTONDOWN:
+      case WM_MBUTTONDBLCLK:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        SetCapture(hwnd);
+        SetFocus(hwnd);
+        ui.in.mdown = true;
+        ui.in.mpressed = true;
+        return 0;
+      case WM_MBUTTONUP:
+        if (!inputOk) return 0;
+        mouseAt(lp, wp);
+        ui.in.mdown = false;
+        ui.in.mreleased = true;
+        releaseCaptureIfIdle();
+        return 0;
       case WM_CAPTURECHANGED:
+        // Lost the mouse to another window: every held button counts as released.
+        if (reinterpret_cast<HWND>(lp) == hwnd) return 0;
         if (ui.in.down) {
           ui.in.down = false;
           ui.in.released = true;
+        }
+        if (ui.in.rdown) {
+          ui.in.rdown = false;
+          ui.in.rreleased = true;
+        }
+        if (ui.in.mdown) {
+          ui.in.mdown = false;
+          ui.in.mreleased = true;
         }
         return 0;
       case WM_MOUSEWHEEL: {
@@ -1658,7 +2306,9 @@ struct AppWindow::Impl {
         if (keyDown(wp, lp)) return 0;
         break;
       case WM_CHAR:
-        if (edit.active) {
+        if (!edit.active && chooser.open) {
+          chooserChar(wchar_t(wp));
+        } else if (edit.active) {
           if (wp == 8) {
             if (!edit.text.empty()) edit.text.pop_back();
           } else if (wp >= 32 && edit.text.size() < 48) {
