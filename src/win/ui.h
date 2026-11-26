@@ -63,7 +63,9 @@ inline Color category(std::string_view c) {
 struct Input {
   float mx = -1e4f, my = -1e4f;
   bool down = false, pressed = false, released = false, dbl = false;
-  bool rpressed = false;
+  // Right and middle buttons: held state plus one-frame press/release edges.
+  bool rdown = false, rpressed = false, rreleased = false;
+  bool mdown = false, mpressed = false, mreleased = false;
   float wheel = 0;
   bool shift = false, ctrl = false, alt = false;
 };
