@@ -68,6 +68,7 @@ struct NodeMod {
   Source src;
   int param = 0;
   float depth = 0;
+  int input = -1;  // Index of the parameter's virtual input.
 };
 
 struct Node {
@@ -76,7 +77,9 @@ struct Node {
   int nIn = 0, nOut = 0, nParam = 0;
   std::array<Source, kMaxPorts> src{};
   std::array<Normal, kMaxPorts> normal{};
-  std::array<bool, kMaxPorts> connected{};
+  std::array<bool, kMaxPorts> voiceTaps{};
+  std::array<std::atomic<float>, kMaxPorts + kMaxParams> inputAmount{};
+  std::array<std::atomic<float>, kMaxPorts> outputAmount{};
   std::unique_ptr<std::atomic<float>[]> target{new std::atomic<float>[kMaxParams]};      // natural value
   std::unique_ptr<std::atomic<float>[]> targetNorm{new std::atomic<float>[kMaxParams]};  // same, normalised
   std::array<float, kMaxParams> norm{};
@@ -100,7 +103,7 @@ struct Plan {
   std::vector<std::unique_ptr<Node>> nodes;
   std::map<std::string, int> index;
   Instance* out = nullptr;
-  std::vector<Source> taps;  // voice outputs that feed global modules
+  bool hasVoiceTaps = false;  // voice outputs that feed global modules
   std::vector<std::shared_ptr<Instance>> instances;
 };
 
@@ -292,10 +295,18 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
     node->inst = it->second;
     const ModuleDef* d = node->inst->def;
     node->voice = node->inst->rate == Rate::Voice;
-    node->nIn = int(d->inputs.size());
+    node->nIn = d->dspInputCount();
     node->nOut = int(d->outputs.size());
     node->nParam = int(d->params.size());
     for (int k = 0; k < node->nIn; ++k) node->normal[size_t(k)] = d->inputs[size_t(k)].normal;
+    for (size_t k = 0; k < d->inputs.size(); ++k) {
+      const auto& port = d->inputs[k];
+      node->inputAmount[k].store(port.kind == PortKind::Audio ? 1.f : m.portAmount(port.key, true));
+    }
+    for (size_t k = 0; k < d->outputs.size(); ++k) {
+      const auto& port = d->outputs[k];
+      node->outputAmount[k].store(port.kind == PortKind::Audio ? 1.f : m.portAmount(port.key, false));
+    }
     for (int i = 0; i < kMaxParams; ++i) {
       const bool has = i < node->nParam;
       const float v = has ? m.param(*d, i) : 0.f;
@@ -319,12 +330,17 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
     const int op = a->second->def->outputIndex(c.from.port);
     const int ip = b.inst->def->inputIndex(c.to.port);
     if (op < 0 || ip < 0) continue;
-    b.src[size_t(ip)] = Source{a->second.get(), op};
-    b.connected[size_t(ip)] = true;
+    const Source src{a->second.get(), op};
+    const int pi = b.inst->def->inputs[size_t(ip)].paramIndex;
+    if (pi >= 0) {
+      b.mods.push_back(NodeMod{src, pi, 1.f, ip});
+      b.modded[size_t(pi)] = true;
+      continue;
+    }
+    b.src[size_t(ip)] = src;
     if (a->second->rate == Rate::Voice && !b.voice) {
-      bool known = false;
-      for (const auto& t : plan->taps) known |= (t.inst == a->second.get() && t.port == op);
-      if (!known) plan->taps.push_back(Source{a->second.get(), op});
+      plan->nodes[size_t(plan->index.at(c.from.module))]->voiceTaps[size_t(op)] = true;
+      plan->hasVoiceTaps = true;
     }
   }
   for (const auto& r : p.mods) {
@@ -335,7 +351,8 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
     const int op = a->second->def->outputIndex(r.from.port);
     const int pi = b.inst->def->paramIndex(r.to.port);
     if (op < 0 || pi < 0) continue;
-    b.mods.push_back(NodeMod{Source{a->second.get(), op}, pi, r.depth});
+    const int ip = b.inst->def->inputIndex(paramPortKey(r.to.port));
+    b.mods.push_back(NodeMod{Source{a->second.get(), op}, pi, r.depth, ip});
     b.modded[size_t(pi)] = true;
   }
   return plan;
@@ -367,6 +384,33 @@ float Engine::param(const std::string& moduleId, const std::string& key) const {
   const ModuleDef* d = m ? findModule(m->type) : nullptr;
   const int i = d ? d->paramIndex(key) : -1;
   return i < 0 ? 0.f : m->param(*d, i);
+}
+
+bool Engine::setPortAmount(const std::string& moduleId, const std::string& key, bool input, float amount) {
+  PatchModule* m = patch_.find(moduleId);
+  const ModuleDef* d = m ? findModule(m->type) : nullptr;
+  if (!d) return false;
+  const int i = input ? d->inputIndex(key) : d->outputIndex(key);
+  const auto& ports = input ? d->inputs : d->outputs;
+  if (i < 0 || ports[size_t(i)].kind == PortKind::Audio) return false;
+  amount = clampPortAmount(amount);
+  auto& amounts = input ? m->inputAmounts : m->outputAmounts;
+  if (amount == 1.f)
+    amounts.erase(key);
+  else
+    amounts[key] = amount;
+  if (!plans_.empty()) {
+    Plan& plan = *plans_.back();
+    auto it = plan.index.find(moduleId);
+    if (it != plan.index.end()) {
+      Node& node = *plan.nodes[size_t(it->second)];
+      if (node.inst->def == d) {
+        auto& target = input ? node.inputAmount[size_t(i)] : node.outputAmount[size_t(i)];
+        target.store(amount, std::memory_order_relaxed);
+      }
+    }
+  }
+  return true;
 }
 
 float Engine::readout(const std::string& moduleId, int index) const {
@@ -554,10 +598,19 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
     }
   };
 
+  std::array<float, kMaxLanes> tapPeaks{};
   for (auto& np : plan.nodes) {
     Node& nd = *np;
     Instance& inst = *nd.inst;
     const ModuleDef& d = *inst.def;
+
+    // Use the same port amounts for all lanes in this block.
+    std::array<float, kMaxPorts + kMaxParams> inputAmount;
+    std::array<float, kMaxPorts> outputAmount;
+    for (size_t k = 0; k < d.inputs.size(); ++k)
+      inputAmount[k] = nd.inputAmount[k].load(std::memory_order_relaxed);
+    for (int k = 0; k < nd.nOut; ++k)
+      outputAmount[k] = nd.outputAmount[k].load(std::memory_order_relaxed);
 
     // Smoothed base parameters.
     for (int i = 0; i < nd.nParam; ++i) {
@@ -574,6 +627,7 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
         }
       } else {
         nd.natural[size_t(i)] = nd.target[i].load(std::memory_order_relaxed);
+        if (nd.modded[size_t(i)]) nd.norm[size_t(i)] = d.params[size_t(i)].toNorm(nd.natural[size_t(i)]);
       }
     }
     nd.primed = true;
@@ -584,15 +638,17 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
     }
     for (int k = nd.nOut; k < kMaxPorts; ++k) a.out[k] = junk.data();
 
-    auto applyMods = [&](int lane, bool laneIsVoice) -> const float* {
+    auto applyMods = [&](int lane) -> const float* {
       if (nd.mods.empty()) return nd.natural.data();
       for (int i = 0; i < nd.nParam; ++i) nd.modAcc[size_t(i)] = 0;
       for (const auto& m : nd.mods) {
+        const float depth = m.depth * (m.input >= 0 ? inputAmount[size_t(m.input)] : 1.f);
+        if (depth == 0.f) continue;
         Instance& s = *m.src.inst;
         float v = 0;
         if (s.rate == Rate::Global) {
           v = blockMeanOf(s.outPtr(0, m.src.port), frames);
-        } else if (laneIsVoice) {
+        } else if (nd.voice) {
           v = blockMeanOf(s.outPtr(lane, m.src.port), frames);
         } else {  // voice source onto a global parameter: mean over sounding lanes
           int cnt = 0;
@@ -603,62 +659,76 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
             }
           v = cnt ? v / float(cnt) : 0.f;
         }
-        nd.modAcc[size_t(m.param)] += m.depth * v;
+        nd.modAcc[size_t(m.param)] += depth * v;
       }
-      const bool show = viewTick && (!laneIsVoice || lane == focus);
+      const bool show = viewTick && (!nd.voice || lane == focus);
       for (int i = 0; i < nd.nParam; ++i) {
         const float acc = nd.modAcc[size_t(i)];
         nd.laneParams[size_t(i)] = (acc == 0.f) ? nd.natural[size_t(i)]
                                                 : d.params[size_t(i)].fromNorm(nd.norm[size_t(i)] + acc);
-        if (show && nd.modded[size_t(i)])
-          inst.paramNorm[size_t(i)].store(std::clamp(nd.norm[size_t(i)] + acc, 0.f, 1.f), std::memory_order_relaxed);
+        if (show && nd.modded[size_t(i)]) {
+          const float effective = nd.continuous[size_t(i)]
+                                      ? std::clamp(nd.norm[size_t(i)] + acc, 0.f, 1.f)
+                                      : d.params[size_t(i)].toNorm(nd.laneParams[size_t(i)]);
+          inst.paramNorm[size_t(i)].store(effective, std::memory_order_relaxed);
+        }
       }
       return nd.laneParams.data();
     };
 
-    if (nd.voice) {
-      for (int l = 0; l < laneCount_; ++l) {
-        Lane& lane = *lanes_[size_t(l)];
-        if (!lane.active) continue;
-        for (int k = 0; k < nd.nIn; ++k) {
-          const Source& s = nd.src[size_t(k)];
-          a.connected[k] = nd.connected[size_t(k)];
-          if (s.inst) {
-            a.in[k] = s.inst->rate == Rate::Voice ? s.inst->outPtr(l, s.port) : s.inst->outPtr(0, s.port);
-          } else {
-            a.in[k] = nd.normal[size_t(k)] == Normal::One ? ones_.data() : zeros_.data();
-          }
-        }
-        for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(l, k);
-        a.p = applyMods(l, true);
-        a.lane = &lane.info;
-        inst.dsp[size_t(l)]->process(a);
-        if (viewTick) publishOutputs(inst, l, l == focus);
-      }
-    } else {
+    auto processLane = [&](int lane) {
       for (int k = 0; k < nd.nIn; ++k) {
         const Source& s = nd.src[size_t(k)];
-        a.connected[k] = nd.connected[size_t(k)];
-        if (s.inst && s.inst->rate == Rate::Voice) {
-          float* acc = nd.scratch[size_t(k)].data();
-          std::fill(acc, acc + frames, 0.f);
+        a.connected[k] = s.inst != nullptr;
+        if (!s.inst) {
+          a.in[k] = nd.normal[size_t(k)] == Normal::One ? ones_.data() : zeros_.data();
+          continue;
+        }
+
+        float* scratch = nd.scratch[size_t(k)].data();
+        const float* signal;
+        if (!nd.voice && s.inst->rate == Rate::Voice) {
+          std::fill(scratch, scratch + frames, 0.f);
           for (int l = 0; l < laneCount_; ++l) {
             if (!lanes_[size_t(l)]->active) continue;
             const float* x = s.inst->outPtr(l, s.port);
-            for (int i = 0; i < frames; ++i) acc[i] += x[i];
+            for (int i = 0; i < frames; ++i) scratch[i] += x[i];
           }
-          a.in[k] = acc;
-        } else if (s.inst) {
-          a.in[k] = s.inst->outPtr(0, s.port);
+          signal = scratch;
         } else {
-          a.in[k] = nd.normal[size_t(k)] == Normal::One ? ones_.data() : zeros_.data();
+          signal = s.inst->outPtr(s.inst->rate == Rate::Voice ? lane : 0, s.port);
         }
+        const float amount = inputAmount[size_t(k)];
+        if (amount != 1.f) {
+          for (int i = 0; i < frames; ++i) scratch[i] = signal[i] * amount;
+          signal = scratch;
+        }
+        a.in[k] = signal;
       }
-      for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(0, k);
-      a.p = applyMods(0, false);
-      a.lane = nullptr;
-      inst.dsp[0]->process(a);
-      if (viewTick) publishOutputs(inst, 0, true);
+      for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(lane, k);
+      a.p = applyMods(lane);
+      const Lane* voice = nd.voice ? lanes_[size_t(lane)].get() : nullptr;
+      a.lane = voice ? &voice->info : nullptr;
+      inst.dsp[size_t(lane)]->process(a);
+      const bool releasing = voice && mode_ != VoiceMode::Drone && (!voice->gate || voice->pendingOff);
+      for (int k = 0; k < nd.nOut; ++k) {
+        // Muting a tap must not end a still-decaying voice.
+        if (releasing && nd.voiceTaps[size_t(k)]) {
+          float& peak = tapPeaks[size_t(lane)];
+          for (int i = 0; i < frames; ++i) peak = std::max(peak, std::fabs(a.out[k][i]));
+        }
+        const float amount = outputAmount[size_t(k)];
+        if (amount != 1.f)
+          for (int i = 0; i < frames; ++i) a.out[k][i] *= amount;
+      }
+      if (viewTick) publishOutputs(inst, lane, !nd.voice || lane == focus);
+    };
+
+    if (nd.voice) {
+      for (int l = 0; l < laneCount_; ++l)
+        if (lanes_[size_t(l)]->active) processLane(l);
+    } else {
+      processLane(0);
     }
   }
 
@@ -679,7 +749,7 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames) {
     gainSmoothed_ = gainTarget;
   }
 
-  finishLanes(plan, frames);
+  finishLanes(plan, tapPeaks);
   global_.blockIndex++;
   blocks_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -753,7 +823,7 @@ void Engine::prepareLanes(int frames) {
   lastVel_.fill(lastVelocity_);
 }
 
-void Engine::finishLanes(Plan& plan, int frames) {
+void Engine::finishLanes(Plan& plan, const std::array<float, kMaxLanes>& tapPeaks) {
   int active = 0;
   uint64_t held[2] = {0, 0};
   for (int i = 0; i < laneCount_; ++i) {
@@ -766,15 +836,10 @@ void Engine::finishLanes(Plan& plan, int frames) {
       releaseLane(l, l.relVel);
     }
     if (!l.gate && mode_ != VoiceMode::Drone) {
-      if (plan.taps.empty()) {
+      if (!plan.hasVoiceTaps) {
         if (samplesTotal_ - l.releasedAt > 2.0 * sampleRate_) l.active = false;
       } else {
-        float peak = 0;
-        for (const auto& t : plan.taps) {
-          const float* x = t.inst->outPtr(i, t.port);
-          for (int n = 0; n < frames; ++n) peak = std::max(peak, std::fabs(x[n]));
-        }
-        l.quiet = peak < kQuietLevel ? l.quiet + 1 : 0;
+        l.quiet = tapPeaks[size_t(i)] < kQuietLevel ? l.quiet + 1 : 0;
         if (l.quiet >= kQuietBlocks || samplesTotal_ - l.releasedAt > 60.0 * sampleRate_) l.active = false;
       }
       if (!l.active) {

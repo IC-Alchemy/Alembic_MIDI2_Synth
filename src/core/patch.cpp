@@ -4,6 +4,8 @@
 #include <cmath>
 #include <set>
 
+#include "core/patch_layout.h"
+
 namespace alembic {
 
 const char* voiceModeName(VoiceMode m) {
@@ -27,6 +29,16 @@ float PatchModule::param(const ModuleDef& d, int index) const {
   const auto& spec = d.params[size_t(index)];
   const auto it = params.find(spec.key);
   return it == params.end() ? spec.def : spec.clampValue(it->second);
+}
+
+float clampPortAmount(float amount) {
+  return std::isfinite(amount) ? std::clamp(amount, -1.f, 1.f) : 1.f;
+}
+
+float PatchModule::portAmount(const std::string& key, bool input) const {
+  const auto& amounts = input ? inputAmounts : outputAmounts;
+  const auto it = amounts.find(key);
+  return it == amounts.end() ? 1.f : clampPortAmount(it->second);
 }
 
 int Patch::lanes() const {
@@ -87,7 +99,7 @@ int Patch::wireNoteInputs(const std::string& moduleId) {
       nm.id = uniqueId(voice ? "note" : "lastnote");
       float left = mx;
       for (const auto& pm : modules) left = std::min(left, pm.x);
-      nm.x = left - 230;
+      nm.x = left - patchCardWidth(*findModule(type)) - 54.f;
       nm.y = voice ? my : my + 200;
       modules.push_back(nm);
       src = nm.id;
@@ -153,6 +165,23 @@ std::vector<std::string> Patch::sanitize() {
       params[kv.first] = d->params[size_t(i)].clampValue(kv.second);
     }
     m.params = std::move(params);
+    const auto sanitizeAmounts = [&](std::map<std::string, float>& amounts, const std::vector<PortSpec>& ports) {
+      for (auto it = amounts.begin(); it != amounts.end();) {
+        const auto port = std::find_if(ports.begin(), ports.end(), [&](const PortSpec& p) {
+          return p.key == it->first;
+        });
+        if (port == ports.end() || port->kind == PortKind::Audio) {
+          dropped.push_back("amount " + m.id + "." + it->first + ": no such modulation port");
+          it = amounts.erase(it);
+        } else {
+          it->second = clampPortAmount(it->second);
+          if (it->second == 1.f) it = amounts.erase(it);
+          else ++it;
+        }
+      }
+    };
+    sanitizeAmounts(m.inputAmounts, d->inputs);
+    sanitizeAmounts(m.outputAmounts, d->outputs);
     ids.insert(m.id);
     kept.push_back(std::move(m));
   }
@@ -179,7 +208,7 @@ std::vector<std::string> Patch::sanitize() {
   }
   cables = std::move(cablesKept);
 
-  // Modulation: existing output -> continuous parameter, one route per (source, param).
+  // Modulation: existing output -> parameter, one route per (source, param).
   std::set<std::string> routes;
   std::vector<ModRoute> modsKept;
   for (auto& r : mods) {
@@ -213,6 +242,47 @@ Json portJson(const PortRef& p) {
   return a;
 }
 PortRef portFrom(const Json& j) { return PortRef{j[size_t(0)].asString(), j[size_t(1)].asString()}; }
+
+void writeAmounts(Json& module, const char* field, const std::map<std::string, float>& amounts) {
+  Json values = Json::object();
+  for (const auto& kv : amounts) {
+    const float amount = clampPortAmount(kv.second);
+    if (amount != 1.f) values.set(kv.first, amount);
+  }
+  if (values.size()) module.set(field, std::move(values));
+}
+
+void readAmounts(const Json& values, std::map<std::string, float>& amounts) {
+  for (const auto& kv : values.members())
+    if (kv.second.isNumber()) amounts[kv.first] = float(kv.second.asNumber());
+}
+
+void expandLegacyLayout(std::vector<PatchModule>& modules, bool horizontal) {
+  struct Card {
+    float* position;
+    float original, oldExtent, newExtent;
+  };
+  std::vector<Card> cards;
+  cards.reserve(modules.size());
+  for (auto& m : modules) {
+    const auto* d = findModule(m.type);
+    if (!d) continue;
+    const size_t oldRows = std::max<size_t>(1, std::max(size_t(d->dspInputCount()), d->outputs.size()));
+    float& position = horizontal ? m.x : m.y;
+    cards.push_back({&position, position, horizontal ? 176.f : 32.f + 18.f * float(oldRows),
+                     horizontal ? patchCardWidth(*d) : patchCardHeight(*d)});
+  }
+  std::stable_sort(cards.begin(), cards.end(), [](const Card& a, const Card& b) { return a.original < b.original; });
+  // Preserve each original gap where cards were separated on this axis.
+  for (size_t i = 0; i < cards.size(); ++i) {
+    for (size_t j = 0; j < i; ++j) {
+      const float gap = cards[i].original - cards[j].original - cards[j].oldExtent;
+      if (gap >= 0) {
+        *cards[i].position = std::max(*cards[i].position, *cards[j].position + cards[j].newExtent + gap);
+      }
+    }
+  }
+}
 }  // namespace
 
 Json Patch::toJson() const {
@@ -246,6 +316,8 @@ Json Patch::toJson() const {
     Json p = Json::object();
     for (const auto& kv : m.params) p.set(kv.first, kv.second);
     o.set("params", std::move(p));
+    writeAmounts(o, "inputAmounts", m.inputAmounts);
+    writeAmounts(o, "outputAmounts", m.outputAmounts);
     ms.push(std::move(o));
   }
   j.set("modules", std::move(ms));
@@ -295,9 +367,13 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
     pm.type = m["type"].asString("");
     pm.x = float(m["x"].asNumber(0));
     pm.y = float(m["y"].asNumber(0));
+    if (!std::isfinite(pm.x)) pm.x = 0;
+    if (!std::isfinite(pm.y)) pm.y = 0;
     pm.global = m["global"].asBool(false);
     for (const auto& kv : m["params"].members())
       if (kv.second.isNumber() || kv.second.isBool()) pm.params[kv.first] = float(kv.second.asNumber());
+    readAmounts(m["inputAmounts"], pm.inputAmounts);
+    readAmounts(m["outputAmounts"], pm.outputAmounts);
     p.modules.push_back(std::move(pm));
   }
   for (const auto& c : j["cables"].items()) p.cables.push_back(Cable{portFrom(c["from"]), portFrom(c["to"])});
@@ -305,7 +381,12 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
     p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
   auto dropped = p.sanitize();
   if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
-  if (j["version"].asInt(1) < 2) p.wireAllNoteInputs();
+  const int version = j["version"].asInt(1);
+  if (version < 3) {
+    expandLegacyLayout(p.modules, true);
+    expandLegacyLayout(p.modules, false);
+  }
+  if (version < 2) p.wireAllNoteInputs();
   return p;
 }
 

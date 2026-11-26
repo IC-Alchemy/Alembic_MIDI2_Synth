@@ -23,9 +23,13 @@ struct PatchModule {
   float x = 0, y = 0;
   bool global = false;  // for rateSelectable types: run once instead of per voice
   std::map<std::string, float> params;  // missing keys use the default
+  std::map<std::string, float> inputAmounts{}, outputAmounts{};  // missing keys use unity
 
   float param(const ModuleDef& d, int index) const;
+  float portAmount(const std::string& key, bool input) const;
 };
+
+float clampPortAmount(float amount);
 
 struct PortRef {
   std::string module;
@@ -75,9 +79,9 @@ struct Patch {
   // Returns how many cables were added.
   int wireNoteInputs(const std::string& moduleId);
   int wireAllNoteInputs();
-  // The patch format this code writes. Version 1 patches relied on hidden
-  // normals; fromJson cables them explicitly so they sound the same.
-  static constexpr int kFormatVersion = 2;
+  // Version 1 used hidden note normals. Version 3 adds socket amounts and
+  // positions for the larger module cards.
+  static constexpr int kFormatVersion = 3;
 
   // Drops anything invalid (unknown types, ports, duplicate singletons, cables into
   // an already-connected input, out-of-range values) and returns what was dropped.
