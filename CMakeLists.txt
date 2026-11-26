@@ -72,6 +72,7 @@ add_library(alembic_core STATIC
   src/ci/ci_responder.cpp
   src/ci/ci_initiator.cpp
   src/host/instrument.cpp
+  src/host/module_suggest.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
   src/host/presets_pico2seq.cpp
@@ -99,6 +100,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_presets.cpp
     tests/test_threads.cpp
     tests/test_intonation.cpp
+    tests/test_suggest.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)

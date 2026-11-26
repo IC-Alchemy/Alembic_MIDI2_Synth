@@ -16,13 +16,14 @@ void Ui::beginFrame() {
   if (popupOpen_) {
     if (popupRect_.contains(in.mx, in.my)) {
       blocked_ = true;
-    } else if (in.pressed || in.rpressed) {
+    } else if (in.pressed || in.rpressed || in.mpressed) {
       // A click outside closes the popup and is not passed on (unless it is on the owner,
       // whose own press toggles it closed).
       popupOpen_ = false;
       if (!(in.pressed && hot_ == popup_.owner)) {
         in.pressed = false;
         in.rpressed = false;
+        in.mpressed = false;
       } else {
         in.pressed = false;
       }
@@ -47,7 +48,8 @@ void Ui::endFrame() {
   hot_ = hotNext_;
   hotNext_ = 0;
   if (!in.down && active_ != 0 && !in.pressed) active_ = 0;
-  in.pressed = in.released = in.dbl = in.rpressed = false;
+  in.pressed = in.released = in.dbl = false;
+  in.rpressed = in.rreleased = in.mpressed = in.mreleased = false;
   in.wheel = 0;
 }
 
