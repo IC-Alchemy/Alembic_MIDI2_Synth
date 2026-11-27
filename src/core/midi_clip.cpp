@@ -75,7 +75,6 @@ bool parseMidiClip(const uint8_t* data, std::size_t size, MidiClip& clip, std::s
   }
 
   MidiClip parsed;
-  OpenNotes openNotes;
   uint16_t ticksPerQuarter = 0;
   double quarterSeconds = kDefaultQuarterSeconds;
   double seconds = 0;
@@ -140,11 +139,7 @@ bool parseMidiClip(const uint8_t* data, std::size_t size, MidiClip& clip, std::s
         inSequence = true;
       } else if (endsClip) {
         if (size - offset != packetBytes) return fail("Data follows End of Clip");
-        for (const auto& entry : openNotes) {
-          for (auto index : entry.second) parsed.notes[index].end = seconds;
-        }
-        for (const auto& note : parsed.notes) parsed.longestNote = std::max(parsed.longestNote, note.end - note.start);
-        parsed.duration = seconds;
+        finishMidiClip(parsed, seconds);
         clip = std::move(parsed);
         error.clear();
         return true;
@@ -153,7 +148,6 @@ bool parseMidiClip(const uint8_t* data, std::size_t size, MidiClip& clip, std::s
         quarterSeconds = packet.w[1] * 1e-8;  // 10-nanosecond units
       } else if (mt >= 1 && mt <= 5) {
         parsed.events.push_back({seconds, packet});
-        collectNotes(packet, seconds, parsed, openNotes);
       }
     }
     offset += packetBytes;
@@ -161,6 +155,18 @@ bool parseMidiClip(const uint8_t* data, std::size_t size, MidiClip& clip, std::s
 
   if (profileGroup >= 0) return fail("Incomplete Set Profile On");
   return fail(inSequence ? "Missing End of Clip" : "Missing Start of Clip");
+}
+
+void finishMidiClip(MidiClip& clip, double duration) {
+  clip.notes.clear();
+  clip.longestNote = 0;
+  OpenNotes openNotes;
+  for (const auto& event : clip.events) collectNotes(event.packet, event.seconds, clip, openNotes);
+  for (const auto& entry : openNotes) {
+    for (auto index : entry.second) clip.notes[index].end = duration;
+  }
+  for (const auto& note : clip.notes) clip.longestNote = std::max(clip.longestNote, note.end - note.start);
+  clip.duration = duration;
 }
 
 }  // namespace alembic

@@ -82,7 +82,12 @@ int macroIndexOf(const std::string& key) {
 
 }  // namespace
 
-Instrument::Instrument(ci::Identity identity, uint32_t muid) : identity_(std::move(identity)) {
+Instrument::Instrument(ci::Identity identity, uint32_t muid)
+    : identity_(std::move(identity)), clock_([] {
+        return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count());
+      }) {
   ci_ = std::make_unique<ci::Responder>(
       identity_, *this,
       [this](uint16_t source, uint8_t group, const uint8_t* payload, size_t size) {
@@ -118,6 +123,10 @@ void Instrument::prepare(float sampleRate, int maxFrames) {
 }
 
 void Instrument::setCiSend(CiSendFn fn) { ciSend_ = std::move(fn); }
+
+void Instrument::setClock(ClockFn fn) {
+  if (fn) clock_ = std::move(fn);
+}
 
 void Instrument::receiveUmp(const Ump& p) {
   switch (umpMt(p)) {
