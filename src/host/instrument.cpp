@@ -131,8 +131,11 @@ void Instrument::setClock(ClockFn fn) {
 void Instrument::receiveUmp(const Ump& p) {
   switch (umpMt(p)) {
     case 0x1:
+      engine_.sendUmp(p);
+      break;
     case 0x2:
     case 0x4:
+      if (recorder_.recording()) recorder_.capture(p, p.timeMicros ? p.timeMicros : clockMicros());
       engine_.sendUmp(p);
       break;
     case 0x3: {
