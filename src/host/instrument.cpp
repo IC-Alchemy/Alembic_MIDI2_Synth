@@ -135,8 +135,8 @@ void Instrument::receiveUmp(const Ump& p) {
       break;
     case 0x2:
     case 0x4:
+      engine_.sendUmp(p);  // the engine first: recording never delays what you hear
       if (recorder_.recording()) recorder_.capture(p, p.timeMicros ? p.timeMicros : clockMicros());
-      engine_.sendUmp(p);
       break;
     case 0x3: {
       std::vector<uint8_t> payload;

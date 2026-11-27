@@ -2774,7 +2774,7 @@ struct AppWindow::Impl {
       if (!(lp & (1 << 30))) toggleRecording();
       return true;
     }
-    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE) {
+    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE && !recording()) {
       if (!(lp & (1 << 30))) sv.clip->toggle();
       return true;
     }
@@ -2977,6 +2977,9 @@ struct AppWindow::Impl {
         releaseAllKeys();
         stopRecording();  // never lose a take
         DestroyWindow(hwnd);
+        return 0;
+      case WM_ENDSESSION:
+        if (wp) stopRecording();  // logoff or shutdown: no WM_CLOSE comes
         return 0;
       case WM_DESTROY:
         discardTarget();

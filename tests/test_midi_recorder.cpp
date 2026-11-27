@@ -303,3 +303,25 @@ TEST(instrument_prefers_packet_timestamp) {
   }
   CHECK(closeTo(clip->duration, 0.5));
 }
+
+TEST(recorder_keeps_repeated_command_controllers) {
+  MidiRecorder r;
+  r.start();
+  uint64_t t = 1000000;
+  auto cc = [&](uint8_t number, uint8_t value) {
+    Ump p;
+    p.w[0] = 0x20B00000u | (uint32_t(number) << 8) | value;
+    r.capture(p, t += 1000);
+  };
+  cc(123, 0);
+  cc(123, 0);    // All Notes Off twice: both are actions
+  cc(96, 0);
+  cc(96, 0);     // data increment twice
+  cc(101, 0); cc(100, 0); cc(6, 2);
+  cc(101, 0); cc(100, 1); cc(6, 2);  // same data value, different RPN
+  cc(1, 64);
+  cc(1, 64);     // mod wheel repeat is still dropped
+  auto take = r.stop(t + 1000);
+  CHECK(take != nullptr);
+  if (take) CHECK(take->events.size() == 11);
+}
