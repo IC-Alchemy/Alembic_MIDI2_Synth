@@ -32,13 +32,13 @@ float PatchModule::param(const ModuleDef& d, int index) const {
 }
 
 float clampPortAmount(float amount) {
-  return std::isfinite(amount) ? std::clamp(amount, -1.f, 1.f) : 1.f;
+  return std::isfinite(amount) ? std::clamp(amount, -1.f, 1.f) : 0.f;
 }
 
 float PatchModule::portAmount(const std::string& key, bool input) const {
   const auto& amounts = input ? inputAmounts : outputAmounts;
   const auto it = amounts.find(key);
-  return it == amounts.end() ? 1.f : clampPortAmount(it->second);
+  return it == amounts.end() ? 0.f : clampPortAmount(it->second);
 }
 
 int Patch::lanes() const {
@@ -105,6 +105,7 @@ int Patch::wireNoteInputs(const std::string& moduleId) {
       src = nm.id;
     }
     cables.push_back(Cable{PortRef{src, out}, PortRef{moduleId, in.key}});
+    enableCableAmounts(cables.back());
     ++added;
   }
   return added;
@@ -116,6 +117,30 @@ int Patch::wireAllNoteInputs() {
   int n = 0;
   for (const auto& id : ids) n += wireNoteInputs(id);
   return n;
+}
+
+void Patch::enableCableAmounts(const Cable& cable) {
+  const auto enable = [&](const PortRef& ref, bool input) {
+    PatchModule* module = find(ref.module);
+    const ModuleDef* def = module ? findModule(module->type) : nullptr;
+    if (!def) return;
+    const int index = input ? def->inputIndex(ref.port) : def->outputIndex(ref.port);
+    const auto& ports = input ? def->inputs : def->outputs;
+    if (index < 0 || ports[size_t(index)].kind == PortKind::Audio) return;
+    auto& amounts = input ? module->inputAmounts : module->outputAmounts;
+    amounts.emplace(ref.port, 1.f);
+  };
+  enable(cable.from, false);
+  enable(cable.to, true);
+}
+
+void Patch::enableModRouteAmounts(const ModRoute& route) {
+  enableCableAmounts({route.from, {route.to.module, paramPortKey(route.to.port)}});
+}
+
+void Patch::enableConnectedAmounts() {
+  for (const auto& cable : cables) enableCableAmounts(cable);
+  for (const auto& route : mods) enableModRouteAmounts(route);
 }
 
 std::string Patch::uniqueId(const std::string& stem) const {
@@ -175,8 +200,7 @@ std::vector<std::string> Patch::sanitize() {
           it = amounts.erase(it);
         } else {
           it->second = clampPortAmount(it->second);
-          if (it->second == 1.f) it = amounts.erase(it);
-          else ++it;
+          ++it;
         }
       }
     };
@@ -245,10 +269,7 @@ PortRef portFrom(const Json& j) { return PortRef{j[size_t(0)].asString(), j[size
 
 void writeAmounts(Json& module, const char* field, const std::map<std::string, float>& amounts) {
   Json values = Json::object();
-  for (const auto& kv : amounts) {
-    const float amount = clampPortAmount(kv.second);
-    if (amount != 1.f) values.set(kv.first, amount);
-  }
+  for (const auto& kv : amounts) values.set(kv.first, clampPortAmount(kv.second));
   if (values.size()) module.set(field, std::move(values));
 }
 
@@ -387,6 +408,7 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
     expandLegacyLayout(p.modules, false);
   }
   if (version < 2) p.wireAllNoteInputs();
+  if (version < 4) p.enableConnectedAmounts();
   return p;
 }
 

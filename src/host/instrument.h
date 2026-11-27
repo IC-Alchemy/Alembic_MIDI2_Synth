@@ -61,6 +61,7 @@ class Instrument : public ci::Delegate {
   bool loadProgram(int index);
   void loadPatch(const Patch& p);
   int program() const { return program_; }
+  uint64_t patchLoadRevision() const { return patchLoadRevision_; }
   // Call after editing engine().edit() (structure) so subscribers hear of it.
   void commitEdit();
   bool setParam(const std::string& moduleId, const std::string& key, float value);
@@ -129,6 +130,7 @@ class Instrument : public ci::Delegate {
   std::unique_ptr<RemoteDevices> devices_;
   CiSendFn ciSend_;
   int program_ = -1;
+  uint64_t patchLoadRevision_ = 0;
   std::array<bool, kProfileCount> profileState_{false, true, true};
 
   // MIDI-CI inbox (MIDI threads -> control thread).

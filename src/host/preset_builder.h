@@ -83,6 +83,7 @@ class B {
     for (const auto& ce : centred_) centre(ce);
     p_.wireAllNoteInputs();  // MIDI reaches modules only through visible cables
     for (const auto& s : p_.sanitize()) problemLog().push_back(p_.name + ": " + s);
+    p_.enableConnectedAmounts();
     autoLayout(p_);
     return p_;
   }

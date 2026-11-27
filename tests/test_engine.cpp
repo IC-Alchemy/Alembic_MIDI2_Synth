@@ -26,10 +26,12 @@ struct PatchBuilder {
   }
   PatchBuilder& cable(const char* fm, const char* fp, const char* tm, const char* tp) {
     p.cables.push_back(Cable{{fm, fp}, {tm, tp}});
+    p.enableCableAmounts(p.cables.back());
     return *this;
   }
   PatchBuilder& route(const char* fm, const char* fp, const char* tm, const char* param, float depth) {
     p.mods.push_back(ModRoute{{fm, fp}, {tm, param}, depth});
+    p.enableModRouteAmounts(p.mods.back());
     return *this;
   }
 };
@@ -361,6 +363,13 @@ TEST(engine_parameter_cv_cable_moves_adsr_sustain) {
   Rig rig(p);
   rig.on(69);
   rig.run(0.15f);
+  CHECK(p.find("bias")->portAmount("out", false) == 0.f);
+  CHECK(p.find("env")->portAmount("param:s", true) == 0.f);
+  CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.5f) < 0.001f);
+
+  CHECK(rig.e.setPortAmount("bias", "out", false, 1.f));
+  CHECK(rig.e.setPortAmount("env", "param:s", true, 1.f));
+  rig.run(0.02f);
   CHECK(std::fabs(rig.e.outputMean("env", 0) - 0.75f) < 0.001f);
 
   CHECK(rig.e.setPortAmount("bias", "out", false, 0.5f));
@@ -385,6 +394,7 @@ TEST(engine_legacy_modulation_respects_both_port_amounts) {
   b.mod("bias", "util.cv", {{"offset", 0.25f}}, true)
       .mod("target", "util.cv", {}, true)
       .route("bias", "out", "target", "offset", 0.5f);
+  b.p.find("target")->outputAmounts["out"] = 1.f;
   Rig rig(b.p);
   rig.run(0.02f);
   CHECK(std::fabs(rig.e.outputMean("target", 0) - 1.f) < 0.001f);
@@ -415,6 +425,7 @@ TEST(engine_moving_a_cv_output_amount_preserves_the_envelope_release) {
   b.mod("env", "env.adsr", {{"a", 0.002f}, {"s", 1.f}, {"r", 1.f}})
       .mod("tap", "util.cv", {}, true)
       .cable("env", "env", "tap", "in");
+  b.p.find("tap")->outputAmounts["out"] = 1.f;
   b.p.wireAllNoteInputs();
   Rig rig(b.p);
   rig.on(69);
@@ -439,6 +450,26 @@ TEST(engine_audio_port_levels_remain_at_unity) {
   CHECK(!rig.e.setPortAmount("osc", "out", false, 0.f));
   CHECK(!rig.e.setPortAmount("vca", "in", true, 0.f));
   CHECK(std::fabs(rig.run(0.1f) - peak) < 0.001f);
+}
+
+TEST(engine_unpatched_input_amounts_leave_audio_and_sustain_unchanged) {
+  Patch p = sinePatch(1);
+  p.cables.erase(std::remove_if(p.cables.begin(), p.cables.end(), [](const Cable& c) {
+    return c.to.module == "vca" && c.to.port == "cv";
+  }), p.cables.end());
+  Rig control(p), adjusted(p);
+  control.on(69);
+  adjusted.on(69);
+  CHECK(control.run(0.15f) > 0.3f);
+  adjusted.run(0.15f);
+  for (float amount : {-1.f, -0.5f, 0.f, 0.5f, 1.f}) {
+    CHECK(adjusted.e.setPortAmount("vca", "cv", true, amount));
+    CHECK(adjusted.e.setPortAmount("env", "param:s", true, amount));
+    control.run(0.02f);
+    adjusted.run(0.02f);
+    CHECK(control.l == adjusted.l && control.r == adjusted.r);
+    CHECK(control.e.outputMean("env", 0) == adjusted.e.outputMean("env", 0));
+  }
 }
 
 TEST(engine_unwired_inputs_hear_no_midi) {
@@ -615,6 +646,8 @@ TEST(patch_json_preserves_cv_port_amounts_and_parameter_cables) {
   b.p.find("bias")->outputAmounts["out"] = 0.5f;
   b.p.find("scale")->inputAmounts["in"] = -0.5f;
   b.p.find("offset")->inputAmounts["param:offset"] = 0.5f;
+  b.p.find("scale")->outputAmounts["out"] = 1.f;
+  b.p.find("offset")->outputAmounts["out"] = 1.f;
 
   std::vector<std::string> problems;
   const Patch restored = Patch::fromJson(Json::parse(b.p.toJson().dump()), &problems);
@@ -625,4 +658,31 @@ TEST(patch_json_preserves_cv_port_amounts_and_parameter_cables) {
   rig.run(0.02f);
   CHECK(std::fabs(rig.e.outputMean("scale", 0) + 0.0625f) < 0.001f);
   CHECK(std::fabs(rig.e.outputMean("offset", 0) - 0.5f) < 0.001f);
+}
+
+TEST(patch_migrates_legacy_amounts_for_existing_connections_only) {
+  Patch p;
+  p.modules.push_back({"cv", "util.cv", 0, 0, true, {{"offset", 0.25f}}});
+  p.modules.push_back({"target", "util.cv", 0, 0, true, {}});
+  p.modules.push_back({"mute", "util.cv", 0, 0, true, {}});
+  p.cables.push_back({{"cv", "out"}, {"target", "in"}});
+  p.cables.push_back({{"cv", "out"}, {"mute", "in"}});
+  p.mods.push_back({{"cv", "out"}, {"target", "offset"}, 0.5f});
+  p.find("mute")->inputAmounts["in"] = 0.f;
+  const Patch current = Patch::fromJson(p.toJson());
+  CHECK(current.find("cv")->portAmount("out", false) == 0.f);
+  CHECK(current.find("target")->portAmount("param:offset", true) == 0.f);
+
+  Json old = p.toJson();
+  old.set("version", 3);
+  const Patch migrated = Patch::fromJson(old);
+  CHECK(migrated.find("cv")->portAmount("out", false) == 1.f);
+  CHECK(migrated.find("target")->portAmount("in", true) == 1.f);
+  CHECK(migrated.find("target")->portAmount("param:offset", true) == 1.f);
+  CHECK(migrated.find("target")->portAmount("param:scale", true) == 0.f);
+  CHECK(migrated.find("mute")->portAmount("in", true) == 0.f);
+
+  const Patch saved = Patch::fromJson(migrated.toJson());
+  CHECK(saved.toJson().dump() == migrated.toJson().dump());
+  CHECK(saved.find("mute")->inputAmounts.count("in") == 1);
 }
