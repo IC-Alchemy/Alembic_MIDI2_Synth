@@ -78,7 +78,8 @@ std::vector<Ump> chaseEvents(const MidiClip& clip, size_t end) {
         note.expression[op * 256 + controller] = i;
       }
     } else if (op == kOpControlChange || op == kOpPitchBend || op == kOpChannelPressure ||
-               (midi2 && op == kOpRegCtrl && number == 0 && umpByte3(p) == 0)) {
+               (midi2 && ((op == kOpRegCtrl && number == 0 && umpByte3(p) == 0) ||
+                          (op == kOpAsgCtrl && number == 1 && umpByte3(p) < kMacroCount)))) {
       if (op == kOpControlChange && number >= 120) {
         if (number == 121) {
           channel.controls.clear();
@@ -92,7 +93,7 @@ std::vector<Ump> chaseEvents(const MidiClip& clip, size_t end) {
         continue;
       }
       if (op == kOpControlChange && !isClipControl(number)) continue;
-      const int controller = op == kOpControlChange ? number : 0;
+      const int controller = op == kOpControlChange ? number : (op == kOpAsgCtrl ? umpByte3(p) : 0);
       channel.controls[op * 128 + controller] = i;
       if (op == kOpControlChange && number == 64) {
         const bool pressed = midi2 ? p.w[1] >= 0x80000000u : umpByte3(p) >= 64;

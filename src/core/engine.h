@@ -59,7 +59,11 @@ struct Command {
 };
 
 // Things the audio thread tells the control thread.
-enum class EventType : uint8_t { ProgramChange };
+enum class EventType : uint8_t { ProgramChange, MpeConfiguration };
+struct RecordedController {
+  Ump packet;
+  uint32_t take = 0;
+};
 struct EngineEvent {
   EventType type = EventType::ProgramChange;
   int channel = 0;
@@ -103,7 +107,8 @@ class Engine {
   const std::array<float, 128>& noteTable() const { return tuneWanted_; }
 
   // Any thread.
-  bool sendUmp(const Ump& p) { return umpIn_.push(p); }
+  bool sendUmp(const Ump& p, uint32_t take = 0) { return umpIn_.push(RecordedController{p, take}); }
+  bool popRecordedController(RecordedController& event) { return recordedControllers_.pop(event); }
   bool command(const Command& c) { return commands_.push(c); }
 
   // Audio thread. Writes `frames` samples to left/right (overwrites).
@@ -168,6 +173,7 @@ class Engine {
   };
   struct ClipChannel {
     float bend = 0, bendRange = -1, pressure = 0, timbre = 0.5f;
+    uint32_t bendRangeValue = 0;
     float volume = 1, expression = 1;
     bool sustain = false;
   };
@@ -178,7 +184,7 @@ class Engine {
 
   // Audio thread.
   void processBlock(Plan& plan, float* left, float* right, int frames, MidiClipPlayer* clip);
-  void handleUmp(const Ump& p);
+  void handleUmp(const Ump& p, uint32_t take = 0);
   void handleCommand(const Command& c);
   void noteOn(MidiAddress address, int note, float vel, int attrType, uint16_t attr);
   void noteOff(MidiAddress address, int note, float relVel);
@@ -194,8 +200,9 @@ class Engine {
   float& channelBend(MidiAddress address);
   void controlChange(MidiAddress address, int cc, float v01, uint32_t raw32);
   void clipControlChange(MidiAddress address, int cc, float value);
-  void registeredController(MidiAddress address, int bank, int index, uint32_t v);
-  void assignableController(int ch, int bank, int index, uint32_t v, bool relative);
+  bool registeredController(MidiAddress address, int bank, int index, uint32_t& value, bool relative = false);
+  bool assignableController(int& bank, int& index, uint32_t& value, bool relative);
+  void recordController(const Ump& event, int bank, int index, uint32_t value, uint32_t take);
   void perNoteController(MidiAddress address, int note, bool registered, int index, uint32_t v);
   void allNotesOff(bool hard, bool liveOnly = false);
   void silenceClipVoices(const MidiAddress* channel, bool hard);
@@ -226,7 +233,8 @@ class Engine {
   std::atomic<bool> tuneReady_{false};
   void flushNoteTable();
   std::atomic<uint64_t> activeSerial_{0};
-  MpscQueue<Ump, 2048> umpIn_;
+  MpscQueue<RecordedController, 2048> umpIn_;
+  SpscQueue<RecordedController, 2048> recordedControllers_;
   MpscQueue<Command, 256> commands_;
   SpscQueue<EngineEvent, 256> events_;
 
@@ -247,6 +255,9 @@ class Engine {
   float perNoteBendRange_ = 48.f;
   std::array<float, 128> tune_{};  // note -> semitones (audio thread)
   float bendRange_ = 2.f;
+  uint32_t bendRangeValue_ = 2u << 25;
+  uint32_t mpeBendRangeValue_ = 48u << 25;
+  uint32_t mpeConfigValue_ = 0;
   float glide_ = 0.f;
   std::array<float, 16> chBend_{};      // -1..1 per channel
   std::array<float, 16> chPressure_{};  // 0..1 per channel
@@ -259,6 +270,8 @@ class Engine {
   float gainSmoothed_ = 1.f;
   GlobalInfo global_;
   std::array<float, kMacroCount> macros_{};
+  std::array<uint32_t, kMacroCount> macroValues_{};
+  uint32_t pageControlValue_ = 0;
   rpdsp::KnobBank<kMacroPages, 8> knobs_;
   int page_ = 0;
   std::atomic<int> focusLaneView_{-1};

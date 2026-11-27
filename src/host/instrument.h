@@ -53,6 +53,7 @@ class Instrument : public ci::Delegate {
   uint64_t clockMicros() const { return clock_(); }
   // Records what receiveUmp sees (hardware input and the on-screen keyboard).
   MidiRecorder& recorder() { return recorder_; }
+  std::shared_ptr<MidiClip> stopRecording();
 
   // --- MIDI in, any thread ---
   // Channel voice and system messages go straight to the engine; SysEx7 is
@@ -127,8 +128,9 @@ class Instrument : public ci::Delegate {
     std::vector<uint8_t> payload;
   };
   void load(const Patch& p, int program);
-  void applyProfile(size_t i, bool on);
+  bool applyProfile(size_t i, bool on);
   void notifyChanges(bool force);
+  void drainRecordedControllers();
   void applyIntonation(const intonation::Setting& s);
   void syncIntonation();
 

@@ -24,6 +24,7 @@ class MidiRecorder {
   // Stops; notes still held end at `nowMicros`. nullptr if nothing was captured.
   std::shared_ptr<MidiClip> stop(uint64_t nowMicros);
   bool recording() const { return recording_.load(std::memory_order_acquire); }
+  uint32_t activeTake() const { return recording() ? takeId_.load(std::memory_order_relaxed) : 0; }
   // The take reached its event cap; further messages are ignored.
   bool full() const { return full_.load(std::memory_order_acquire); }
   // Seconds since the first captured message (0 before it).
@@ -46,6 +47,7 @@ class MidiRecorder {
 
   std::size_t maxEvents_;
   std::atomic<bool> recording_{false};
+  std::atomic<uint32_t> takeId_{0};
   std::atomic<bool> full_{false};
   mutable std::mutex mutex_;
 

@@ -655,7 +655,7 @@ struct AppWindow::Impl {
   // Stops, saves the take to the Recordings folder and loads it into the Clip Player.
   void stopRecording() {
     if (!recording()) return;
-    auto take = inst.recorder().stop(inst.clockMicros());
+    auto take = inst.stopRecording();
     liveTake = MidiClip{};
     if (!take) {
       say(L"Nothing was recorded");

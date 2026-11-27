@@ -31,6 +31,7 @@ class Responder;
 struct RemoteResource {
   std::string name;
   bool canSet = false;
+  bool canSetPartial = false;
   bool canSubscribe = false;
   Json schema;  // the resource's "schema" from ResourceList, or null
 };

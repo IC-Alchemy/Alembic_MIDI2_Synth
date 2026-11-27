@@ -101,6 +101,23 @@ Command-line flags:
 
 Set `ALEMBIC_FORCE_WINMM=1` to bypass Windows MIDI Services.
 
+## Network MIDI 2.0 on Windows
+
+With a Windows MIDI Services build that includes Network MIDI 2.0, connect
+to a peer in Network MIDI Setup, then select its endpoint in Alembic’s MIDI
+menu. Windows MIDI Services owns the UDP session and exposes the resulting
+UMP endpoint to Alembic. The Wi-Fi or Ethernet test is to play notes across
+that endpoint and then run **Find devices** and read the peer’s ResourceList.
+[Windows Network MIDI 2.0 transport](https://microsoft.github.io/MIDI/kb/network-midi2-transport/)
+
+## MIDI 2.0 relative controllers
+
+Relative registered and assignable messages adjust the matching absolute
+controller. Alembic accumulates the signed deltas in 32-bit controller units
+and clamps at the controller's endpoints. The recorder saves the resolved
+absolute values, so replaying a take sets the same macro values each time.
+[Relative controller guidance](https://midi.org/midi-2-0-protocol-using-relative-registered-assignable-controls)
+
 ## MIDI-CI
 
 | | |
@@ -108,10 +125,10 @@ Set `ALEMBIC_FORCE_WINMM=1` to bypass Windows MIDI Services.
 | Identity | SysEx ID `7D 00 00` (non-commercial), family `0002`, model `0001`, product instance "Alembic" |
 | Categories | Profile Configuration and Property Exchange (0x0C), max SysEx 4096 |
 | Profiles | `7D 00 00 41 01` MPE lower zone (off by default), `.. 41 02` hardware macro knobs (on), `.. 41 03` follow MIDI clock (on). UI toggles and Set Profile messages update the same state and notify peers |
-| Property Exchange | `ResourceList`, `DeviceInfo`, `ChannelList`, `ProgramList` (paginated), `ChCtrlList`, `X-ModuleCatalog` (paginated), `X-Patch` (get/set, subscribable, full updates), `X-ParamValues` (get/set, subscribable, partial updates) |
+| Property Exchange | `ResourceList`, `DeviceInfo`, `ChannelList`, `ProgramList` (paginated), `ChCtrlList`, `X-ModuleList` (paginated), `X-Patch` (get/set, subscribable, full updates), `X-ParamValues` (get/set, subscribable, partial updates) |
 | Transport | Windows MIDI Services: SysEx7 UMP over the same bidirectional connection. WinMM: `F0..F7` on output ports paired by name with input ports, enabling CI over MIDI 1.0 |
 
-Replies exceeding a peer's max receivable size are chunked; unrecognized messages receive a NAK; messages addressed to other MUIDs are ignored. The MIDI-CI page displays the local MUID, active peers, subscribers, profile states, and a traffic log.
+The MIDI-CI responder uses format 2 for its MUID and accepts older format 1 messages. Property Exchange follows the v1.2 rules for ASCII JSON. Requests for flow control or a different encoding receive statuses 406 or 415. Replies exceeding a peer's max receivable size are chunked; unrecognized messages receive a NAK; messages addressed to other MUIDs are ignored. The MIDI-CI page displays the local MUID, active peers, subscribers, profile states, and a traffic log.
 
 As an **initiator** (sharing the same MUID, `src/ci/ci_initiator.h`), Alembic broadcasts Discovery on open ports, queries Property Exchange devices for capabilities and `ResourceList`, and supports Get, Set, and Subscribe operations—handling chunk reassembly and subscription updates. When connecting to a device exposing `X-ScaleSettings` and `X-PlayOptions` (such as the Launchpad Pro MIDI 2.0 firmware), Alembic reads and subscribes to both along with `X-ScaleList` for scale names. UI controls are generated dynamically from each resource's schema, allowing new firmware settings to appear without modifying Alembic. If a device rejects a Set request, the UI reverts the value.
 
