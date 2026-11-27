@@ -84,6 +84,9 @@ struct Wire {
   End from, to;
 };
 
+// An input that sets one of the module's parameters (param:<key>), not a DSP signal input.
+bool isParam(const End& e) { return e.port->paramIndex >= 0; }
+
 Stats mine() {
   Stats s;
   for (const Patch& patch : factoryPatches()) {
@@ -92,26 +95,32 @@ Stats mine() {
       if (const ModuleDef* d = findModule(m.type)) defs[m.id] = d;
 
     std::vector<Wire> wires;
-    for (const Cable& c : patch.cables) {
-      auto a = defs.find(c.from.module), b = defs.find(c.to.module);
-      if (a == defs.end() || b == defs.end()) continue;
-      const int oi = a->second->outputIndex(c.from.port), ii = b->second->inputIndex(c.to.port);
-      if (oi < 0 || ii < 0) continue;
-      wires.push_back({c.from.module, c.to.module,
+    auto addWire = [&](const PortRef& from, const PortRef& to, const std::string& inputKey) {
+      auto a = defs.find(from.module), b = defs.find(to.module);
+      if (a == defs.end() || b == defs.end()) return;
+      const int oi = a->second->outputIndex(from.port), ii = b->second->inputIndex(inputKey);
+      if (oi < 0 || ii < 0) return;
+      wires.push_back({from.module, to.module,
                        {a->second, &a->second->outputs[size_t(oi)]},
                        {b->second, &b->second->inputs[size_t(ii)]}});
-    }
+    };
+    for (const Cable& c : patch.cables) addWire(c.from, c.to, c.to.port);
+    // A modulation route is a connection too: it draws and patches as a cable into the
+    // target's parameter socket (param:<key>).
+    for (const ModRoute& r : patch.mods) addWire(r.from, r.to, paramPortKey(r.to.port));
 
-    // Cables between the same two instances share one unit (stereo pairs).
+    // Cables between the same two instances share one unit (stereo pairs). Parameter
+    // sockets are left out: each one is its own connection (Cutoff and Res from one LFO).
     std::map<std::pair<std::string, std::string>, int> pairCables;
-    // Distinct source instances feeding each (instance, input kind).
+    // Distinct source instances feeding each (instance, input kind), on signal inputs only.
     std::map<std::pair<std::string, int>, std::set<std::string>> feeders;
     for (const Wire& w : wires) {
+      s.kindPair[int(w.from.port->kind)][int(w.to.port->kind)] = true;
+      if (isParam(w.to)) continue;
       ++pairCables[{w.fromId, w.toId}];
       feeders[{w.toId, int(w.to.port->kind)}].insert(w.fromId);
-      s.kindPair[int(w.from.port->kind)][int(w.to.port->kind)] = true;
     }
-    auto weight = [&](const Wire& w) { return 1.0 / pairCables[{w.fromId, w.toId}]; };
+    auto weight = [&](const Wire& w) { return isParam(w.to) ? 1.0 : 1.0 / pairCables[{w.fromId, w.toId}]; };
     auto fanIn = [&](const std::string& id, PortKind k) {
       auto it = feeders.find({id, int(k)});
       return it == feeders.end() ? 0 : int(it->second.size());
@@ -132,16 +141,18 @@ Stats mine() {
     // merges f > 1 modules; the rest of a merge passes through it without using a
     // hop, and a pass-through module (one with an output of the kind it was
     // entered by) hands kChainDecay of the mass on to the next stage, at most
-    // kChainHops times.
+    // kChainHops times. A parameter socket is the end of the line: it sets a
+    // parameter, so nothing passes through it, either way.
     std::function<void(Dir, const End&, const Wire&, double, int, int)> walk =
         [&](Dir dir, const End& ctx, const Wire& x, double mass, int hops, int depth) {
           const bool fwd = dir == kFwd;
           const std::string& id = fwd ? x.toId : x.fromId;
           const PortKind kind = fwd ? x.to.port->kind : x.from.port->kind;
-          const int f = fanIn(id, kind);
+          const bool intoParam = fwd && isParam(x.to);
+          const int f = intoParam ? 0 : fanIn(id, kind);
           const double keep = f > 1 ? own(f) : 1.0;
           credit(dir, ctx, fwd ? x.to : x.from, mass * keep, depth == 0);
-          if (depth >= kMaxDepth) return;
+          if (intoParam || depth >= kMaxDepth) return;
           double pass = 0;
           int nextHops = hops;
           if (f > 1) {
@@ -155,7 +166,7 @@ Stats mine() {
           double onW = 0;
           for (const Wire& y : wires) {
             const bool links = fwd ? (y.fromId == id && y.from.port->kind == kind)
-                                   : (y.toId == id && y.to.port->kind == kind);
+                                   : (y.toId == id && y.to.port->kind == kind && !isParam(y.to));
             if (links) on.push_back(&y), onW += weight(y);
           }
           for (const Wire* y : on) walk(dir, ctx, *y, pass * weight(*y) / onW, nextHops, depth + 1);
