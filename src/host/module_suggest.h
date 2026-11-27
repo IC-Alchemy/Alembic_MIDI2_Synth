@@ -1,7 +1,9 @@
 #pragma once
 // Module suggestions for a wire dropped on empty canvas: given the port a wire
 // was dragged from, the module types that could be cabled to it, most likely
-// first, learned from the cables in the factory presets (mod routes ignored).
+// first, learned from the connections in the factory presets: cables, and
+// modulation routes, which count as cables into the target's parameter socket
+// (param:<key>), since that is how the editor draws and patches them.
 //
 // Compatibility. The editor lets any output feed any input, and the presets do
 // cross kinds (envelope Cv into a Gate input, a Mixer summing pitch, an
@@ -12,7 +14,8 @@
 //
 // Scoring. Every preset cable S.o -> D.i is one unit of evidence, split evenly
 // over the cables between the same two module instances (a stereo pair counts
-// as one connection), and credited by following the signal from S.o:
+// as one connection; a modulation route always counts as one), and credited by
+// following the signal from S.o:
 //  - D.i gets the unit. If D merges f > 1 distinct modules on inputs of that
 //    kind (a Mixer, a ring modulator), D keeps only 1/f: one Mixer serves all
 //    f sources. The other (f-1)/f passes on to wherever D's output goes, as if
@@ -21,6 +24,8 @@
 //    VCA in -> out, filter in -> lp, Attenuverter in -> out; not VCA cv -> out)
 //    also hands half its credit on to the next stage, for up to two stages.
 //    "osc -> VCA -> filter" thus counts 1 for the VCA and 0.5 for the filter.
+//  - A parameter socket ends the walk: it is never a merge or a pass-through,
+//    and an upstream walk does not climb through a module's parameter sockets.
 // Drags from an input mirror this upstream. Why: the presets almost never cable
 // an oscillator straight into a filter. Their chains run [Mixer ->] VCA ->
 // [Drive ->] filter -> Voice Out, so raw next-hop counts put the Mixer first and
