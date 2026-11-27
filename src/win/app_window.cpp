@@ -813,7 +813,7 @@ struct AppWindow::Impl {
     Rect buttons = cutTop(controls, 26, 5);
     if (ui.button(id("clip-open"), cutLeft(buttons, 74, 5), L"Open…", true)) pickClipRequested = true;
     const bool rec = recording();
-    if (ui.chip(id("clip-rec"), cutLeft(buttons, 92, 5), rec ? L"■ Stop rec" : L"● Record", rec, th::bad))
+    if (ui.chip(id("clip-rec"), cutLeft(buttons, 92, 5), rec ? L"Stop rec" : L"Record", rec, th::bad))
       toggleRecording();
     if (ui.isHot(id("clip-rec"))) ui.tooltip(L"Record what you play (Ctrl+R)");
 
