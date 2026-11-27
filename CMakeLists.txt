@@ -145,6 +145,7 @@ if(ALEMBIC_BUILD_TESTS)
     set(_lp "${ALEMBIC_LAUNCHPAD_DIR}")
     add_library(lp_ci_firmware STATIC
       "${_lp}/src/midici/responder.cpp"
+      "${_lp}/src/midici/initiator.cpp"
       "${_lp}/src/midici/pe_session.cpp"
       "${_lp}/src/midici/ci_pe.c"
       "${_lp}/src/midici/ci_json.c"
@@ -152,6 +153,9 @@ if(ALEMBIC_BUILD_TESTS)
       "${_lp}/src/scales/scales.c"
       tests/interop/launchpad_shim.cpp
     )
+    if(EXISTS "${_lp}/src/instrument/palette.c")
+      target_sources(lp_ci_firmware PRIVATE "${_lp}/src/instrument/palette.c")
+    endif()
     if(EXISTS "${_lp}/src/scales/tuning.c")
       # Firmware with intonation: its tuning maths, checked against Alembic's.
       target_sources(lp_ci_firmware PRIVATE "${_lp}/src/scales/tuning.c" "${_lp}/src/scales/tuning_data.c")
@@ -160,6 +164,7 @@ if(ALEMBIC_BUILD_TESTS)
     target_include_directories(lp_ci_firmware PUBLIC "${_lp}/include" "${_lp}/src" tests/interop)
     target_compile_definitions(lp_ci_firmware PUBLIC HOST_TEST)
     set_source_files_properties("${_lp}/src/midici/responder.cpp" "${_lp}/src/midici/pe_session.cpp"
+      "${_lp}/src/midici/initiator.cpp"
       tests/interop/launchpad_shim.cpp
       PROPERTIES COMPILE_OPTIONS "-include;${_lp}/src/midici/vendor/sal_shim.h;-include;cstdint;-include;string")
     set_target_properties(lp_ci_firmware PROPERTIES C_STANDARD 99)

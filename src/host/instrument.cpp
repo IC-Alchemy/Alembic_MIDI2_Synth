@@ -134,10 +134,18 @@ void Instrument::receiveUmp(const Ump& p) {
       engine_.sendUmp(p);
       break;
     case 0x2:
-    case 0x4:
-      engine_.sendUmp(p);  // the engine first: recording never delays what you hear
-      if (recorder_.recording()) recorder_.capture(p, p.timeMicros ? p.timeMicros : clockMicros());
+    case 0x4: {
+      const uint32_t take = recorder_.activeTake();
+      if (take && isChannelParameterController(p)) {
+        Ump timed = p;
+        if (!timed.timeMicros) timed.timeMicros = clockMicros();
+        engine_.sendUmp(timed, take);
+      } else {
+        engine_.sendUmp(p);
+        if (take) recorder_.capture(p, p.timeMicros ? p.timeMicros : clockMicros());
+      }
       break;
+    }
     case 0x3: {
       std::vector<uint8_t> payload;
       std::lock_guard<std::mutex> lock(inboxMutex_);
@@ -169,19 +177,38 @@ void Instrument::forgetSource(uint16_t source) {
   devices_->forgetSource(source);
 }
 
+void Instrument::drainRecordedControllers() {
+  RecordedController event;
+  const uint32_t take = recorder_.activeTake();
+  while (engine_.popRecordedController(event)) {
+    if (take && event.take == take) recorder_.capture(event.packet, event.packet.timeMicros);
+  }
+}
+
+std::shared_ptr<MidiClip> Instrument::stopRecording() {
+  drainRecordedControllers();
+  return recorder_.stop(clockMicros());
+}
+
 void Instrument::tick() {
+  drainRecordedControllers();
   std::deque<Inbound> work;
   {
     std::lock_guard<std::mutex> lock(inboxMutex_);
     work.swap(inbox_);
   }
+  ci_->tick();
   for (const auto& m : work) ci_->receive(m.source, m.group, m.payload.data(), m.payload.size());
   devices_->tick();
   syncIntonation();
 
   EngineEvent e;
   while (engine_.popEvent(e)) {
-    if (e.type == EventType::ProgramChange) {
+    if (e.type == EventType::MpeConfiguration && profileState_[kProfileMpe] != (e.value != 0)) {
+      profileState_[kProfileMpe] = e.value != 0;
+      channelDirty_ = true;
+      ci_->reportProfile(kProfileMpe, profileState_[kProfileMpe]);
+    } else if (e.type == EventType::ProgramChange) {
       const int index = std::max(0, e.bank) * 128 + e.value;
       if (index < presets_.size()) loadProgram(index);
     }
@@ -299,21 +326,17 @@ void Instrument::setMacro(int index, float value) {
   engine_.command(Command{CommandType::SetMacro, index, value});
 }
 
-void Instrument::applyProfile(size_t i, bool on) {
+bool Instrument::applyProfile(size_t i, bool on) {
+  static constexpr CommandType commands[] = {
+      CommandType::SetMpe, CommandType::SetMacroCcs, CommandType::SetClockFollow};
+  if (i >= kProfileCount || !engine_.command(Command{commands[i], on ? 1 : 0, 0})) return false;
   profileState_[i] = on;
-  switch (i) {
-    case kProfileMpe: engine_.command(Command{CommandType::SetMpe, on ? 1 : 0, 0}); break;
-    case kProfileMacroKnobs: engine_.command(Command{CommandType::SetMacroCcs, on ? 1 : 0, 0}); break;
-    case kProfileClock: engine_.command(Command{CommandType::SetClockFollow, on ? 1 : 0, 0}); break;
-    default: break;
-  }
   channelDirty_ = true;
+  return true;
 }
 
 void Instrument::setProfileFromUi(size_t i, bool on) {
-  if (i >= kProfileCount || profileState_[i] == on) return;
-  applyProfile(i, on);
-  ci_->reportProfile(i, on);
+  if (i < kProfileCount && profileState_[i] != on && applyProfile(i, on)) ci_->reportProfile(i, on);
 }
 
 std::vector<ci::LogEntry> Instrument::ciLog() const {
@@ -342,7 +365,7 @@ bool Instrument::profileEnabled(size_t index) { return profileOn(index); }
 bool Instrument::setProfile(size_t index, bool on) {
   if (index >= kProfileCount) return false;
   applyProfile(index, on);
-  return on;
+  return profileState_[index];
 }
 
 // ---------------------------------------------------------------- resources
@@ -362,7 +385,7 @@ Json Instrument::resourceList() const {
   add("ChannelList", false, nullptr, true);
   add("ProgramList", true, nullptr, false);
   add("ChCtrlList", false, nullptr, false);
-  add("X-ModuleCatalog", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
+  add("X-ModuleList", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
   add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch)"})j");
   add("X-ParamValues", false, "partial", true,
       R"j({"type":"object","title":"Every parameter as module.param, and macro.1-macro.32"})j");
@@ -532,7 +555,7 @@ ci::PeReply Instrument::get(const std::string& resource, const Json& header) {
   else if (resource == "ChannelList") r.body = channelList().dump();
   else if (resource == "ProgramList") r.body = paginate(programList(), header, r.extraHeader).dump();
   else if (resource == "ChCtrlList") r.body = controllerList().dump();
-  else if (resource == "X-ModuleCatalog") r.body = paginate(moduleCatalog(), header, r.extraHeader).dump();
+  else if ((resource == "X-ModuleList" || resource == "X-ModuleCatalog")) r.body = paginate(moduleCatalog(), header, r.extraHeader).dump();
   else if (resource == "X-Patch") r.body = engine_.patch().toJson().dump();
   else if (resource == "X-ParamValues") r.body = paramValues().dump();
   else return ci::PeReply{404, "", "unknown resource " + resource, {}};
@@ -540,9 +563,10 @@ ci::PeReply Instrument::get(const std::string& resource, const Json& header) {
 }
 
 ci::PeReply Instrument::set(const std::string& resource, const Json& header, const std::string& body) {
-  (void)header;
+  const bool partial = header["setPartial"].asBool();
   std::string err;
   if (resource == "X-Patch") {
+    if (partial) return ci::PeReply{405, "", "partial Set is not supported", {}};
     const Json j = Json::parse(body, &err);
     if (!err.empty() || !j.isObject()) return ci::PeReply{400, "", "body is not a JSON object", {}};
     std::vector<std::string> problems;
@@ -566,6 +590,8 @@ ci::PeReply Instrument::set(const std::string& resource, const Json& header, con
     };
     std::vector<Change> changes;
     for (const auto& kv : j.members()) {
+      if (partial && (kv.first.empty() || kv.first.front() != '/'))
+        return ci::PeReply{400, "", "partial Set requires JSON Pointers", {}};
       const std::string key = pointerKey(kv.first);
       if (!kv.second.isNumber() && !kv.second.isBool()) return ci::PeReply{400, "", "value of " + key + " is not a number", {}};
       const float v = float(kv.second.asNumber());
@@ -588,7 +614,7 @@ ci::PeReply Instrument::set(const std::string& resource, const Json& header, con
     return ci::PeReply{};
   }
   if (resource == "ResourceList" || resource == "DeviceInfo" || resource == "ChannelList" || resource == "ProgramList" ||
-      resource == "ChCtrlList" || resource == "X-ModuleCatalog")
+      resource == "ChCtrlList" || (resource == "X-ModuleList" || resource == "X-ModuleCatalog"))
     return ci::PeReply{405, "", resource + " is read-only", {}};
   return ci::PeReply{404, "", "unknown resource " + resource, {}};
 }

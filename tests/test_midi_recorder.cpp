@@ -325,3 +325,36 @@ TEST(recorder_keeps_repeated_command_controllers) {
   CHECK(take != nullptr);
   if (take) CHECK(take->events.size() == 11);
 }
+
+TEST(instrument_records_relative_controllers_as_resolved_absolute_values) {
+  Instrument inst;
+  inst.prepare(48000, 64);
+  float left[64]{}, right[64]{};
+  inst.engine().process(left, right, 64);
+  inst.recorder().start();
+  inst.receiveUmp(m2Controller(false, 3, 1, 0, 0x80000000, 2));
+  // The small repeated steps must survive even when a float cannot show them.
+  inst.receiveUmp(makeUmp2(m2Head(2, kOpRelAsgCtrl, 3, 1, 0), 1));
+  inst.receiveUmp(makeUmp2(m2Head(2, kOpRelAsgCtrl, 3, 1, 0), 1));
+  inst.receiveUmp(makeUmp2(m2Head(2, kOpRelAsgCtrl, 3, 1, 0), 0x19999997));
+  inst.receiveUmp(makeUmp2(m2Head(2, kOpRelRegCtrl, 3, 0, 0), 1u << 25));
+  inst.receiveUmp(makeUmp2(m2Head(2, kOpRelRegCtrl, 3, 0, 127), 1u << 25));
+  inst.engine().process(left, right, 64);
+  auto clip = inst.stopRecording();
+  CHECK(clip != nullptr);
+  if (!clip) return;
+  CHECK(clip->events.size() == 5);
+  if (clip->events.size() != 5) return;
+  CHECK(countOpcode(*clip, 4, kOpRelAsgCtrl) == 0);
+  CHECK(countOpcode(*clip, 4, kOpRelRegCtrl) == 0);
+  CHECK(countOpcode(*clip, 4, kOpAsgCtrl) == 4);
+  CHECK(clip->events[1].packet.w[1] == 0x80000001u);
+  CHECK(clip->events[2].packet.w[1] == 0x80000002u);
+  CHECK(clip->events[3].packet.w[1] == 0x99999999u);
+  CHECK(umpGroup(clip->events[3].packet) == 2);
+  CHECK(umpChannel(clip->events[3].packet) == 3);
+  CHECK(umpStatus(clip->events[4].packet) == kOpRegCtrl);
+  CHECK(std::abs(inst.engine().macro(0) - 0.6f) < 1e-6f);
+  CHECK(applyRelativeController(1, 0xfffffffeu) == 0);
+  CHECK(applyRelativeController(0xfffffffeu, 2) == 0xffffffffu);
+}

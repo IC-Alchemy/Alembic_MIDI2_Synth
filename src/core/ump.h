@@ -143,6 +143,19 @@ inline uint32_t scale14To32(uint16_t v14) {
   return shifted | (rep << 5) | (rep >> 8);
 }
 
+// Delta is a signed two’s-complement word in the matching absolute controller's units.
+inline uint32_t applyRelativeController(uint32_t current, uint32_t delta) {
+  const int64_t signedDelta = int64_t(delta) - ((delta & 0x80000000u) ? (int64_t(1) << 32) : 0);
+  const int64_t next = int64_t(current) + signedDelta;
+  if (next < 0) return 0;
+  if (next > 0xFFFFFFFFll) return 0xFFFFFFFFu;
+  return uint32_t(next);
+}
+
+inline bool isChannelParameterController(const Ump& p) {
+  return umpMt(p) == 4 && umpStatus(p) >= kOpRegCtrl && umpStatus(p) <= kOpRelAsgCtrl;
+}
+
 inline float unit32(uint32_t v) { return float(double(v) / 4294967295.0); }
 inline float unit16(uint16_t v) { return float(v) / 65535.0f; }
 inline float bipolar32(uint32_t v) {  // 0x80000000 = 0
