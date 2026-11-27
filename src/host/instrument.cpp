@@ -266,6 +266,7 @@ void Instrument::loadPatch(const Patch& p) { load(p, -1); }
 void Instrument::load(const Patch& p, int program) {
   engine_.loadPatch(p);
   program_ = program;
+  ++patchLoadRevision_;
   channelDirty_ = true;
   notifyChanges(true);
 }

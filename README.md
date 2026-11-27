@@ -139,16 +139,20 @@ The window has pages along the top; F2 to F9 switch between them.
 - **Patching (Patch page):** click a module in the left column to add it; it
   arrives with the note cabled in. Audio goes in on the left and out on the
   right. Modulation, gate and pitch go in at the top and out at the bottom.
-  Drag from an output jack to an input jack. The **Amount** control just
-  inside each modulation jack scales or inverts the signal. A cable to a
-  parameter jack adds modulation to that parameter's knob value. Drag a
-  patched input to move or remove its
+  Drag from an output jack to an input jack. The bipolar **Amount** knob just
+  inside each modulation jack starts at zero (12 o'clock) on an unconfigured
+  socket. Drag up or down to adjust the amount, and double-click to reset to
+  zero. The pointer turns left for negative and right for positive. A cable
+  to a parameter jack applies the signed modulation
+  to that parameter's knob value. Drag a patched input to move or remove its
   cable; right-click a cable to delete it; select a cable or module and press
   Delete. Drop a cable on a parameter in the inspector to make a modulation
   route (depth starts at 25%). Note In feeds voice modules; Last Note gives
   global modules (a sequencer, a drone) the newest note.
 - **Canvas:** right-drag to pan, wheel to zoom, **Tidy** lays modules out
-  by signal flow, **Fit** frames the patch.
+  by signal flow, **Fit** frames the patch. Click a module to select it, then
+  click it again to zoom in and reveal its Play controls alongside the Amount
+  knobs. Click outside the module or press Esc to restore the canvas view.
 - **Playing:** the on-screen keyboard sends MIDI 2.0: where you press sets
   velocity, dragging up adds per-note pressure and sideways bends that note
   only. PC keys A W S E D F T G Y H U J K play an octave, Z and X shift it.
