@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -34,10 +35,31 @@ class MidiRecorder {
   void snapshot(MidiClip& live, uint64_t nowMicros);
 
  private:
+  // All of these are guarded by mutex_ (the flags are also atomic for readers).
+  // Inserts `seconds`/`p` in time order, scanning back from the end.
+  void insertLocked(double seconds, const Ump& p);
+  // Tracks held notes and channel/per-note controller values; returns false
+  // when the message repeats the last recorded value and must be dropped.
+  bool acceptLocked(const Ump& p);
+  void forgetNoteLocked(uint8_t group, uint8_t channel, uint8_t pitch);
+  double elapsedLocked(uint64_t nowMicros) const;
+
   std::size_t maxEvents_;
   std::atomic<bool> recording_{false};
   std::atomic<bool> full_{false};
   mutable std::mutex mutex_;
+
+  MidiClip take_;
+  bool haveFirst_ = false;
+  uint64_t firstMicros_ = 0;
+  // Last recorded value per controller key (see midi_recorder.cpp).
+  std::map<uint64_t, uint32_t> lastValue_;
+  // Open notes: packed (MT, group, channel, pitch) -> count.
+  std::map<uint32_t, uint32_t> held_;
+  // Lowest index inserted before the last snapshot (SIZE_MAX if none).
+  std::size_t lowestInsert_ = ~std::size_t(0);
+  bool rebuilt_ = false;
+  uint64_t lastRebuildMicros_ = 0;
 };
 
 }  // namespace alembic
