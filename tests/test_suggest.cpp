@@ -125,6 +125,37 @@ TEST(suggest_note_gate_offers_envelopes) {
   CHECK_MSG(!s.empty() && s[0].def->category == "Envelopes" && s[0].port == "gate", "%s", list(s, 3).c_str());
 }
 
+// Modulation routes in the presets count as cables into parameter sockets.
+bool isModulator(const ModuleDef& d) {
+  return d.category == "Envelopes" || d.category == "Modulation" || d.type == "io.macros";
+}
+
+TEST(suggest_filter_cutoff_socket_offers_modulators) {
+  int checked = 0;
+  for (const auto& d : moduleRegistry()) {
+    if (d.category != "Filters" || d.paramIndex("cutoff") < 0) continue;
+    ++checked;
+    const std::string port = paramPortKey("cutoff");
+    const auto s = suggestModules(d.type, port, false);
+    CHECK_MSG(inTop(s, 3, isModulator), "%s.%s top 3: %s", d.type.c_str(), port.c_str(), list(s, 3).c_str());
+  }
+  CHECK(checked > 2);
+}
+
+TEST(suggest_macro_output_patches_parameters) {
+  const auto s = suggestModules("io.macros", "m1", true);
+  CHECK_MSG(inTop(s, 3, isFilter), "%s", list(s, 3).c_str());
+  for (size_t i = 0; i < s.size() && i < 3; ++i) {
+    const int in = s[i].def->inputIndex(s[i].port);
+    CHECK_MSG(in >= 0 && s[i].def->inputs[size_t(in)].paramIndex >= 0, "%s", list(s, 3).c_str());
+  }
+}
+
+TEST(suggest_lfo_output_puts_a_filter_on_top) {
+  const auto s = suggestModules("mod.lfo", "out", true);
+  CHECK_MSG(inTop(s, 3, isFilter), "%s", list(s, 3).c_str());
+}
+
 TEST(suggest_leaves_out_singletons_in_patch) {
   Patch p;
   p.modules.push_back({"note", "io.note"});
@@ -163,6 +194,9 @@ TEST(suggest_dump) {
   dump("mod.lfo", "out", true);
   dump("filt.svf", "in", false);
   dump("io.note", "gate", true);
+  dump("io.macros", "m1", true);
+  dump("filt.svf", "param:cutoff", false);
+  dump("filt.ladder", "param:cutoff", false);
 }
 
 TEST(suggest_dump_sources) {
