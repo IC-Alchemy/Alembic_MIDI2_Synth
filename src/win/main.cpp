@@ -7,6 +7,7 @@
 //               [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
 //               [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
 //   Alembic.exe --clip performance.midi2
+//   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in the Clip Player)
 //
 // Settings (devices, preset, intonation) live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
@@ -41,6 +42,12 @@ std::filesystem::path appDataDir() {
   if (path) CoTaskMemFree(path);
   if (dir.empty()) dir = std::filesystem::temp_directory_path();
   return dir / L"Alembic";
+}
+
+bool isMidiFileArg(const std::wstring& arg) {
+  const std::wstring ext = std::filesystem::path(arg).extension().wstring();
+  return _wcsicmp(ext.c_str(), L".midi2") == 0 || _wcsicmp(ext.c_str(), L".mid") == 0 ||
+         _wcsicmp(ext.c_str(), L".midi") == 0;
 }
 
 struct Settings {
@@ -144,7 +151,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         presetArg = narrow(argv[++i]);
       } else if (a == L"--clip" && more) {
         clipPath = argv[++i];
-      } else if (!a.empty() && a.front() != L'-' && _wcsicmp(std::filesystem::path(a).extension().c_str(), L".midi2") == 0) {
+      } else if (!a.empty() && a.front() != L'-' && isMidiFileArg(a)) {
         clipPath = a;
       } else if (a == L"--select" && more) {
         test.select = narrow(argv[++i]);
@@ -172,6 +179,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
   Instrument inst;
   inst.presets().loadUserFolder(dir / L"Presets");
+  // Recording timestamps share the MIDI backends' QPC microsecond base.
+  inst.setClock([] { return nowMicros(); });
 
   // ---- audio ----
   MidiClipPlayer clip;
@@ -256,6 +265,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   sv.midi = midiOk ? &midi : nullptr;
   sv.audio = noAudio ? nullptr : &audio;
   sv.clip = &clip;
+  sv.recordingsDir = dir / L"Recordings";
   sv.offlineAudio = noAudio;
   sv.audioId = settings.audioId;
   sv.midiId = settings.midiId;
