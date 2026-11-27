@@ -16,6 +16,7 @@
 // The window runs on the control thread: it calls Instrument::tick() every
 // frame, which is also where MIDI-CI replies are sent.
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -37,6 +38,8 @@ struct AppServices {
   MidiIo* midi = nullptr;   // may be null (no MIDI)
   AudioOut* audio = nullptr;  // may be null (no audio)
   MidiClipPlayer* clip = nullptr;
+  // Where finished takes are saved (%APPDATA%\Alembic\Recordings).
+  std::filesystem::path recordingsDir;
   // Switch devices; main stops/starts audio and saves the choice.
   std::function<bool(const std::wstring& id, std::wstring* error)> switchAudio;
   std::function<bool(const std::wstring& id, std::wstring* error)> switchMidi;

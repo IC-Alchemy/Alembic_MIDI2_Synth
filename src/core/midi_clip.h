@@ -31,4 +31,9 @@ struct MidiClip {
 // and the End of Clip delta. On failure, the previous clip is preserved.
 bool parseMidiClip(const uint8_t* data, std::size_t size, MidiClip& clip, std::string& error);
 
+// Rebuilds notes and longestNote from events (notes keyed by group, channel and
+// pitch, paired first-in first-out; CC 120/123 end every note on that channel)
+// and sets duration. Notes still open close at `duration`.
+void finishMidiClip(MidiClip& clip, double duration);
+
 }  // namespace alembic

@@ -259,7 +259,7 @@ void FrontPanel::drawPageStrip(Rect r) {
                                                L"Scale and pad settings over MIDI-CI",
                                                L"Alembic's MIDI-CI responder and the devices it found",
                                                L"Modules, cables and routes as a graph",
-                                               L"Open a MIDI 2.0 Clip File and follow the performance"};
+                                               L"Open or record a MIDI file and follow the performance"};
     static_assert(std::size(hints) == PageCount);
     gfx.text(hints[page_], row, Font::Small, th::faint, HA::R);
   }
