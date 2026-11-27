@@ -126,3 +126,17 @@ TEST(midi_clip_rejects_malformed_data_without_replacing_clip) {
   CHECK(clip.duration == 0);
   CHECK(error.empty());
 }
+
+TEST(midi_clip_finish_rebuilds_notes_from_events) {
+  MidiClip clip;
+  clip.events = {{0.0, m2NoteOn(0, 60, 0x8000)}, {0.5, m2NoteOn(1, 62, 0x4000, 0, 0, 3)},
+                 {1.0, m2NoteOff(0, 60)}};
+  clip.notes.push_back({9, 9, 1, 0, 0, 0});  // stale, must be replaced
+  finishMidiClip(clip, 2.0);
+  CHECK(clip.notes.size() == 2);
+  if (clip.notes.size() == 2) {
+    CHECK(clip.notes[0].pitch == 60 && closeTo(clip.notes[0].end, 1.0));
+    CHECK(clip.notes[1].group == 3 && closeTo(clip.notes[1].end, 2.0));
+  }
+  CHECK(closeTo(clip.duration, 2.0) && closeTo(clip.longestNote, 1.5));
+}

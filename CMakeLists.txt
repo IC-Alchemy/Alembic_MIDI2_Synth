@@ -64,6 +64,8 @@ add_library(alembic_core STATIC
   src/core/json.cpp
   src/core/midi_clip.cpp
   src/core/midi_clip_player.cpp
+  src/core/midi_file.cpp
+  src/core/midi_recorder.cpp
   src/core/module.cpp
   src/core/modules_filters.cpp
   src/core/modules_fx.cpp
@@ -104,6 +106,8 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_intonation.cpp
     tests/test_suggest.cpp
     tests/test_midi_clip.cpp
+    tests/test_midi_file.cpp
+    tests/test_midi_recorder.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
