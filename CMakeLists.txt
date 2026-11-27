@@ -62,6 +62,8 @@ add_library(alembic_core STATIC
   src/core/engine.cpp
   src/core/intonation.cpp
   src/core/json.cpp
+  src/core/midi_clip.cpp
+  src/core/midi_clip_player.cpp
   src/core/module.cpp
   src/core/modules_filters.cpp
   src/core/modules_fx.cpp
@@ -101,6 +103,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_threads.cpp
     tests/test_intonation.cpp
     tests/test_suggest.cpp
+    tests/test_midi_clip.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
@@ -210,6 +213,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
   add_executable(Alembic WIN32
     src/win/main.cpp
     src/win/app_window.cpp
+    src/win/clip_visuals.cpp
     src/win/front_panel.cpp
     src/win/ui.cpp
     src/win/gfx.cpp

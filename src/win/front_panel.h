@@ -46,7 +46,7 @@ struct FrontHost {
 
 class FrontPanel {
  public:
-  enum Page { Play, Expression, Mod, Fx, Intonation, Launchpad, Ci, PatchPage, PageCount };
+  enum Page { Play, Expression, Mod, Fx, Intonation, Launchpad, Ci, PatchPage, Clip, PageCount };
   static const wchar_t* pageName(int page);
   static int pageFromName(const std::wstring& name);  // -1 if unknown
 

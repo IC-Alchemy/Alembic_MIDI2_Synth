@@ -64,7 +64,7 @@ See [tests/README.md](tests/README.md) for sanitizer builds and the MIDI2Sound i
 
 ## Using it
 
-The top navigation bar switches between pages (also mapped to F2–F9):
+The top navigation bar switches between pages (also mapped to F2–F10):
 
 | Page | Function |
 |---|---|
@@ -76,12 +76,14 @@ The top navigation bar switches between pages (also mapped to F2–F9):
 | **Launchpad** | Bidirectional MIDI-CI control over a Launchpad Pro MIDI 2.0's scale (root, scale, octave, layout) and pad settings (velocity, pressure mode/threshold, smoothing, channel) |
 | **MIDI-CI** | Status of Alembic's responder, discovered devices with their exposed resources, and a live MIDI-CI message log |
 | **Patch** | Node-based canvas showing all modules, cables, and modulation routes for manual patching |
+| **Clip Player** | Open a `.midi2` MIDI Clip File and follow it on a grand staff, piano roll, pitch-class wheel, and expression plot |
 
 - **Knobs and modulation:** A knob with active modulation routes displays a purple ring: the faint arc shows the full modulation range, while the bright arc and dot show the current value. Right-click a knob to assign a modulation source (or create a new LFO) or remove existing routes. Alternatively, select a source on the Expression or Mod page, click **Assign by clicking knobs**, and click target knobs on any page (drag up/down on a knob to set depth). Press Esc or Done to exit assignment mode.
 - **Presets:** Select via the top-left dropdown or MIDI Program Change. **Save** (Ctrl+S) writes patches to `%APPDATA%\Alembic\Presets` as `<name>.alembic.json`; user presets are listed after the factory presets.
 - **Patching (Patch page):** Click a module in the left sidebar to add it to the canvas with note inputs pre-wired. Audio flows left-to-right (inputs on the left, outputs on the right); modulation, gate, and pitch flow top-to-bottom. Drag from an output jack to an input jack to connect. The **Amount** control inside each modulation input scales or inverts the incoming signal. Patching a cable to a parameter jack sums its modulation with the knob's base value. Drag a patched input to move or unplug it, right-click a cable to delete it, or select a cable/module and press Delete. Dropping a cable onto a parameter in the inspector creates a modulation route (defaulting to 25% depth). **Note In** feeds polyphonic voice modules; **Last Note** feeds the most recent note to global modules (such as sequencers or drones).
 - **Canvas navigation:** Right-drag to pan, scroll wheel to zoom, **Tidy** to auto-arrange modules by signal flow, and **Fit** to frame the entire patch.
 - **Playing:** The on-screen keyboard outputs MIDI 2.0: vertical click position sets velocity, dragging vertically adds per-note pressure, and dragging horizontally bends that specific note. Computer keys `A W S E D F T G Y H U J K` play one octave; `Z` and `X` shift octaves.
+- **MIDI clips** open with **Ctrl+O**. Press **Space** on the Clip Player page to play or pause, click or drag the timeline to seek, and use **Stop** to return to the beginning. The staff, piano roll, and expression plot show four seconds on either side of the playhead. Clips sound through the selected Alembic patch. Embedded Program Change and SysEx messages are skipped. Seeking re-triggers notes held at the destination.
 - **Macros:** 32 knobs arranged in four banks of eight. The active hardware-controlled bank is highlighted. With the macro knob profile enabled, CC 16–23 control the current bank and CC 24 cycles through banks. Knobs use pickup behavior (remaining dimmed until the hardware controller reaches the stored value). Right-click a macro to map it using click-to-assign mode.
 - **Launchpad:** Select the Launchpad (or All inputs) in the MIDI menu. Alembic broadcasts MIDI-CI Discovery to all open bidirectional ports and populates the Launchpad page once the firmware responds. Click **Find devices** to re-scan.
 - **Intonation:** Changing the tuning resets the scale to that tuning's default if the previous scale is unavailable. Standard MIDI notes map to the active pitches: in 12-tone tunings, keys retain their standard note names with adjusted pitches; in non-12-tone tunings, consecutive keys map to consecutive scale degrees starting from the tonic (MIDI note 60 + tonic). MIDI 2.0 notes carrying explicit pitch attributes (such as from the Launchpad over USB) preserve their incoming pitch. When **Link to Launchpad** is enabled, Alembic adopts the Launchpad's settings upon connection and syncs subsequent changes in both directions; enabling the link pushes Alembic's current settings to the hardware. Tuning and link states are saved in `settings.json`.
@@ -92,7 +94,8 @@ Command-line flags:
     Alembic.exe --no-audio --no-midi      runs the editor standalone (renders audio internally)
     Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
                 [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
-                [--page play|expression|mod|fx|intonation|launchpad|ci|patch]
+                [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
+    Alembic.exe --clip performance.midi2
 
 Set `ALEMBIC_FORCE_WINMM=1` to bypass Windows MIDI Services.
 
