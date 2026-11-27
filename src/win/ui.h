@@ -135,6 +135,7 @@ class Ui {
   void openMenu(uint64_t owner, const Rect& anchor, std::vector<std::wstring> items, int checked = -1);
   int menuResult(uint64_t owner);
   bool menuOpen(uint64_t owner) const { return popupOpen_ && popup_.owner == owner; }
+  bool dismissPopup();
   // The visible area; popups are kept inside it.
   Rect screen{0, 0, 1e6f, 1e6f};
 
