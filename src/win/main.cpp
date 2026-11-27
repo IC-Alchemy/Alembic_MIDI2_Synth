@@ -5,7 +5,8 @@
 //   Alembic.exe --no-audio --no-midi  editor only (the window renders the engine)
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 //               [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
-//               [--page play|expression|mod|fx|intonation|launchpad|ci|patch]
+//               [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
+//   Alembic.exe --clip performance.midi2
 //
 // Settings (devices, preset, intonation) live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
@@ -21,6 +22,7 @@
 #include <sstream>
 #include <vector>
 
+#include "core/midi_clip_player.h"
 #include "host/instrument.h"
 #include "win/app_window.h"
 #include "win/audio_out.h"
@@ -90,13 +92,14 @@ struct Settings {
 // Audio thread: the engine renders planar stereo; the device wants interleaved.
 struct Renderer {
   Instrument* inst = nullptr;
+  MidiClipPlayer* clip = nullptr;
   std::vector<float> l, r;
 
   void render(float* out, int frames, int channels) {
     int done = 0;
     while (done < frames) {
       const int n = std::min<int>(frames - done, int(l.size()));
-      inst->engine().process(l.data(), r.data(), n);
+      inst->engine().process(l.data(), r.data(), n, clip);
       float* o = out + size_t(done) * size_t(channels);
       for (int i = 0; i < n; ++i) {
         if (channels == 1) {
@@ -120,6 +123,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   UiTestOptions test;
   bool noAudio = false, noMidi = false;
   std::string presetArg;
+  std::wstring clipPath;
   {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -138,6 +142,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         }
       } else if (a == L"--preset" && more) {
         presetArg = narrow(argv[++i]);
+      } else if (a == L"--clip" && more) {
+        clipPath = argv[++i];
+      } else if (!a.empty() && a.front() != L'-' && _wcsicmp(std::filesystem::path(a).extension().c_str(), L".midi2") == 0) {
+        clipPath = a;
       } else if (a == L"--select" && more) {
         test.select = narrow(argv[++i]);
       } else if (a == L"--tab" && more) {
@@ -166,9 +174,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   inst.presets().loadUserFolder(dir / L"Presets");
 
   // ---- audio ----
-  AudioOut audio;
+  MidiClipPlayer clip;
   Renderer renderer;
+  AudioOut audio;
   renderer.inst = &inst;
+  renderer.clip = &clip;
   std::wstring startup;
   auto openAudio = [&](const std::wstring& id, std::wstring* error) -> bool {
     audio.stop();
@@ -181,11 +191,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     }
     if (!ok) {
       inst.prepare(48000, 1024);
+      if (clip.playing()) clip.seek(clip.position());
       if (error) *error = err;
       return false;
     }
     const int maxFrames = std::max(audio.maxFrames(), 256);
     inst.prepare(audio.sampleRate(), maxFrames);
+    if (clip.playing()) clip.seek(clip.position());
     renderer.l.assign(size_t(maxFrames), 0.f);
     renderer.r.assign(size_t(maxFrames), 0.f);
     if (!audio.start([&](float* out, int frames, int channels) { renderer.render(out, frames, channels); }, &err)) {
@@ -243,6 +255,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   sv.inst = &inst;
   sv.midi = midiOk ? &midi : nullptr;
   sv.audio = noAudio ? nullptr : &audio;
+  sv.clip = &clip;
   sv.offlineAudio = noAudio;
   sv.audioId = settings.audioId;
   sv.midiId = settings.midiId;
@@ -262,7 +275,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   };
 
   AppWindow window(std::move(sv));
-  if (!window.create(instance, showCommand, test)) {
+  if (!window.create(instance, showCommand, test, clipPath)) {
     MessageBoxW(nullptr, L"Alembic couldn't create its window (Direct2D unavailable?).", L"Alembic", MB_ICONERROR);
     return 1;
   }

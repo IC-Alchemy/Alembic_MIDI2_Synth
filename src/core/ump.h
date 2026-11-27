@@ -10,13 +10,14 @@
 
 namespace alembic {
 
-// Source index for packets made by the UI (on-screen keyboard, test tools).
+// Reserved source indexes for the on-screen keyboard and file playback.
 inline constexpr uint16_t kSourceUi = 0xFFFF;
+inline constexpr uint16_t kSourceMidiClip = 0xFFFE;
 
 struct Ump {
   uint32_t w[4] = {};
   uint8_t words = 1;      // 1..4, matches the message type
-  uint16_t source = 0;    // endpoint index, or kSourceUi
+  uint16_t source = 0;    // endpoint index or a reserved internal source
   uint64_t timeMicros = 0;
 };
 
