@@ -5,6 +5,7 @@
 #include "win/app_window.h"
 
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <wincodec.h>
 #include <windowsx.h>
 
@@ -13,15 +14,20 @@
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 
 #include "core/module.h"
+#include "core/midi_clip_player.h"
 #include "core/patch.h"
 #include "core/patch_layout.h"
 #include "host/instrument.h"
 #include "host/module_suggest.h"
 #include "win/audio_out.h"
+#include "win/clip_visuals.h"
 #include "win/front_panel.h"
 #include "win/gfx.h"
 #include "win/midi_io.h"
@@ -48,6 +54,14 @@ std::wstring fmt(const wchar_t* f, double v) {
   wchar_t b[64];
   std::swprintf(b, 64, f, v);
   return b;
+}
+
+std::wstring clipTime(double seconds) {
+  const auto millis = static_cast<unsigned long long>(std::max(0.0, seconds) * 1000);
+  wchar_t text[40];
+  std::swprintf(text, std::size(text), L"%llu:%02llu.%01llu", millis / 60000, (millis / 1000) % 60,
+                (millis / 100) % 10);
+  return text;
 }
 
 Color kindColor(PortKind k) {
@@ -348,6 +362,8 @@ struct AppWindow::Impl {
 
   // Offline audio (screenshot mode / no device).
   std::vector<float> offL, offR;
+  std::wstring clipName, clipError;
+  bool pickClipRequested = false;
 
   // Every page but Patch.
   std::unique_ptr<FrontPanel> front;
@@ -431,13 +447,14 @@ struct AppWindow::Impl {
     ui.time = now;
 
     inst.tick();
+    sv.clip->collectGarbage();
     // No audio thread (screenshot mode, or the device is stopped or lost):
     // render here so MIDI, meters and MIDI-CI keep working.
     if (sv.offlineAudio || !sv.audio || !sv.audio->status().running) {
       const int frames = int(std::lround(engine().sampleRate() * ui.dt));
       offL.resize(size_t(std::max(frames, 1)));
       offR.resize(offL.size());
-      engine().process(offL.data(), offR.data(), int(offL.size()));
+      engine().process(offL.data(), offR.data(), int(offL.size()), sv.clip);
     }
     if (now - devicesAt > 4.0) refreshDevices(now);
 
@@ -483,6 +500,11 @@ struct AppWindow::Impl {
 
   void render() {
     if (!hwnd || !createTarget()) return;
+    if (pickClipRequested) {
+      pickClipRequested = false;
+      openClip();
+      if (!hwnd || !createTarget()) return;
+    }
     update();
     const D2D1_SIZE_F sz = rt->GetSize();
     const HRESULT hr = drawAll(rt.Get(), brush.Get(), sz.width, sz.height, false);
@@ -550,7 +572,9 @@ struct AppWindow::Impl {
     Rect all{0, 0, Wd, Hd};
     Rect top = cutTop(all, kTopH);
     Rect strip = cutTop(all, kStripH);
-    Rect bottom = cutBottom(all, kBottomH);
+    const bool clipPage = front->page() == FrontPanel::Clip;
+    Rect bottom;
+    if (!clipPage) bottom = cutBottom(all, kBottomH);
     chooserPreInput();
     if (front->page() == FrontPanel::PatchPage) {
       Rect left = cutLeft(all, kPaletteW);
@@ -566,12 +590,131 @@ struct AppWindow::Impl {
     } else {
       if (drag != Drag::None) drag = Drag::None;
       panButton = PanButton::None;
-      front->drawPage(all);
+      if (clipPage) drawClipPage(all);
+      else front->drawPage(all);
     }
-    drawBottom(bottom);
+    if (!clipPage) drawBottom(bottom);
     front->drawPageStrip(strip);
     drawTopBar(top);  // last: its drop-downs open over everything
     drawToast(all);
+  }
+
+  void loadClip(const std::filesystem::path& path) {
+    front->setPage(FrontPanel::Clip);
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto end = in.tellg();
+    if (end < 0) {
+      clipError = L"Couldn’t open " + path.filename().wstring();
+      return;
+    }
+    if (static_cast<uintmax_t>(static_cast<std::streamoff>(end)) > std::numeric_limits<size_t>::max()) {
+      clipError = L"This clip is too large to open.";
+      return;
+    }
+    try {
+      std::vector<uint8_t> bytes(static_cast<size_t>(end));
+      in.seekg(0);
+      if (!bytes.empty() && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        clipError = L"Couldn’t read " + path.filename().wstring();
+        return;
+      }
+      auto clip = std::make_shared<MidiClip>();
+      std::string error;
+      if (!parseMidiClip(bytes.data(), bytes.size(), *clip, error)) {
+        clipError = path.filename().wstring() + L"  ·  " + W(error);
+        return;
+      }
+      auto name = path.filename().wstring();
+      sv.clip->load(std::move(clip));
+      clipName.swap(name);
+      clipError.clear();
+    } catch (const std::bad_alloc&) {
+      clipError = L"There isn’t enough memory to open this clip.";
+    } catch (const std::length_error&) {
+      clipError = L"This clip is too large to open.";
+    }
+  }
+
+  void openClip() {
+    front->setPage(FrontPanel::Clip);
+    ComPtr<IFileOpenDialog> dialog;
+    const auto failed = [this] { clipError = L"Couldn’t open the MIDI Clip file picker."; };
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+      failed();
+      return;
+    }
+    const COMDLG_FILTERSPEC filters[] = {{L"MIDI 2.0 Clip Files (*.midi2)", L"*.midi2"}, {L"All files", L"*.*"}};
+    dialog->SetTitle(L"Open MIDI 2.0 Clip");
+    dialog->SetFileTypes(UINT(std::size(filters)), filters);
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options)))
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    const HRESULT shown = dialog->Show(hwnd);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    ComPtr<IShellItem> item;
+    PWSTR file = nullptr;
+    if (FAILED(shown) || FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &file))) {
+      failed();
+      return;
+    }
+    std::filesystem::path path(file);
+    CoTaskMemFree(file);
+    loadClip(path);
+  }
+
+  void drawClipPage(Rect bounds) {
+    gfx.fill(bounds, th::bg);
+    Rect body = bounds.inset(14, 12);
+    Rect header = cutTop(body, 68, 10);
+    gfx.fillRound(header, 6, th::panel);
+    gfx.strokeRound(header, 6, th::border);
+    Rect controls = header.inset(10, 10);
+    Rect buttons = cutTop(controls, 26, 5);
+    if (ui.button(id("clip-open"), cutLeft(buttons, 112, 8), L"Open MIDI 2.0", true)) pickClipRequested = true;
+
+    const MidiClip* clip = sv.clip->clip();
+    const bool playing = sv.clip->playing();
+    if (ui.button(id("clip-play"), cutLeft(buttons, 70, 5), playing ? L"Pause" : L"Play", false, clip != nullptr))
+      sv.clip->toggle();
+    if (ui.button(id("clip-stop"), cutLeft(buttons, 52, 12), L"Stop", false, clip != nullptr)) sv.clip->stop();
+    gfx.text(clip ? clipName : L"MIDI 2.0 Clip File", buttons, Font::Bold, th::text);
+
+    double position = sv.clip->position();
+    if (clip) {
+      Rect caption = cutRight(controls, 122, 8);
+      const uint64_t seek = id("clip-seek");
+      const bool hot = ui.hit(seek, controls);
+      if (clip->duration > 0) {
+        if (hot) ui.cursor = IDC_HAND;
+        ui.pressedOn(seek);
+        if (ui.isActive(seek) && (ui.in.down || ui.in.released)) {
+          position = clip->duration * double(std::clamp((ui.in.mx - controls.x) / controls.w, 0.f, 1.f));
+          if (ui.in.released) sv.clip->seek(position);
+        }
+      }
+      const float w = clip->duration > 0 ? controls.w * float(position / clip->duration) : 0.f;
+      const Rect line{controls.x, controls.cy() - 2, controls.w, 4};
+      gfx.fillRound(line, 2, th::border);
+      if (w > 0) gfx.fillRound({line.x, line.y, w, line.h}, 2, th::copper);
+      gfx.fillCircle(line.x + w, controls.cy(), hot ? 5.f : 4.f, th::copper);
+      gfx.text(clipTime(position) + L" / " + clipTime(clip->duration), caption, Font::MonoSmall, th::dim, HA::R);
+    } else {
+      gfx.text(L"Ctrl+O opens a .midi2 file", controls, Font::Small, th::dim);
+    }
+    if (!clipError.empty()) {
+      Rect error = cutTop(body, 28, 8);
+      gfx.fillRound(error, 4, alpha(th::bad, 0.10f));
+      gfx.text(clipError, error.inset(10, 0), Font::Normal, th::bad);
+    }
+    if (clip) {
+      drawClipVisuals(ui, body, *clip, position);
+    } else {
+      gfx.fillRound(body, 6, th::panel);
+      gfx.strokeRound(body, 6, th::border);
+      gfx.text(L"Open a MIDI 2.0 clip", {body.x, body.cy() - 29, body.w, 30}, Font::Big, th::text, HA::C);
+      gfx.text(L"Follow the notes, harmony, and expression as the clip plays.",
+               {body.x, body.cy() + 3, body.w, 23}, Font::Normal, th::dim, HA::C);
+    }
   }
 
   // ---------------------------------------------------------------- top bar
@@ -620,6 +763,7 @@ struct AppWindow::Impl {
     const float core = 68 + 180, pickers = 310;
     const bool showMeter = row.w >= core + pickers + 102, showStats = row.w >= core + pickers + 102 + 142;
     if (ui.button(id("panic"), cutRight(row, 60, 8), L"Panic")) {
+      sv.clip->stop();
       engine().command(Command{CommandType::Panic, 0, 0});
       say(L"All notes off, every module reset");
     }
@@ -2463,6 +2607,14 @@ struct AppWindow::Impl {
       return true;
     }
     const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+    if (ctrl && wp == 'O') {
+      if (!(lp & (1 << 30))) pickClipRequested = true;
+      return true;
+    }
+    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE) {
+      if (!(lp & (1 << 30))) sv.clip->toggle();
+      return true;
+    }
     if (ctrl && wp == 'S') {
       savePreset();
       return true;
@@ -2632,6 +2784,9 @@ struct AppWindow::Impl {
         ui.in.ctrl = GetKeyState(VK_CONTROL) < 0;
         if (keyDown(wp, lp)) return 0;
         break;
+      case WM_SYSKEYDOWN:
+        if (inputOk && wp == VK_F10 && !(lp & (1 << 29)) && keyDown(wp, lp)) return 0;
+        break;
       case WM_CHAR:
         if (!edit.active && chooser.open) {
           chooserChar(wchar_t(wp));
@@ -2694,7 +2849,7 @@ AppWindow::~AppWindow() {
   if (impl_->comInit) CoUninitialize();
 }
 
-bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions& test) {
+bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions& test, const std::wstring& clipPath) {
   Impl& d = *impl_;
   d.comInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
   if (!d.gfx.init()) return false;
@@ -2749,6 +2904,7 @@ bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions&
       for (int n : {48, 55, 60, 64}) d.keyboardNote(n, true);
   }
   if (!d.sv.startupMessage.empty()) d.say(d.sv.startupMessage, 6);
+  if (!clipPath.empty()) d.loadClip(clipPath);
   ShowWindow(hwnd, d.testMode ? SW_SHOWNOACTIVATE : showCommand);
   UpdateWindow(hwnd);
   return true;

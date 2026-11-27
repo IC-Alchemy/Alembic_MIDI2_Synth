@@ -157,7 +157,8 @@ const NoteSrc kCtlSrcs[] = {{"mod", L"Mod wheel"},   {"breath", L"Breath"},  {"e
 
 // ------------------------------------------------------------------ pages
 const wchar_t* FrontPanel::pageName(int p) {
-  static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch"};
+  static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Intonation", L"Launchpad", L"MIDI-CI",
+                               L"Patch", L"Clip Player"};
   return p >= 0 && p < PageCount ? n[p] : L"";
 }
 
@@ -167,7 +168,7 @@ int FrontPanel::pageFromName(const std::wstring& name) {
   for (int p = 0; p < PageCount; ++p) {
     std::wstring n;
     for (wchar_t c : std::wstring(pageName(p))) n += wchar_t(c >= L'A' && c <= L'Z' ? c - L'A' + L'a' : c);
-    if (n == l || (l == L"ci" && p == Ci)) return p;
+    if (n == l || (l == L"ci" && p == Ci) || (l == L"clip" && p == Clip)) return p;
   }
   return -1;
 }
@@ -238,7 +239,7 @@ void FrontPanel::drawPageStrip(Rect r) {
     gfx.text(pageName(p), t, Font::Label, on ? th::text : th::dim, HA::C);
     if (hov) ui.cursor = IDC_HAND;
     if (ui.clickedOn(wid)) page_ = p;
-    if (p == PatchPage && hov) ui.tooltip(L"The node canvas: every module, cable and route (F2..F9 switch pages)");
+    if (p == PatchPage && hov) ui.tooltip(L"The node canvas: every module, cable and route (F2–F10 switch pages)");
   }
   // What the page does, or the armed source.
   if (!armed_.empty()) {
@@ -257,7 +258,8 @@ void FrontPanel::drawPageStrip(Rect r) {
                                                L"Tuning, scales and pitch intervals",
                                                L"Scale and pad settings over MIDI-CI",
                                                L"Alembic's MIDI-CI responder and the devices it found",
-                                               L"Modules, cables and routes as a graph"};
+                                               L"Modules, cables and routes as a graph",
+                                               L"Open a MIDI 2.0 Clip File and follow the performance"};
     static_assert(std::size(hints) == PageCount);
     gfx.text(hints[page_], row, Font::Small, th::faint, HA::R);
   }

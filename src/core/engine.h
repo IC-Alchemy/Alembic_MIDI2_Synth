@@ -32,6 +32,8 @@
 
 namespace alembic {
 
+class MidiClipPlayer;
+
 struct Instance;
 struct Plan;
 
@@ -105,7 +107,7 @@ class Engine {
   bool command(const Command& c) { return commands_.push(c); }
 
   // Audio thread. Writes `frames` samples to left/right (overwrites).
-  void process(float* left, float* right, int frames);
+  void process(float* left, float* right, int frames, MidiClipPlayer* clip = nullptr);
 
   // Status, any thread.
   int activeVoices() const { return activeVoices_.load(std::memory_order_relaxed); }
@@ -148,27 +150,58 @@ class Engine {
   LaneView laneView(int lane) const;
 
  private:
+  friend class MidiClipPlayer;
+  struct MidiAddress {
+    int channel = 0;
+    int clipGroup = -1;  // live input keeps its channel-only addressing
+    bool isClip() const { return clipGroup >= 0; }
+    size_t clipSlot() const { return size_t(clipGroup * 16 + channel); }
+    bool operator==(const MidiAddress& other) const {
+      return channel == other.channel && clipGroup == other.clipGroup;
+    }
+    bool operator!=(const MidiAddress& other) const { return !(*this == other); }
+  };
+  struct StackNote {
+    MidiAddress address;
+    int note = 0;
+    float velocity = 0, pitchOverride = -1;
+  };
+  struct ClipChannel {
+    float bend = 0, bendRange = -1, pressure = 0, timbre = 0.5f;
+    float volume = 1, expression = 1;
+    bool sustain = false;
+  };
   struct Lane;
   void publish(std::shared_ptr<Plan> plan);
   std::shared_ptr<Plan> compile(const Patch& p, const Plan* previous);
   const Instance* viewInstance(const std::string& moduleId) const;
 
   // Audio thread.
-  void processBlock(Plan& plan, float* left, float* right, int frames);
+  void processBlock(Plan& plan, float* left, float* right, int frames, MidiClipPlayer* clip);
   void handleUmp(const Ump& p);
   void handleCommand(const Command& c);
-  void noteOn(int ch, int note, float vel, int attrType, uint16_t attr);
-  void noteOff(int ch, int note, float relVel);
+  void noteOn(MidiAddress address, int note, float vel, int attrType, uint16_t attr);
+  void noteOff(MidiAddress address, int note, float relVel);
+  void queueLaneRelease(Lane& l, float relVel);
   void releaseLane(Lane& l, float relVel);
-  void startLane(Lane& l, int ch, int note, float vel, bool retrigger, bool glide, float pitchOverride);
-  int allocateLane(int ch, int note);
+  void startLane(Lane& l, MidiAddress address, int note, float vel, bool retrigger, bool glide,
+                 float pitchOverride);
+  void restoreMonoNote(Lane& l);
+  int allocateLane(MidiAddress address, int note);
   float lanePitchSemis(const Lane& l) const;
-  void controlChange(int ch, int cc, float v01, uint32_t raw32);
-  void registeredController(int ch, int bank, int index, uint32_t v);
+  float& channelPressure(MidiAddress address);
+  float channelTimbre(MidiAddress address) const;
+  float& channelBend(MidiAddress address);
+  void controlChange(MidiAddress address, int cc, float v01, uint32_t raw32);
+  void clipControlChange(MidiAddress address, int cc, float value);
+  void registeredController(MidiAddress address, int bank, int index, uint32_t v);
   void assignableController(int ch, int bank, int index, uint32_t v, bool relative);
-  void perNoteController(int ch, int note, bool registered, int index, uint32_t v);
-  void allNotesOff(bool hard);
+  void perNoteController(MidiAddress address, int note, bool registered, int index, uint32_t v);
+  void allNotesOff(bool hard, bool liveOnly = false);
+  void silenceClipVoices(const MidiAddress* channel, bool hard);
+  void resetClipVoices(bool hard = true);
   void setSustain(bool on);
+  void setClipSustain(MidiAddress address, bool on);
   void syncKnobBank();
   void updateClock(int frames);
   void prepareLanes(int frames);
@@ -204,9 +237,8 @@ class Engine {
   VoiceMode mode_ = VoiceMode::Poly;
   uint64_t startCounter_ = 0;
   uint32_t noteSerial_ = 0;
-  std::array<int8_t, 16> noteStack_{};
+  std::array<StackNote, 16> noteStack_{};
   int noteStackSize_ = 0;
-  std::array<uint8_t, 16> stackChannel_{};
   bool sustain_ = false;
   bool mpeOn_ = false;
   bool macroCcs_ = true;
@@ -220,6 +252,7 @@ class Engine {
   std::array<float, 16> chPressure_{};  // 0..1 per channel
   std::array<float, 16> chTimbre_{};    // 0..1 per channel (CC74)
   std::array<bool, 16> chTimbreSet_{};
+  std::array<ClipChannel, 16 * 16> clipChannels_{};
   std::array<int, 16> rpnMsb_{}, rpnLsb_{};
   std::array<int, 16> bankMsb_{}, bankLsb_{};
   float masterGain_ = 1.f, channelVolume_ = 1.f;

@@ -22,7 +22,7 @@ option(ALEMBIC_WMS "Use Windows MIDI Services when its SDK is installed (MSVC on
 set(ALEMBIC_SANITIZE "" CACHE STRING "GCC/Clang sanitizers for the tests, e.g. address,undefined or thread")
 set(ALEMBIC_MIDI2SOUND_DIR "" CACHE PATH "A MIDI2Sound checkout: builds the MIDI-CI interop test against its initiator")
 set(ALEMBIC_LAUNCHPAD_DIR "" CACHE PATH "A launchpad-pro-MIDI2 checkout: builds the Initiator interop test against its firmware's MIDI-CI code")
-set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSP checkout (git submodule)")
+set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSPx86 checkout (git submodule)")
 
 if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
   message(FATAL_ERROR "rpDSP not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
@@ -62,6 +62,8 @@ add_library(alembic_core STATIC
   src/core/engine.cpp
   src/core/intonation.cpp
   src/core/json.cpp
+  src/core/midi_clip.cpp
+  src/core/midi_clip_player.cpp
   src/core/module.cpp
   src/core/modules_filters.cpp
   src/core/modules_fx.cpp
@@ -101,6 +103,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_threads.cpp
     tests/test_intonation.cpp
     tests/test_suggest.cpp
+    tests/test_midi_clip.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
@@ -210,6 +213,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
   add_executable(Alembic WIN32
     src/win/main.cpp
     src/win/app_window.cpp
+    src/win/clip_visuals.cpp
     src/win/front_panel.cpp
     src/win/ui.cpp
     src/win/gfx.cpp
