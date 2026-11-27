@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "core/engine.h"
+#include "core/midi_clip_player.h"
 #include "core/patch.h"
 #include "core/patch_layout.h"
 #include "test_main.h"
@@ -65,14 +66,14 @@ struct Rig {
     e.loadPatch(p);
   }
   // Renders `seconds`; returns peak |L|.
-  float run(float seconds) {
+  float run(float seconds, MidiClipPlayer* clip = nullptr) {
     const int total = int(seconds * kSr);
     float peak = 0;
     l.assign(256, 0);
     r.assign(256, 0);
     for (int done = 0; done < total; done += 256) {
       const int n = std::min(256, total - done);
-      e.process(l.data(), r.data(), n);
+      e.process(l.data(), r.data(), n, clip);
       for (int i = 0; i < n; ++i) {
         if (!std::isfinite(l[size_t(i)]) || !std::isfinite(r[size_t(i)])) return -1;
         peak = std::max(peak, std::fabs(l[size_t(i)]));
@@ -135,6 +136,71 @@ TEST(engine_short_note_still_opens_the_gate) {
   rig.off(60);  // same block
   const float peak = rig.run(0.05f);
   CHECK_MSG(peak > 0.01f, "peak %g", peak);
+}
+
+TEST(midi_clip_player_follows_audio_time_and_chases_a_held_note) {
+  Rig rig(sinePatch());
+  MidiClipPlayer player;
+  auto clip = std::make_shared<MidiClip>();
+  clip->events = {{0.1, m2NoteOn(0, 60, 0xC000)}, {0.45, m2NoteOff(0, 60)}};
+  clip->duration = 0.5;
+  player.load(clip);
+  player.toggle();
+  CHECK(rig.run(0.05f, &player) < 1e-6f);
+  CHECK(player.position() > 0.049 && player.position() < 0.051);
+  CHECK(rig.run(0.1f, &player) > 0.05f);
+  CHECK(rig.e.noteHeld(60));
+
+  player.toggle();
+  const double pausedAt = player.position();
+  CHECK(rig.run(0.05f, &player) < 1e-6f);
+  CHECK(!player.playing() && player.position() == pausedAt);
+  player.seek(0.25);
+  rig.run(0.01f, &player);
+  CHECK(!rig.e.noteHeld(60) && player.position() == 0.25);
+  player.toggle();
+  CHECK(rig.run(0.05f, &player) > 0.05f);
+  CHECK(rig.e.noteHeld(60));
+  rig.run(0.25f, &player);
+  CHECK(!player.playing() && player.position() == clip->duration);
+  CHECK(!rig.e.noteHeld(60));
+}
+
+TEST(midi_clip_player_group_and_live_voices_survive_unrelated_releases) {
+  Rig rig(sinePatch());
+  MidiClipPlayer player;
+  auto clip = std::make_shared<MidiClip>();
+  clip->events = {{0, m2NoteOn(0, 60, 0xC000, 0, 0, 1)}, {0, m2NoteOn(0, 60, 0xC000, 0, 0, 2)},
+                  {0.05, m2NoteOff(0, 60, 0, 1)}};
+  clip->duration = 0.5;
+  player.load(clip);
+  rig.on(60);
+  player.toggle();
+  rig.run(0.02f, &player);
+  CHECK(rig.e.laneView(0).gate && rig.e.laneView(1).gate && rig.e.laneView(2).gate);
+  rig.run(0.1f, &player);
+  CHECK(rig.e.laneView(0).gate && !rig.e.laneView(1).gate && rig.e.laneView(2).gate);
+  player.stop();
+  rig.run(0.02f, &player);
+  CHECK(rig.e.laneView(0).gate && !rig.e.laneView(2).active);
+  CHECK(!player.playing() && player.position() == 0);
+}
+
+TEST(midi_clip_player_chases_sustain_across_repeated_pedal_messages) {
+  Rig rig(sinePatch());
+  MidiClipPlayer player;
+  auto clip = std::make_shared<MidiClip>();
+  clip->events = {{0, m2ControlChange(0, 64, 0xFFFFFFFF)}, {0.05, m2NoteOn(0, 60, 0xC000)},
+                  {0.1, m2NoteOff(0, 60)}, {0.15, m2ControlChange(0, 64, 0xFFFFFFFF)},
+                  {0.4, m2ControlChange(0, 64, 0)}};
+  clip->duration = 0.5;
+  player.load(clip);
+  player.seek(0.2);
+  player.toggle();
+  rig.run(0.03f, &player);
+  CHECK(rig.e.laneView(0).gate);
+  rig.run(0.2f, &player);
+  CHECK(!rig.e.laneView(0).gate);
 }
 
 TEST(engine_midi2_per_note_bend_moves_one_note_only) {

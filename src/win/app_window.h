@@ -24,6 +24,7 @@
 
 namespace alembic {
 class Instrument;
+class MidiClipPlayer;
 }
 
 namespace alembic::win {
@@ -35,6 +36,7 @@ struct AppServices {
   Instrument* inst = nullptr;
   MidiIo* midi = nullptr;   // may be null (no MIDI)
   AudioOut* audio = nullptr;  // may be null (no audio)
+  MidiClipPlayer* clip = nullptr;
   // Switch devices; main stops/starts audio and saves the choice.
   std::function<bool(const std::wstring& id, std::wstring* error)> switchAudio;
   std::function<bool(const std::wstring& id, std::wstring* error)> switchMidi;
@@ -63,7 +65,7 @@ class AppWindow {
   AppWindow(const AppWindow&) = delete;
   AppWindow& operator=(const AppWindow&) = delete;
 
-  bool create(HINSTANCE instance, int showCommand, const UiTestOptions& test);
+  bool create(HINSTANCE instance, int showCommand, const UiTestOptions& test, const std::wstring& clipPath);
   int run();  // message loop; returns the exit code
 
  private:
