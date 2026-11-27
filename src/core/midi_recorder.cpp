@@ -27,6 +27,13 @@ uint32_t heldKeyOf(uint8_t mt, uint8_t group, uint8_t channel, uint8_t pitch) {
 // Controllers whose repeated values are dropped. Relative controllers (MT 0x4
 // opcodes 4 and 5) are deltas, so they are never dropped. Note On/Off, program
 // change and per-note management are never dropped either.
+// Controllers whose messages are actions, not values: data entry (a repeat can
+// target a different RPN/NRPN), increment/decrement, (N)RPN selection and
+// channel mode messages. Never suppressed as duplicates.
+bool isCommandController(uint8_t cc) {
+  return cc == 6 || cc == 38 || (cc >= 96 && cc <= 101) || cc >= 120;
+}
+
 bool controllerKey(const Ump& p, uint64_t& key, uint32_t& value) {
   const uint64_t lane = uint64_t(umpGroup(p)) * 16 + umpChannel(p);
   const uint8_t opcode = umpStatus(p);
@@ -39,6 +46,7 @@ bool controllerKey(const Ump& p, uint64_t& key, uint32_t& value) {
         key = controllerKeyOf(lane, b2 & 0x7F, 2, opcode, 0);
         return true;
       case 0xB:  // control change: number in byte 2
+        if (isCommandController(b2 & 0x7F)) return false;
         key = controllerKeyOf(lane, kNoPitch, 2, opcode, b2);
         return true;
       case 0xD:  // channel pressure
@@ -65,6 +73,7 @@ bool controllerKey(const Ump& p, uint64_t& key, uint32_t& value) {
         key = controllerKeyOf(lane, kNoPitch, 4, opcode, (uint64_t(b2) << 8) | b3);
         return true;
       case kOpControlChange:
+        if (isCommandController(b2 & 0x7F)) return false;
         key = controllerKeyOf(lane, kNoPitch, 4, opcode, b2);
         return true;
       case kOpChannelPressure:
@@ -224,27 +233,32 @@ void MidiRecorder::forgetNoteLocked(uint8_t group, uint8_t channel, uint8_t pitc
 }
 
 void MidiRecorder::snapshot(MidiClip& live, uint64_t nowMicros) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  const auto& events = take_.events;
-  const double duration = elapsedLocked(nowMicros);
-
-  // Events before the lowest insertion point are unchanged; everything after
-  // it is re-copied (almost always just the tail).
-  const std::size_t from = std::min({live.events.size(), lowestInsert_, events.size()});
-  const bool changed = from != live.events.size() || from != events.size();
-  live.events.erase(live.events.begin() + static_cast<std::ptrdiff_t>(from), live.events.end());
-  live.events.insert(live.events.end(), events.begin() + static_cast<std::ptrdiff_t>(from), events.end());
-  lowestInsert_ = kNoInsert;
-
-  const bool due = !rebuilt_ || (nowMicros >= lastRebuildMicros_ &&
-                                 nowMicros - lastRebuildMicros_ >= kRebuildIntervalMicros);
-  if (changed || due) {
-    finishMidiClip(live, duration);
-    rebuilt_ = true;
-    lastRebuildMicros_ = nowMicros;
-  } else {
-    live.duration = duration;
+  // Only the new tail is copied under the lock: capture() runs on MIDI input
+  // threads and must never wait for the UI to rebuild a long take.
+  std::vector<MidiClipEvent> tail;
+  std::size_t from = 0;
+  double duration = 0;
+  bool due = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto& events = take_.events;
+    duration = elapsedLocked(nowMicros);
+    // Events before the lowest insertion point are unchanged; everything after
+    // it is re-copied (almost always just the tail).
+    from = std::min({live.events.size(), lowestInsert_, events.size()});
+    tail.assign(events.begin() + static_cast<std::ptrdiff_t>(from), events.end());
+    lowestInsert_ = kNoInsert;
+    due = !rebuilt_ || (nowMicros >= lastRebuildMicros_ && nowMicros - lastRebuildMicros_ >= kRebuildIntervalMicros);
+    if (due) {
+      rebuilt_ = true;
+      lastRebuildMicros_ = nowMicros;
+    }
   }
+  live.events.erase(live.events.begin() + static_cast<std::ptrdiff_t>(from), live.events.end());
+  live.events.insert(live.events.end(), tail.begin(), tail.end());
+  // Notes are rebuilt at most every kRebuildIntervalMicros, on the UI thread only.
+  if (due) finishMidiClip(live, duration);
+  else live.duration = duration;
 }
 
 }  // namespace alembic
