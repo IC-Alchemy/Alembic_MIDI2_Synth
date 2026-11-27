@@ -397,10 +397,7 @@ bool Engine::setPortAmount(const std::string& moduleId, const std::string& key, 
   if (i < 0 || ports[size_t(i)].kind == PortKind::Audio) return false;
   amount = clampPortAmount(amount);
   auto& amounts = input ? m->inputAmounts : m->outputAmounts;
-  if (amount == 1.f)
-    amounts.erase(key);
-  else
-    amounts[key] = amount;
+  amounts[key] = amount;
   if (!plans_.empty()) {
     Plan& plan = *plans_.back();
     auto it = plan.index.find(moduleId);

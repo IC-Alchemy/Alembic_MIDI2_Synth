@@ -75,10 +75,10 @@ EnvKeys envKeys(const ModuleDef& d) {
   EnvKeys k;
   for (size_t i = 0; i < d.params.size(); ++i) {
     const std::string& key = d.params[i].key;
-    if (k.a < 0 && key.rfind("att", 0) == 0) k.a = int(i);
-    if (k.d < 0 && key.rfind("dec", 0) == 0) k.d = int(i);
-    if (k.s < 0 && key.rfind("sus", 0) == 0) k.s = int(i);
-    if (k.r < 0 && key.rfind("rel", 0) == 0) k.r = int(i);
+    if (k.a < 0 && (key == "a" || key.rfind("att", 0) == 0)) k.a = int(i);
+    if (k.d < 0 && (key == "d" || key.rfind("dec", 0) == 0)) k.d = int(i);
+    if (k.s < 0 && (key == "s" || key.rfind("sus", 0) == 0)) k.s = int(i);
+    if (k.r < 0 && (key == "r" || key.rfind("rel", 0) == 0)) k.r = int(i);
   }
   return k;
 }
@@ -94,6 +94,32 @@ Color kindColor(PortKind k) {
 }
 
 bool knobParam(const ParamSpec& s) { return s.curve != Curve::Enum && s.curve != Curve::Toggle; }
+
+constexpr float kFocusInsetX = 9.f, kFocusInsetY = 8.f, kFocusRail = 8.f;
+constexpr float kFocusHeader = 21.f, kFocusKnobW = 76.f, kFocusKnobH = 77.f;
+constexpr float kFocusChoiceW = 146.f, kFocusChoiceH = 25.f, kFocusGap = 6.f;
+constexpr float kFocusPlotH = 44.f;
+
+struct FocusedControlsLayout {
+  int knobCols, choiceCols;
+  float knobsH, choicesH, plotH;
+
+  float contentHeight() const { return knobsH + choicesH + plotH; }
+};
+
+FocusedControlsLayout focusedLayout(const ModuleDef& d, float width) {
+  const float available = std::max(0.f, width - 2 * kFocusInsetX - kFocusRail);
+  int knobs = 0, choices = 0;
+  for (const auto& s : d.params) (knobParam(s) ? knobs : choices) += 1;
+  const int knobCols = std::clamp(int(available / kFocusKnobW), 1, std::clamp(knobs, 1, 5));
+  const int choiceCols = std::clamp(int((available + kFocusGap) / (kFocusChoiceW + kFocusGap)), 1,
+                                    std::clamp(choices, 1, 3));
+  const int choiceRows = (choices + choiceCols - 1) / choiceCols;
+  const float knobsH = float((knobs + knobCols - 1) / knobCols) * kFocusKnobH + (knobs && choices ? kFocusGap : 0.f);
+  const float choicesH = float(choiceRows) * (kFocusChoiceH + kFocusGap);
+  const float plotH = isEnvelope(d) ? kFocusPlotH + kFocusGap : 0.f;
+  return {knobCols, choiceCols, knobsH, choicesH, plotH};
+}
 
 const PortSpec* endpointSpec(const ModuleDef* d, const std::string& key, bool input) {
   if (!d) return nullptr;
@@ -414,6 +440,7 @@ int FrontPanel::addRoute(const std::string& key, const std::string& module, cons
   for (size_t i = 0; i < p.mods.size(); ++i)
     if (p.mods[i].from == from && p.mods[i].to.module == module && p.mods[i].to.port == param) return int(i);
   p.mods.push_back(ModRoute{from, PortRef{module, param}, depth});
+  p.enableModRouteAmounts(p.mods.back());
   inst.commitEdit();
   return int(engine().edit().mods.size()) - 1;
 }
@@ -524,13 +551,26 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   }
 }
 
-void FrontPanel::paramChoice(const PatchModule& m, const ModuleDef& d, int index, Rect r) {
+void FrontPanel::drawKnobCell(const PatchModule& m, const ModuleDef& d, int index, Rect cell, float centerY, float rad,
+                              bool focused) {
+  const ParamSpec& spec = d.params[size_t(index)];
+  paramKnob(m, d, index, cell.cx(), centerY, rad);
+  const float labelOffset = focused ? 27.f : 24.f, valueOffset = focused ? 40.f : 36.f;
+  gfx.text(W(spec.name), Rect{cell.x, centerY + labelOffset, cell.w, 13}, focused ? Font::Small : Font::Tiny,
+           focused ? th::text : th::dim, HA::C);
+  gfx.text(W(spec.format(engine().param(m.id, spec.key))), Rect{cell.x, centerY + valueOffset, cell.w, 12},
+           focused ? Font::MonoSmall : Font::Tiny, focused ? th::dim : th::faint, HA::C);
+}
+
+void FrontPanel::paramChoice(const PatchModule& m, const ModuleDef& d, int index, Rect r, bool showToggleValue) {
   const ParamSpec& spec = d.params[size_t(index)];
   const float value = engine().param(m.id, spec.key);
   const uint64_t wid = id(m.id + "/" + spec.key, 9);
   if (spec.curve == Curve::Toggle) {
     const bool on = value > 0.5f;
-    if (ui.chip(wid, r, W(spec.name), on, th::glass)) inst.setParam(m.id, spec.key, on ? 0.f : 1.f);
+    std::wstring label = W(spec.name);
+    if (showToggleValue) label += L" · " + W(spec.format(value));
+    if (ui.chip(wid, r, label, on, th::glass)) inst.setParam(m.id, spec.key, on ? 0.f : 1.f);
     return;
   }
   std::vector<std::wstring> items;
@@ -590,7 +630,10 @@ void FrontPanel::knobMenu(const PatchModule& m, const ModuleDef& d, int index, c
     lfo.global = dst && e.rateOf(*dst) == Rate::Global;
     const ModuleDef* ld = findModule("mod.lfo");
     e.modules.push_back(lfo);
-    if (ld && !ld->outputs.empty()) e.mods.push_back(ModRoute{{lfo.id, ld->outputs[0].key}, {mid, key}, 0.25f});
+    if (ld && !ld->outputs.empty()) {
+      e.mods.push_back(ModRoute{{lfo.id, ld->outputs[0].key}, {mid, key}, 0.25f});
+      e.enableModRouteAmounts(e.mods.back());
+    }
     inst.commitEdit();
     host.say(L"Added " + W(lfo.id) + L" modulating " + W(mid) + L" " + W(key) + L" (see the Mod page)", 4);
   });
@@ -644,18 +687,18 @@ void FrontPanel::drawOutputs(const PatchModule& m, const ModuleDef& d, Rect r) {
 void FrontPanel::drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, Rect r) {
   const EnvKeys k = envKeys(d);
   gfx.fillRound(r, 4, th::inset);
-  if (k.a < 0 || k.r < 0) {
+  if (k.a < 0 || (k.d < 0 && k.r < 0)) {
     drawScope(m.id, r, th::category(d.category));
     return;
   }
   auto val = [&](int i, float def) { return i >= 0 ? engine().param(m.id, d.params[size_t(i)].key) : def; };
   // Times on a soft (sqrt) scale so short and long stages both read.
   const float a = std::sqrt(std::max(0.f, val(k.a, 0.01f))), dd = std::sqrt(std::max(0.f, val(k.d, 0.f)));
-  const float rr = std::sqrt(std::max(0.f, val(k.r, 0.1f)));
-  float s = val(k.s, 1.f);
+  const float rr = std::sqrt(std::max(0.f, val(k.r, 0.f)));
+  float s = val(k.s, k.r < 0 ? 0.f : 1.f);
   if (k.s >= 0) s = d.params[size_t(k.s)].max > 1.5f ? s / d.params[size_t(k.s)].max : s;
   s = std::clamp(s, 0.f, 1.f);
-  const float hold = 0.35f;
+  const float hold = k.r < 0 ? 0.f : 0.35f;
   const float total = std::max(0.05f, a + dd + hold + rr);
   const Rect in = r.inset(8, 6);
   auto X = [&](float t) { return in.x + in.w * t / total; };
@@ -748,11 +791,8 @@ void FrontPanel::drawCard(const PatchModule& m, const ModuleDef& d, Rect r, bool
     const ParamSpec& s = d.params[i];
     if (!knobParam(s)) continue;
     const int col = k % cols, row = k / cols;
-    const float cx = body.x + kCell * (float(col) + 0.5f), cy = body.y + float(row) * kCellH + 24;
-    paramKnob(m, d, int(i), cx, cy, kKnobR);
-    gfx.text(W(s.name), Rect{cx - kCell * 0.5f, cy + 24, kCell, 13}, Font::Tiny, th::dim, HA::C);
-    gfx.text(W(s.format(engine().param(m.id, s.key))), Rect{cx - kCell * 0.5f, cy + 36, kCell, 12}, Font::Tiny,
-             th::faint, HA::C);
+    const Rect cell{body.x + float(col) * kCell, body.y + float(row) * kCellH, kCell, kCellH};
+    drawKnobCell(m, d, int(i), cell, cell.y + 24, kKnobR);
     ++k;
   }
   cutTop(body, float((knobs + cols - 1) / cols) * kCellH);
@@ -761,6 +801,70 @@ void FrontPanel::drawCard(const PatchModule& m, const ModuleDef& d, Rect r, bool
     paramChoice(m, d, int(i), cutTop(body, 24, 4));
   }
   if (d.params.empty()) gfx.text(L"No parameters", cutTop(body, 20), Font::Small, th::faint);
+}
+
+float FrontPanel::focusedControlsHeight(const ModuleDef& d, float width) const {
+  if (d.params.empty()) return 0.f;
+  return 2 * kFocusInsetY + kFocusHeader + focusedLayout(d, width).contentHeight();
+}
+
+void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, Rect view, Rect clip, float& scroll) {
+  if (d.params.empty() || clip.w <= 0 || clip.h <= 0) return;
+  Rect body = view.inset(kFocusInsetX, kFocusInsetY);
+  body.w -= kFocusRail;
+  const Rect header = cutTop(body, kFocusHeader);
+  if (body.w <= 0 || body.h <= 0) return;
+
+  const auto layout = focusedLayout(d, view.w);
+  const float contentH = layout.contentHeight();
+  const float maxScroll = std::max(0.f, contentH - body.h);
+  if (clip.contains(ui.in.mx, ui.in.my) && !ui.in.ctrl && !ui.mouseBlocked() && ui.in.wheel != 0) {
+    scroll -= ui.in.wheel * 48.f;
+    ui.in.wheel = 0;
+  }
+  scroll = std::clamp(scroll, 0.f, maxScroll);
+
+  gfx.pushClip(clip);
+  gfx.fillRound(view, 5, th::panelHi);
+  gfx.strokeRound(view, 5, th::border);
+  gfx.text(L"PARAMETERS", header, Font::Header, th::dim);
+  const float left = std::max(body.x, clip.x), top = std::max(body.y, clip.y);
+  const Rect contentClip{left, top, std::min(body.r(), clip.r()) - left, std::min(body.b(), clip.b()) - top};
+  if (contentClip.w > 0 && contentClip.h > 0) {
+    gfx.pushClip(contentClip);
+    ui.setHitClip(contentClip);
+    const float y = body.y - scroll;
+    const float knobW = std::min(90.f, body.w / float(layout.knobCols));
+    const float knobX = body.cx() - knobW * float(layout.knobCols) * 0.5f;
+    const float choiceW = (body.w - kFocusGap * float(layout.choiceCols - 1)) / float(layout.choiceCols);
+    int knob = 0, choice = 0;
+    for (size_t i = 0; i < d.params.size(); ++i) {
+      if (knobParam(d.params[i])) {
+        const Rect cell{knobX + knobW * float(knob % layout.knobCols),
+                        y + kFocusKnobH * float(knob / layout.knobCols), knobW, kFocusKnobH};
+        drawKnobCell(m, d, int(i), cell, cell.y + 25.f, 20.f, true);
+        ++knob;
+      } else {
+        const Rect cell{body.x + (choiceW + kFocusGap) * float(choice % layout.choiceCols),
+                        y + layout.knobsH + (kFocusChoiceH + kFocusGap) * float(choice / layout.choiceCols),
+                        choiceW, kFocusChoiceH};
+        paramChoice(m, d, int(i), cell, true);
+        ++choice;
+      }
+    }
+    if (layout.plotH > 0)
+      drawEnvelopeShape(m, d, Rect{body.x, y + layout.knobsH + layout.choicesH + kFocusGap, body.w, kFocusPlotH});
+    ui.clearHitClip();
+    gfx.popClip();
+  }
+  if (maxScroll > 0) {
+    const Rect track{body.r() + 4.f, body.y, 3.f, body.h};
+    const float thumbH = std::min(track.h, std::max(18.f, track.h * body.h / contentH));
+    gfx.fillRound(track, 1.5f, th::inset);
+    gfx.fillRound(Rect{track.x, track.y + (track.h - thumbH) * scroll / maxScroll, track.w, thumbH}, 1.5f,
+                  th::borderHi);
+  }
+  gfx.popClip();
 }
 
 void FrontPanel::drawCards(Rect r, const std::function<bool(const PatchModule&, const ModuleDef&)>& want, bool scopes,

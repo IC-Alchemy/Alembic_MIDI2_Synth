@@ -1,5 +1,5 @@
 #pragma once
-// The front panel: every page of the window except Patch (the node canvas).
+// The front panel pages and the controls shared with focused Patch cards.
 //
 //   Play        the voice: one card per sound module, a knob per parameter
 //   Expression  what the notes do: velocity, pressure, timbre... to any parameter
@@ -60,6 +60,8 @@ class FrontPanel {
   void drawPageStrip(ui::Rect r);
   void drawPage(ui::Rect r);  // every page but Patch
   void drawMacros(ui::Rect r);
+  float focusedControlsHeight(const ModuleDef& d, float width) const;
+  void drawFocusedControls(const PatchModule& m, const ModuleDef& d, ui::Rect view, ui::Rect clip, float& scroll);
 
   // Esc: disarm Assign. True if it did something.
   bool escape();
@@ -89,7 +91,9 @@ class FrontPanel {
 
   // Widgets.
   void paramKnob(const PatchModule& m, const ModuleDef& d, int index, float cx, float cy, float rad);
-  void paramChoice(const PatchModule& m, const ModuleDef& d, int index, ui::Rect r);
+  void drawKnobCell(const PatchModule& m, const ModuleDef& d, int index, ui::Rect cell, float centerY, float rad,
+                    bool focused = false);
+  void paramChoice(const PatchModule& m, const ModuleDef& d, int index, ui::Rect r, bool showToggleValue = false);
   void knobMenu(const PatchModule& m, const ModuleDef& d, int index, const ui::Rect& anchor);
   float cardWidth(const ModuleDef& d) const;
   float cardHeight(const PatchModule& m, const ModuleDef& d, bool scope) const;

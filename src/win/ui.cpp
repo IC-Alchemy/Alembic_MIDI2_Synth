@@ -250,6 +250,13 @@ int Ui::menuResult(uint64_t owner) {
   return -1;
 }
 
+bool Ui::dismissPopup() {
+  const bool wasOpen = popupOpen_;
+  popupOpen_ = false;
+  popup_ = {};
+  return wasOpen;
+}
+
 void Ui::drawPopup() {
   const bool wasBlocked = blocked_;
   blocked_ = false;
