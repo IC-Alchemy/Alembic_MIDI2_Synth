@@ -370,7 +370,13 @@ struct AppWindow::Impl {
   // Devices.
   std::vector<AudioDevice> audioDevices;
   std::vector<MidiEndpoint> midiEndpoints;
+  std::vector<std::pair<std::string, uint16_t>> openInputs;  // what main last gave setInputSources
   double devicesAt = -100;
+  // Note Ins already announced as silent (id + '\n' + source), so the status says it once.
+  std::set<std::string> silentNoteIns;
+  // The open Source popup's names, frozen with its rows (a device refresh mustn't move them).
+  uint64_t sourcePopup = 0;
+  std::vector<std::string> sourcePopupNames;
 
   // Keyboard.
   int kbBase = 48;
@@ -417,6 +423,7 @@ struct AppWindow::Impl {
     };
     h.findDevices = [this] { discoverEndpoints(true); };
     h.sourceName = [this](uint16_t src) { return sv.midi ? sv.midi->sourceName(src) : L"Source " + std::to_wstring(src); };
+    h.noteInSource = [this](const PatchModule& m, Rect r) { noteInSourcePicker(m, r, 2); };
     front = std::make_unique<FrontPanel>(ui, inst, std::move(h));
   }
 
@@ -495,6 +502,7 @@ struct AppWindow::Impl {
       engine().process(offL.data(), offR.data(), int(offL.size()), sv.clip);
     }
     if (now - devicesAt > 4.0) refreshDevices(now);
+    announceSilentNoteIns();
 
     // Output meter from the Output module's peak readouts.
     float pl = 0, pr = 0;
@@ -512,8 +520,92 @@ struct AppWindow::Impl {
   void refreshDevices(double now) {
     devicesAt = now;
     if (sv.audio) audioDevices = AudioOut::devices();
-    if (sv.midi) midiEndpoints = sv.midi->endpoints();
+    if (sv.midi) {
+      midiEndpoints = sv.midi->endpoints();
+      openInputs = sv.midi->openSources();
+    }
     discoverEndpoints(false);
+  }
+
+  // ---------------------------------------------------------------- Note In sources
+  bool inputOpen(const std::string& name) const {
+    return std::any_of(openInputs.begin(), openInputs.end(), [&](const auto& s) { return s.first == name; });
+  }
+
+  // "<name> not connected: this Note In is silent", or "" while it can hear its input.
+  std::wstring silentText(const PatchModule& m) const {
+    if (m.type != "io.note" || m.source.empty() || !inst.noteInSourceMissing(m.id)) return {};
+    return W(m.source) + L" not connected: this Note In is silent";
+  }
+
+  // The status line says it once when a Note In's input goes missing.
+  void announceSilentNoteIns() {
+    std::set<std::string> now;
+    for (const auto& m : patch().modules) {
+      const std::wstring text = silentText(m);
+      if (text.empty()) continue;
+      std::string key = m.id + '\n' + m.source;
+      if (!silentNoteIns.count(key)) say(text, 6);
+      now.insert(std::move(key));
+    }
+    silentNoteIns = std::move(now);
+  }
+
+  // A Note In's Source: "Any input" or one MIDI input by name. A saved name that
+  // isn't open is listed as "(not connected)". `m` may dangle once this edits the patch.
+  void noteInSourcePicker(const PatchModule& m, Rect r, uint64_t salt) {
+    const std::string mid = m.id, cur = m.source;
+    std::vector<std::string> names{""};
+    std::vector<std::wstring> items{L"Any input"};
+    auto add = [&](const std::string& n) {
+      if (n.empty() || std::find(names.begin(), names.end(), n) != names.end()) return;
+      names.push_back(n);
+      items.push_back(W(n) + (inputOpen(n) ? L"" : L" (not connected)"));
+    };
+    for (const auto& e : midiEndpoints) add(narrow(e.name));
+    for (const auto& s : openInputs) add(s.first);
+    add(cur);
+    const size_t at = size_t(std::find(names.begin(), names.end(), cur) - names.begin());
+    const uint64_t wid = id(mid + "/source", salt);
+    const int pick = ui.dropdown(wid, r, L"Source: " + items[at], items, int(at));
+    if (ui.isHot(wid)) ui.tooltip(L"The MIDI input this Note In listens to; Channel and Group narrow it further");
+    // The popup keeps the rows of the frame it opened in: resolve a pick against those names.
+    const std::vector<std::string>& rows = sourcePopup == wid ? sourcePopupNames : names;
+    const std::string src = pick >= 0 && size_t(pick) < rows.size() ? rows[size_t(pick)] : cur;
+    if (ui.menuOpen(wid)) {
+      if (sourcePopup != wid) {
+        sourcePopup = wid;  // it opened this frame, with these rows
+        sourcePopupNames = names;
+      }
+    } else if (sourcePopup == wid) {
+      sourcePopup = 0;
+      sourcePopupNames.clear();
+    }
+    if (src == cur) return;
+    PatchModule* e = engine().edit().find(mid);
+    if (!e) return;
+    e->source = src;
+    inst.commitEdit();  // the engine resolves the name against the open inputs
+    say(src.empty() ? W(mid) + L" listens to every MIDI input" : W(mid) + L" listens to " + W(src) + L" only");
+  }
+
+  // Note In on the canvas: what it listens to, and a warning while that input is missing.
+  void drawNoteInBody(const PatchModule& m, const ModuleDef& d, const Rect& card, float bodyY) {
+    const bool focused = m.id == moduleFocus.module;  // its controls cover the body
+    if (!focused) {
+      std::wstring what = m.source.empty() ? L"Any input" : W(m.source);
+      const int ch = d.paramIndex("channel"), grp = d.paramIndex("group");
+      if (ch >= 0) what += L"  ·  Ch " + W(d.params[size_t(ch)].format(engine().param(m.id, "channel")));
+      if (grp >= 0 && engine().param(m.id, "group") > 0.5f)
+        what += L"  ·  Group " + W(d.params[size_t(grp)].format(engine().param(m.id, "group")));
+      gfx.text(what, Rect{card.x + 12.f, bodyY + 2.f, card.w - 24.f, 18.f}, Font::Small, th::dim);
+    }
+    const std::wstring warn = silentText(m);
+    if (warn.empty()) return;
+    const Rect line = focused ? Rect{card.x + 4.f, card.y - 22.f, card.w - 8.f, 18.f}
+                              : Rect{card.x + 12.f, bodyY + 20.f, card.w - 24.f, 18.f};
+    gfx.fillCircle(line.x + 4.f, line.cy(), 3.f, th::warn);
+    gfx.text(warn, Rect{line.x + 13.f, line.y, line.w - 13.f, line.h}, Font::Small, th::warn);
   }
 
   HRESULT drawAll(ID2D1RenderTarget* target, ID2D1SolidColorBrush* b, float Wd, float Hd, bool capture) {
@@ -1011,6 +1103,7 @@ struct AppWindow::Impl {
       std::wstring err;
       if (sv.switchMidi && !sv.switchMidi(idw, &err)) say(L"MIDI: " + err, 6);
       sv.midiId = idw;
+      openInputs = sv.midi->openSources();  // main published them to the instrument
       discovered.clear();
       discoverEndpoints(false);
     }
@@ -1422,6 +1515,7 @@ struct AppWindow::Impl {
     const float idRight = global ? 19.f : 8.f;
     gfx.text(W(m.id), Rect{head.r() - idRight - 58.f, head.y, 58.f, head.h}, Font::Tiny, th::dim, HA::R);
     if (global) gfx.fillCircle(head.r() - 9.f, head.cy(), 2.5f, th::glass);
+    if (m.type == "io.note") drawNoteInBody(m, *d, r, headY + kPatchCardHeaderHeight);
   }
 
   void drawJack(const Jack& j, const PatchModule& m, bool amountHot) {
@@ -1802,10 +1896,8 @@ struct AppWindow::Impl {
       const bool lit = pick == chooser.hover;
       if (lit) gfx.fillRound(it, 3, alpha(th::copper, 0.22f));
       gfx.fill(Rect{it.x + 8, it.cy() - 3, 6, 6}, th::category(d.category));
-      // A singleton already in the patch: picking it selects that one.
-      bool present = false;
-      if (d.singleton)
-        for (const auto& m : patch().modules) present |= m.type == d.type;
+      // A singleton already in the patch (or Note In at its limit): picking it selects that one.
+      const bool present = atLimit(patch(), d);
       gfx.text(W(d.name), Rect{it.x + 22, it.y, it.w - 110, it.h}, Font::Normal,
                present ? th::faint : (lit ? th::text : th::dim));
       if (chooser.wire) {
@@ -1872,7 +1964,8 @@ struct AppWindow::Impl {
                        p.cables.end());
         p.cables.push_back(Cable{from, to});
       };
-    addModule(d, true, x, y, wire);
+    // A module patched from (or into) another joins that module's part.
+    addModule(d, true, x, y, wire, c.wire ? c.port.module : std::string());
   }
 
   // Keys while the chooser is open: it owns the keyboard (so typing doesn't play notes).
@@ -2226,37 +2319,69 @@ struct AppWindow::Impl {
                  p.mods.end());
   }
 
+  // Picking it adds nothing: a singleton already in the patch, or Note In at Patch::kMaxNoteIns.
+  static bool atLimit(const Patch& p, const ModuleDef& d) {
+    if (d.type == "io.note") return int(p.noteIns().size()) >= Patch::kMaxNoteIns;
+    return d.singleton && std::any_of(p.modules.begin(), p.modules.end(),
+                                      [&](const PatchModule& m) { return m.type == d.type; });
+  }
+
+  // The part a new module joins: that of `anchor` (the module a dropped cable belongs to), else of
+  // the selected module. Empty for the first part, so a one-part patch saves exactly as before.
+  std::string partFor(const Patch& p, const std::string& anchor) const {
+    const PatchModule* m = p.find(anchor.empty() ? selected : anchor);
+    if (!m) return {};
+    const std::string part = p.partOf(*m);
+    const std::vector<std::string> ins = p.noteIns();
+    return ins.empty() || part == ins.front() ? std::string() : part;
+  }
+
   // Adds a module at (x, y) in canvas units, or in the middle of the view when !at. `wire`, if
   // given, cables it in before its note inputs are auto-wired (so those skip what it patched).
+  // It joins the part of `anchor` (or of the selected module); a Note In starts a new part.
   void addModule(const ModuleDef& d, bool at = false, float x = 0, float y = 0,
-                 const std::function<void(Patch&, const std::string&)>& wire = {}) {
+                 const std::function<void(Patch&, const std::string&)>& wire = {}, const std::string& anchor = {}) {
     Patch& p = engine().edit();
-    if (d.singleton)
-      for (const auto& m : p.modules)
-        if (m.type == d.type) {
-          selected = m.id;
-          tab = 0;
-          say(W(d.name) + L" can only appear once; selected the one in the patch");
-          return;
+    const bool noteIn = d.type == "io.note";
+    if (atLimit(p, d)) {
+      for (auto it = p.modules.rbegin(); it != p.modules.rend(); ++it)
+        if (it->type == d.type) {
+          selected = it->id;
+          break;
         }
-    PatchModule m;
-    const size_t dot = d.type.find('.');
-    m.id = p.uniqueId(dot == std::string::npos ? d.type : d.type.substr(dot + 1));
-    m.type = d.type;
-    if (at) {
-      m.x = x;
-      m.y = y;
-    } else {
+      tab = 0;
+      say(noteIn ? L"A patch holds up to " + std::to_wstring(Patch::kMaxNoteIns) + L" Note Ins; selected the last one"
+                 : W(d.name) + L" can only appear once; selected the one in the patch");
+      return;
+    }
+    if (!at) {
       // Drop it at the middle of the view, nudged so repeated adds don't stack.
       const float n = float(p.modules.size() % 5) * 18.f;
-      m.x = std::round((toCanvasX(canvasRect.cx()) - patchCardWidth(d) * 0.5f + n) / 5.f) * 5.f;
-      m.y = std::round((toCanvasY(canvasRect.cy()) - patchCardHeight(d) * 0.5f + n) / 5.f) * 5.f;
+      x = std::round((toCanvasX(canvasRect.cx()) - patchCardWidth(d) * 0.5f + n) / 5.f) * 5.f;
+      y = std::round((toCanvasY(canvasRect.cy()) - patchCardHeight(d) * 0.5f + n) / 5.f) * 5.f;
     }
-    p.modules.push_back(m);
-    if (wire) wire(p, m.id);
-    // Cable the note into it (pitch, gate, velocity), visibly, like a patch cord you can pull out.
-    const int wired = p.wireNoteInputs(m.id);
-    selected = m.id;
+    std::string mid;
+    if (noteIn) {
+      // Its own channel; the first Note In moves from All to channel 1 (Patch::addNoteIn).
+      mid = p.addNoteIn(x, y);
+      if (mid.empty()) return;
+    } else {
+      PatchModule m;
+      const size_t dot = d.type.find('.');
+      m.id = p.uniqueId(dot == std::string::npos ? d.type : d.type.substr(dot + 1));
+      m.type = d.type;
+      m.x = x;
+      m.y = y;
+      m.part = partFor(p, anchor);
+      mid = m.id;
+      p.modules.push_back(std::move(m));
+    }
+    if (wire) wire(p, mid);
+    // Cable the note into it (pitch, gate, velocity) from its part's Note In, visibly, like a
+    // patch cord you can pull out.
+    const int wired = p.wireNoteInputs(mid);
+    const size_t parts = p.noteIns().size();
+    selected = mid;
     selectedCable = -1;
     tab = 0;
     inspectorScroll = 0;
@@ -2264,6 +2389,8 @@ struct AppWindow::Impl {
     if (wired > 0)
       say(L"Added " + W(d.name) + L" with " + std::to_wstring(wired) + (wired == 1 ? L" note cable" : L" note cables") +
           L" (pull them out to play it differently)");
+    else if (noteIn && parts > 1)
+      say(L"Added " + W(mid) + L", a new part on its own channel: set its Source, Channel and Group", 5);
   }
 
   // ---------------------------------------------------------------- palette
@@ -2385,10 +2512,27 @@ struct AppWindow::Impl {
       if (pick >= 0 && pick != cur) {
         engine().edit().find(mid)->global = pick == 1;
         inst.commitEdit();
+        m = nullptr;  // sanitize() rebuilt the module list
       }
     } else {
       gfx.text(d->rate == Rate::Global ? L"Runs once for the whole patch" : L"Runs per voice", cutTop(body, 18),
                Font::Tiny, th::faint);
+    }
+
+    // `m` may dangle from here: the rate switch above commits, and sanitize() rebuilds the
+    // module list. Re-find by id, and don't use `note` after the picker (it commits too).
+    if (const PatchModule* note = d->type == "io.note" ? p.find(mid) : nullptr) {
+      const std::wstring warn = silentText(*note);
+      section(body, L"MIDI INPUT");
+      noteInSourcePicker(*note, cutTop(body, 26, 4), 1);
+      if (!warn.empty()) {
+        Rect w = cutTop(body, 20);
+        gfx.fillRound(w, 3, alpha(th::warn, 0.10f));
+        gfx.fillCircle(w.x + 8, w.cy(), 3, th::warn);
+        gfx.text(warn, Rect{w.x + 17, w.y, w.w - 21, w.h}, Font::Small, th::warn);
+      }
+      gfx.text(L"Each Note In is a part: its own input, channel and voices", cutTop(body, 18), Font::Tiny,
+               th::faint);
     }
 
     if (!d->params.empty()) {
@@ -2404,6 +2548,7 @@ struct AppWindow::Impl {
         if (ui.slider(wid, row, norm, spec.toNorm(spec.def), W(spec.name), W(spec.format(spec.fromNorm(norm))),
                       th::glass, modDepth))
           inst.setParam(mid, spec.key, spec.fromNorm(norm));
+        if (!spec.modulatable) continue;  // not a mod-route drop target
         if (row.y >= inspectorBody.y && row.b() <= inspectorBody.b()) paramRows.push_back({row, mid, spec.key});
         if (drag == Drag::Cable && row.contains(ui.in.mx, ui.in.my)) gfx.strokeRound(row, 3, th::mod, 1.5f);
       }

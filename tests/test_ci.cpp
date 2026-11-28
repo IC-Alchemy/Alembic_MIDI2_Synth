@@ -328,6 +328,25 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(r.header["status"].asInt() == 400);
 }
 
+TEST(ci_channel_list_reports_note_parts_and_mpe_on_all_channels) {
+  Rig rig;
+  Patch patch;
+  const auto first = patch.addNoteIn(0, 0), second = patch.addNoteIn(0, 0);
+  patch.find(first)->params["channel"] = 0;
+  patch.find(second)->params["channel"] = 7;
+  rig.inst.loadPatch(patch);
+  rig.inst.setProfileFromUi(Instrument::kProfileMpe, true);
+  const auto reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
+  const Json channels = Json::parse(reply.body);
+  CHECK(channels.size() == 2);
+  CHECK(channels[size_t(0)]["title"].asString() == first);
+  CHECK(channels[size_t(0)]["channel"].asInt() == 1);
+  CHECK(channels[size_t(0)]["clusterLength"].asInt() == 15);
+  CHECK(channels[size_t(1)]["title"].asString() == second);
+  CHECK(channels[size_t(1)]["channel"].asInt() == 7);
+  CHECK(channels[size_t(1)]["clusterLength"].isNull());
+}
+
 TEST(ci_pe_large_reply_is_chunked_to_the_peer_limit) {
   Rig rig;
   rig.discover(256);  // a small device

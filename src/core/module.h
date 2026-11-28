@@ -41,6 +41,7 @@ struct ParamSpec {
   Curve curve = Curve::Linear;
   std::string unit;
   std::vector<std::string> labels;  // Enum
+  bool modulatable = true;
 
   float clampValue(float v) const;
   float toNorm(float v) const;    // natural -> 0..1
@@ -86,7 +87,7 @@ struct LaneInfo {
   const float* timbreBlock = nullptr;
 };
 
-// Instrument-wide state for this block.
+// Part state and shared transport and macros for this block.
 struct GlobalInfo {
   float sampleRate = 48000;
   uint64_t blockIndex = 0;
@@ -137,7 +138,7 @@ struct ModuleDef {
   std::vector<PortSpec> outputs;
   std::vector<ParamSpec> params;
   int readouts = 0;
-  bool singleton = false;  // at most one per patch (Note In, Output)
+  bool singleton = false;  // at most one per patch (e.g. Output)
   bool rateSelectable = false;  // a patch may run it per voice or once (modulators, utilities)
   std::function<std::unique_ptr<ModuleDsp>()> make;
 

@@ -222,7 +222,9 @@ std::vector<ModuleSuggestion> suggestModules(const std::string& type, const std:
     int cat;
   };
   std::vector<Ranked> ranked;
+  const bool noteInsFull = patch && patch->noteIns().size() >= Patch::kMaxNoteIns;
   for (const ModuleDef& d : moduleRegistry()) {
+    if (noteInsFull && d.type == "io.note") continue;
     if (patch && d.singleton) {
       const bool present = std::any_of(patch->modules.begin(), patch->modules.end(),
                                        [&](const PatchModule& m) { return m.type == d.type; });

@@ -24,6 +24,10 @@ struct PatchModule {
   bool global = false;  // for rateSelectable types: run once instead of per voice
   std::map<std::string, float> params;  // missing keys use the default
   std::map<std::string, float> inputAmounts{}, outputAmounts{};  // missing keys use zero
+  // Note In only: the MIDI input's display name. Empty = any input.
+  std::string source{};
+  // Every other module: the id of the Note In (part) it belongs to. Empty = the first Note In.
+  std::string part{};
 
   float param(const ModuleDef& d, int index) const;
   float portAmount(const std::string& key, bool input) const;
@@ -50,6 +54,14 @@ struct ModRoute {
   float depth = 0.25f;
 };
 
+// Control-thread description of a part's MIDI filter and allocated lanes.
+struct PatchPart {
+  const PatchModule* noteIn = nullptr;
+  int firstLane = 0, lanes = 0;
+  int group = 0, channel = 0;
+  VoiceMode mode = VoiceMode::Poly;
+};
+
 struct Patch {
   std::string name = "Init";
   std::string category = "User";
@@ -72,6 +84,19 @@ struct Patch {
   // Effective rate of a module in this patch.
   Rate rateOf(const PatchModule& m) const;
   std::string uniqueId(const std::string& stem) const;
+
+  // Note In modules ("parts"), in patch order. Part 0 is the first.
+  static constexpr int kMaxNoteIns = 8;
+  std::array<PatchPart, kMaxNoteIns> partLayout() const;
+  std::vector<std::string> noteIns() const;
+  // The Note In id a module belongs to: itself for a Note In, its `part` (or the
+  // first Note In) otherwise; empty when the patch has no Note In.
+  std::string partOf(const PatchModule& m) const;
+  // Adds a Note In set up for a new part and returns its id ("" when there are
+  // already kMaxNoteIns). The second one moves the first from All to channel 1.
+  // A new one takes the lowest channel free for its source and group, and copies
+  // source and group from the last Note In.
+  std::string addNoteIn(float x, float y);
 
   // Cables each unconnected input that wants the note (pitch, gate, velocity)
   // from Note In, or from Last Note for a global module, adding either module if

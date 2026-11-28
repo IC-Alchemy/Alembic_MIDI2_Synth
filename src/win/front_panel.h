@@ -42,6 +42,8 @@ struct FrontHost {
   std::function<void(const std::string&)> select;    // select a module (shown on the Patch page)
   std::function<void()> findDevices;                 // MIDI-CI Discovery on the open endpoints
   std::function<std::wstring(uint16_t)> sourceName;  // endpoint name for a Ump source
+  // A Note In's Source selector (its MIDI input), drawn in `r` of its focused controls.
+  std::function<void(const PatchModule&, ui::Rect)> noteInSource;
 };
 
 class FrontPanel {
@@ -80,10 +82,14 @@ class FrontPanel {
   // Sources and routes.
   std::vector<Src> sources() const;
   std::string keyOf(const PortRef& from) const;
+  // `from` is source `key` as seen from `module`: a note or controller source counts only
+  // from module's own part (each part has its own Note In, Last Note and Controls).
+  bool sourceIs(const PortRef& from, const std::string& key, const std::string& module) const;
   std::wstring sourceLabel(const std::string& key) const;
-  // The output a source key means for a destination module, adding Note In /
-  // Last Note / Controls / Macros to the patch if needed (edits engine().edit()).
-  PortRef resolve(const std::string& key, bool forGlobal);
+  // The output a source key means for a destination module in `part` (Patch::partOf),
+  // adding Note In / Last Note / Controls / Macros to the patch if needed (edits
+  // engine().edit()). Note and controller sources come from that part.
+  PortRef resolve(const std::string& key, bool forGlobal, const std::string& part);
   // The source's live value (0..1-ish), or NaN if it isn't in the patch.
   float sourceValue(const std::string& key) const;
   int addRoute(const std::string& key, const std::string& module, const std::string& param, float depth);
