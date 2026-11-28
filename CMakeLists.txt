@@ -101,6 +101,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_modules.cpp
     tests/test_engine.cpp
     tests/test_parts.cpp
+    tests/test_preset_merge.cpp
     tests/test_ci.cpp
     tests/test_presets.cpp
     tests/test_threads.cpp

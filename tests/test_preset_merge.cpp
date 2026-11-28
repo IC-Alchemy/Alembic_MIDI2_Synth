@@ -1,0 +1,415 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+#include "core/engine.h"
+#include "core/patch_layout.h"
+#include "host/instrument.h"
+#include "rpdsp/DSPFunctions.h"
+#include "rpdsp/algorithm.h"
+#include "test_main.h"
+
+using namespace alembic;
+
+namespace {
+
+float param(const Patch& p, const std::string& id, const char* key) {
+  const auto* m = p.find(id);
+  if (!m) return -1.f;
+  const auto& d = *findModule(m->type);
+  return m->param(d, d.paramIndex(key));
+}
+
+bool connected(const Patch& p, const PortRef& from, const PortRef& to) {
+  return std::any_of(p.cables.begin(), p.cables.end(), [&](const Cable& c) {
+    return c.from == from && c.to == to;
+  });
+}
+
+Patch partPreset() {
+  Patch p;
+  p.modules = {{"note1", "io.note", 0, 0, false, {}}, {"osc1", "osc.basic", 0, 0, false, {}},
+               {"out1", "io.out", 0, 0, true, {}}, {"macros1", "io.macros", 0, 0, true, {}}};
+  p.find("out1")->part = "note1";
+  p.cables = {{{"note1", "pitch"}, {"osc1", "pitch"}}, {{"osc1", "out"}, {"out1", "l"}}};
+  p.mods.push_back({{"macros1", "m1"}, {"osc1", "fine"}, 0.25f});
+  p.enableConnectedAmounts();
+  return p;
+}
+
+struct AudioBlock {
+  std::array<float, kBlock> l{}, r{};
+  void run(Engine& e) { e.process(l.data(), r.data(), kBlock); }
+};
+
+void sendLive(Engine& e, Ump packet) {
+  packet.source = 3;
+  CHECK(e.sendUmp(packet));
+}
+
+}  // namespace
+
+TEST(final_output_registry) {
+  CHECK(!findModule("io.out")->singleton);
+  const auto* d = findModule("io.final");
+  CHECK(d && d->singleton && d->rate == Rate::Global);
+  if (!d) return;
+  CHECK(kMaxPorts == 16 && kMaxParams == 32);
+  CHECK(d->dspInputCount() == 16 && d->inputs.size() == 24 && d->outputs.size() == 2);
+  CHECK(d->params.size() == 26 && d->readouts == 12);
+  for (int k = 0; k < 8; ++k) {
+    const auto n = std::to_string(k + 1);
+    CHECK(d->inputIndex("l" + n) == 2 * k && d->inputIndex("r" + n) == 2 * k + 1);
+    CHECK(d->inputs[size_t(2 * k)].kind == PortKind::Audio);
+    CHECK(d->inputs[size_t(2 * k + 1)].kind == PortKind::Audio);
+    CHECK(d->inputIndex("param:lvl" + n) == k + 16);
+    CHECK(d->paramIndex("pan" + n) == k + 8 && d->paramIndex("mute" + n) == k + 16);
+  }
+  CHECK(d->paramIndex("vol") == 24 && d->paramIndex("clip") == 25);
+}
+
+TEST(final_output_dsp_and_meters) {
+  const auto* d = findModule("io.final");
+  CHECK(d);
+  if (!d) return;
+  auto dsp = d->make();
+  dsp->prepare(48000);
+  std::array<float, kMaxParams> params{};
+  for (size_t i = 0; i < d->params.size(); ++i) params[i] = d->params[i].def;
+  std::array<std::array<float, kBlock>, kMaxPorts> in{};
+  std::array<float, kBlock> l{}, r{};
+  ProcessArgs a;
+  a.frames = kBlock;
+  a.p = params.data();
+  for (int k = 0; k < kMaxPorts; ++k) a.in[k] = in[size_t(k)].data();
+  a.out[0] = l.data();
+  a.out[1] = r.data();
+  in[0].fill(0.4f);  // mono, right falls back to left
+  in[1].fill(9.f);
+  in[2].fill(0.1f);
+  in[3].fill(-0.25f);
+  a.connected[3] = true;
+  in[4].fill(3.f);
+  in[14].fill(9.f);  // at the level floor
+  for (int k : {0, 2, 4, 14}) a.connected[k] = true;
+  params[0] = -6.f;
+  params[7] = -60.f;
+  params[8] = 0.5f;
+  params[9] = -1.f;
+  params[18] = 1.f;
+  params[24] = 6.f;
+  params[25] = 0.f;
+  const float ch1 = 0.4f * rpdsp::dbToGain(-6.f);
+  const float vol = rpdsp::dbToGain(6.f);
+  const float left = (0.5f * ch1 + 0.1f) * vol;
+  const float right = ch1 * vol;
+  for (int b = 0; b < 74; ++b) dsp->process(a);
+  CHECK(dsp->readout(4) == 0.f);
+  dsp->process(a);
+  for (int i = 0; i < kBlock; ++i) {
+    CHECK(std::abs(l[size_t(i)] - left) < 1e-6f);
+    CHECK(std::abs(r[size_t(i)] - right) < 1e-6f);
+  }
+  CHECK(std::abs(dsp->readout(0) - left) < 1e-5f);
+  CHECK(std::abs(dsp->readout(1) - right) < 1e-5f);
+  CHECK(std::abs(dsp->readout(2) - left) < 1e-6f);
+  CHECK(std::abs(dsp->readout(3) - right) < 1e-6f);
+  CHECK(std::abs(dsp->readout(4) - ch1) < 1e-6f);
+  CHECK(std::abs(dsp->readout(5) - 0.1f) < 1e-6f);
+  CHECK(dsp->readout(6) == 0.f && dsp->readout(11) == 0.f);
+
+  params[25] = 1.f;
+  params[24] = 12.f;
+  dsp->process(a);
+  CHECK(std::abs(l[0] - rpdsp::softClip((0.5f * ch1 + 0.1f) * rpdsp::dbToGain(12.f))) < 1e-6f);
+  CHECK(std::abs(r[0] - rpdsp::softClip(ch1 * rpdsp::dbToGain(12.f))) < 1e-6f);
+}
+
+TEST(final_output_engine_master_selection) {
+  Patch p;
+  p.modules = {{"c1", "util.cv", 0, 0, true, {{"offset", 0.25f}}},
+               {"c2", "util.cv", 0, 0, true, {{"offset", -0.125f}}},
+               {"out1", "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}}};
+  p.cables = {{{"c1", "out"}, {"out1", "l"}}};
+  Engine e;
+  AudioBlock block;
+  const auto check = [&](float expected) {
+    p.enableConnectedAmounts();
+    e.loadPatch(p);
+    block.run(e);
+    for (int i = 0; i < kBlock; ++i) CHECK(block.l[size_t(i)] == expected && block.r[size_t(i)] == expected);
+  };
+  check(0.25f);
+  p.modules.push_back({"out2", "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}});
+  p.cables.push_back({{"c2", "out"}, {"out2", "l"}});
+  check(0.125f);
+  p.modules.push_back({"final", "io.final", 0, 0, true, {{"clip", 0.f}, {"pan8", 1.f}}});
+  p.cables.push_back({{"out2", "l"}, {"final", "l8"}});
+  p.cables.push_back({{"out1", "l"}, {"final", "param:lvl8"}});
+  p.enableConnectedAmounts();
+  e.loadPatch(p);
+  block.run(e);
+  for (float sample : block.l) CHECK(sample == 0.f);
+  for (float sample : block.r)
+    CHECK(std::abs(sample - (-0.125f * rpdsp::dbToGain(12.f))) < 1e-6f);
+  p.modules.resize(2);
+  p.cables.clear();
+  check(0.f);
+}
+
+TEST(final_output_engine_sums_in_patch_order) {
+  Patch p;
+  for (const auto* id : {"out1", "out2", "out3"})
+    p.modules.push_back({id, "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}});
+  p.modules.push_back({"small", "util.cv", 0, 0, true, {{"offset", 1e-8f}}});
+  p.modules.push_back({"positive", "util.cv", 0, 0, true, {{"offset", 0.25f}}});
+  p.modules.push_back({"negative", "util.cv", 0, 0, true, {{"offset", -0.25f}}});
+  // out3 runs before the other Outputs. Summing it first would round it away.
+  p.cables = {{{"small", "out"}, {"out3", "l"}},
+              {{"positive", "out"}, {"out1", "l"}},
+              {{"negative", "out"}, {"out2", "l"}}};
+  p.enableConnectedAmounts();
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  block.run(e);
+  for (int i = 0; i < kBlock; ++i) CHECK(block.l[size_t(i)] == 1e-8f && block.r[size_t(i)] == 1e-8f);
+}
+
+TEST(final_output_add_note_in_and_wire_outputs) {
+  Patch p = partPreset();
+  p.find("out1")->y = 73.f;
+  CHECK(p.finalOutput() == nullptr);
+  CHECK(!p.addNoteIn(400.f, 0.f).empty());
+  const auto* final = p.finalOutput();
+  CHECK(final && final->x == 400.f + patchCardWidth(*findModule("io.note")) + 60.f && final->y == 73.f);
+  if (!final) return;
+  const auto id = final->id;
+  CHECK(p.finalChannelOf("out1") == 0);
+  CHECK(connected(p, {"out1", "r"}, {id, "r1"}));
+  CHECK(!p.addNoteIn(0, 0).empty());
+  CHECK(p.finalOutput()->id == id);
+  CHECK(std::count_if(p.modules.begin(), p.modules.end(), [](const auto& m) { return m.type == "io.final"; }) == 1);
+  p.modules.push_back({"out2", "io.out", 0, 0, true, {}});
+  p.modules.push_back({"out3", "io.out", 0, 0, true, {}});
+  p.modules.push_back({"meter", "io.analyzer", 0, 0, true, {}});
+  p.cables.push_back({{"out3", "l"}, {"meter", "in"}});
+  p.cables.push_back({{"out3", "r"}, {id, "r2"}});
+  CHECK(p.ensureFinalOutput() == id);
+  CHECK(p.finalChannelOf("out2") == 2 && p.finalChannelOf("out3") == -1);
+  const auto before = p.toJson().dump();
+  CHECK(p.ensureFinalOutput() == id);
+  CHECK(p.toJson().dump() == before);
+}
+
+TEST(preset_merge_remaps_modules_and_copies_part_settings) {
+  Patch p = partPreset();
+  p.name = "Base";
+  p.category = "Test";
+  p.tempo = 92;
+  p.glide = 0.25f;
+  p.find("note1")->source = "Keys";
+  p.find("note1")->params["group"] = 3;
+  p.find("macros1")->x = -120.f;
+  p.macros[0] = 0.4f;
+  float bottom = 0;
+  for (const auto& m : p.modules) bottom = std::max(bottom, m.y + patchCardHeight(*findModule(m.type)));
+
+  Patch incoming = partPreset();
+  incoming.name = "Added";
+  incoming.voiceMode = VoiceMode::Legato;
+  incoming.polyphony = 4;
+  incoming.bendRange = 12;
+  incoming.glide = 0.5f;
+  incoming.find("macros1")->params["page"] = 3;
+  incoming.macros[24] = 0.75f;
+  incoming.macroNames[24] = "Colour";
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok && result.problems.empty());
+  if (!result.ok) return;
+  CHECK(p.name == "Base + Added" && p.category == "Test" && p.tempo == 92);
+  CHECK(p.polyphony == 8 && p.voiceMode == VoiceMode::Poly && p.bendRange == 2 && p.glide == 0);
+  CHECK(result.firstNoteIn == "note2" && result.channel == 2 && result.finalChannel == 1);
+  CHECK(param(p, "note1", "channel") == 1 && param(p, "note2", "group") == 3);
+  CHECK(p.find("note2")->source == "Keys");
+  CHECK(param(p, "note1", "glide") == 0.25f && param(p, "note2", "glide") == 0.5f);
+  CHECK(param(p, "note2", "bend") == 12 && param(p, "note2", "voices") == 4 && param(p, "note2", "mode") == 3);
+  CHECK(param(p, "note1", "bend") == 0 && param(p, "note1", "voices") == 0 && param(p, "note1", "mode") == 0);
+  CHECK(p.find("osc2")->part == "note2" && p.find("out2")->part == "note2" && p.find("macros2")->part == "note2");
+  CHECK(connected(p, {"note2", "pitch"}, {"osc2", "pitch"}));
+  CHECK(connected(p, {"osc2", "out"}, {"out2", "l"}));
+  CHECK(p.mods.back().from.module == "macros2" && p.mods.back().to.module == "osc2");
+  CHECK(param(p, "macros2", "page") == 1 && p.macros[8] == 0.75f && p.macroNames[8] == "Colour");
+  CHECK(p.macros[0] == 0.4f);
+  CHECK(p.find("note2")->x == -120.f && p.find("note2")->y == bottom + 80.f);
+  CHECK(p.finalChannelOf("out1") == 0 && p.finalChannelOf("out2") == 1);
+  std::vector<std::string> problems;
+  CHECK(Patch::fromJson(Json::parse(p.toJson().dump()), &problems).toJson().dump() == p.toJson().dump());
+  CHECK(problems.empty());
+}
+
+TEST(preset_merge_flattens_incoming_mixer_channels) {
+  Patch p = partPreset();
+  const auto destination = p.ensureFinalOutput();
+  Patch incoming = partPreset();
+  const auto mixer = incoming.ensureFinalOutput();
+  incoming.cables[incoming.cables.size() - 2].to.port = "l8";
+  incoming.cables.back().to.port = "r8";
+  incoming.find(mixer)->params = {{"lvl8", -14.f}, {"pan8", -0.25f}, {"mute8", 1.f}};
+  incoming.mods.push_back({{"macros1", "m2"}, {mixer, "lvl8"}, -0.5f});
+  incoming.find(mixer)->inputAmounts["param:lvl8"] = -0.25f;
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok && result.problems.empty() && result.finalChannel == 1);
+  CHECK(p.finalOutput()->id == destination);
+  CHECK(std::count_if(p.modules.begin(), p.modules.end(), [](const auto& m) { return m.type == "io.final"; }) == 1);
+  CHECK(connected(p, {"out2", "r"}, {destination, "r2"}));
+  CHECK(param(p, destination, "lvl2") == -14.f);
+  CHECK(param(p, destination, "pan2") == -0.25f);
+  CHECK(param(p, destination, "mute2") == 1.f);
+  CHECK((p.mods.back().from == PortRef{"macros2", "m2"}));
+  CHECK((p.mods.back().to == PortRef{destination, "lvl2"}));
+  CHECK(p.finalOutput()->portAmount("param:lvl2", true) == -0.25f);
+}
+
+TEST(preset_merge_rewires_output_when_its_mixer_only_connection_is_dropped) {
+  Patch p = partPreset();
+  Patch incoming = partPreset();
+  incoming.ensureFinalOutput();
+  incoming.cables.pop_back();
+  incoming.cables.back().to.port = "param:lvl8";
+  incoming.enableConnectedAmounts();
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok && result.problems.size() == 1);
+  CHECK(result.finalChannel == 1);
+  CHECK(p.finalChannelOf("out2") == 1);
+  CHECK(connected(p, {"out2", "r"}, {p.finalOutput()->id, "r2"}));
+}
+
+TEST(preset_merge_remaps_later_collisions_and_keeps_full_macro_pages) {
+  Patch p = partPreset();
+  for (int page = 1; page < kMacroPages; ++page)
+    p.modules.push_back({p.uniqueId("macros"), "io.macros", 0, 0, true, {{"page", float(page)}}});
+  p.macros[0] = 0.25f;
+  p.macroNames[0] = "Original";
+  Patch incoming;
+  incoming.modules = {{"osc1", "osc.basic", 0, 0, false, {}}, {"osc2", "osc.basic", 0, 0, false, {}},
+                      {"out1", "io.out", 0, 0, true, {}}, {"macros1", "io.macros", 0, 0, true, {}}};
+  incoming.cables = {{{"osc1", "out"}, {"out1", "l"}}, {{"osc2", "out"}, {"out1", "r"}}};
+  incoming.macros[0] = 0.75f;
+  incoming.macroNames[0] = "Incoming";
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok && result.problems.empty() && result.firstNoteIn.empty() && result.channel == 0);
+  CHECK(connected(p, {"osc2", "out"}, {"out2", "l"}));
+  CHECK(connected(p, {"osc3", "out"}, {"out2", "r"}));
+  CHECK(p.find("osc2")->part.empty() && p.find("out2")->part.empty());
+  CHECK(param(p, "macros5", "page") == 0.f);
+  CHECK(p.macros[0] == 0.25f && p.macroNames[0] == "Original");
+}
+
+TEST(preset_merge_capacity_refusals_and_empty_copy) {
+  Patch p = partPreset();
+  for (int i = 1; i < Patch::kMaxNoteIns; ++i) p.addNoteIn(0, 0);
+  const Patch incoming = partPreset();
+  auto before = p.toJson().dump();
+  auto result = p.addPreset(incoming);
+  CHECK(!result.ok && result.error == "A patch holds at most 8 Note Ins");
+  CHECK(p.toJson().dump() == before);
+
+  p = partPreset();
+  for (int i = 1; i < Patch::kFinalChannels; ++i)
+    p.modules.push_back({p.uniqueId("out"), "io.out", 0, 0, true, {}});
+  before = p.toJson().dump();
+  result = p.addPreset(incoming);
+  CHECK(!result.ok && result.error == "Final Output has no free channel");
+  CHECK(p.toJson().dump() == before);
+  p.ensureFinalOutput();
+  before = p.toJson().dump();
+  Patch withFinal = incoming;
+  withFinal.ensureFinalOutput();
+  result = p.addPreset(withFinal);
+  CHECK(!result.ok && result.error == "Final Output has no free channel");
+  CHECK(p.toJson().dump() == before);
+
+  Patch empty;
+  empty.name = "Empty";
+  result = empty.addPreset(withFinal);
+  CHECK(result.ok && result.firstNoteIn == "note1" && result.channel == 0 && result.finalChannel == 0);
+  CHECK(empty.toJson().dump() == withFinal.toJson().dump());
+}
+
+TEST(preset_merge_host_commits_factory_patch_and_syncs_filled_pages) {
+  Instrument inst;
+  CHECK(inst.loadProgram(0));
+  AudioBlock block;
+  block.run(inst.engine());
+  const auto& bank = inst.presets();
+  int index = 1;
+  for (; index < bank.size(); ++index) {
+    const auto& p = bank.at(index).patch;
+    if (std::any_of(p.modules.begin(), p.modules.end(), [](const auto& m) { return m.type == "io.macros"; })) break;
+  }
+  CHECK(index < bank.size());
+  if (index == bank.size()) return;
+  inst.setMacro(0, 0.75f);
+  inst.setMacro(8, 0.99f);
+  block.run(inst.engine());
+  CHECK(inst.channelList().size() == 1);
+  const auto result = inst.addPreset(index);
+  CHECK(result.ok && result.problems.empty());
+  CHECK(inst.program() == 0 && inst.channelList().size() == 2);
+  block.run(inst.engine());
+  CHECK(inst.engine().macro(0) == 0.75f);
+  CHECK(inst.engine().macro(8) == inst.engine().patch().macros[8] && inst.engine().macro(8) != 0.99f);
+  const auto bad = inst.addPreset(-1);
+  CHECK(!bad.ok && bad.error == "No such preset");
+}
+
+TEST(parts_glide_uses_override_and_patch_command) {
+  Patch p;
+  p.polyphony = 2;
+  p.glide = 0.5f;
+  p.addNoteIn(0, 0);
+  const auto second = p.addNoteIn(0, 0);
+  p.find(second)->params["glide"] = 1.f;
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  sendLive(e, m2NoteOn(0, 72, 0xC000));
+  sendLive(e, m2NoteOn(1, 72, 0xC000));
+  block.run(e);
+  CHECK(e.laneView(0).pitchVoct > e.laneView(2).pitchVoct);
+  CHECK(e.laneView(2).pitchVoct > 0.f);
+  CHECK(e.command({CommandType::SetGlide, 0, 0.f}));
+  sendLive(e, m2NoteOn(0, 84, 0xC000));
+  sendLive(e, m2NoteOn(1, 84, 0xC000));
+  block.run(e);
+  CHECK(e.laneView(1).pitchVoct == 2.f);
+  CHECK(e.laneView(3).pitchVoct > 0.f && e.laneView(3).pitchVoct < 0.03f);
+}
+
+TEST(parts_bend_range_uses_override_and_independent_rpn) {
+  Patch p;
+  p.polyphony = 1;
+  p.bendRange = 3;
+  p.addNoteIn(0, 0);
+  const auto second = p.addNoteIn(0, 0);
+  p.find(second)->params["bend"] = 12;
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  for (uint8_t ch : {0, 1}) {
+    sendLive(e, m2PitchBend(ch, 0xFFFFFFFF));
+    sendLive(e, m2NoteOn(ch, 60, 0xC000));
+  }
+  block.run(e);
+  CHECK(std::abs(e.laneView(0).pitchVoct - 0.25f) < 1e-5f);
+  CHECK(std::abs(e.laneView(1).pitchVoct - 1.f) < 1e-5f);
+  sendLive(e, m2Controller(true, 1, 0, 0, 6u << 25));
+  for (int i = 0; i < 10; ++i) block.run(e);
+  CHECK(std::abs(e.laneView(0).pitchVoct - 0.25f) < 1e-5f);
+  CHECK(std::abs(e.laneView(1).pitchVoct - 0.5f) < 1e-5f);
+  CHECK(e.command({CommandType::SetBendRange, 0, 9.f}));
+  for (int i = 0; i < 10; ++i) block.run(e);
+  CHECK(std::abs(e.laneView(0).pitchVoct - 0.75f) < 1e-5f);
+  CHECK(std::abs(e.laneView(1).pitchVoct - 0.5f) < 1e-5f);
+}

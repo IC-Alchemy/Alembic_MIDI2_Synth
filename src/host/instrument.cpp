@@ -301,6 +301,44 @@ bool Instrument::loadProgram(int index) {
   return true;
 }
 
+PresetMerge Instrument::addPreset(int index) {
+  if (index < 0 || index >= presets_.size()) {
+    PresetMerge result;
+    result.error = "No such preset";
+    return result;
+  }
+
+  auto& patch = engine_.edit();
+  const bool wasEmpty = patch.modules.empty();
+  const auto& def = *findModule("io.macros");
+  const int pageParam = def.paramIndex("page");
+  const auto usedPages = [&](const Patch& p) {
+    std::array<bool, kMacroPages> pages{};
+    for (const auto& m : p.modules)
+      if (m.type == "io.macros") pages[size_t(m.param(def, pageParam))] = true;
+    return pages;
+  };
+  const auto before = usedPages(patch);
+  auto result = patch.addPreset(presets_.at(index).patch);
+  if (!result.ok) return result;
+  if (wasEmpty) {
+    // The patch became a copy of the preset: load it fresh so its tempo and macros apply.
+    const Patch copy = patch;
+    load(copy, program_);
+    return result;
+  }
+
+  engine_.commit();
+  const auto after = usedPages(patch);
+  for (int page = 0; page < kMacroPages; ++page) {
+    if (!wasEmpty && (before[size_t(page)] || !after[size_t(page)])) continue;
+    for (int i = page * 8; i < (page + 1) * 8; ++i) setMacro(i, patch.macros[size_t(i)]);
+  }
+  channelDirty_ = true;
+  notifyChanges(true);
+  return result;
+}
+
 void Instrument::loadPatch(const Patch& p) { load(p, -1); }
 
 void Instrument::load(const Patch& p, int program) {

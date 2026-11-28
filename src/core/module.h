@@ -18,8 +18,8 @@ namespace alembic {
 
 inline constexpr int kBlock = 32;
 inline constexpr int kMaxLanes = 16;
-inline constexpr int kMaxPorts = 8;
-inline constexpr int kMaxParams = 16;
+inline constexpr int kMaxPorts = 16;
+inline constexpr int kMaxParams = 32;
 inline constexpr int kMacroPages = 4;
 inline constexpr int kMacroCount = kMacroPages * 8;  // four pages of eight (rpdsp::KnobBank<4, 8>)
 inline constexpr float kC4Hz = 261.625565f;

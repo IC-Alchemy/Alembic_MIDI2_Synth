@@ -105,6 +105,8 @@ struct PartPlan {
   int firstLane = 0, lanes = 1;
   int group = 0, channel = 0;
   VoiceMode mode = VoiceMode::Poly;
+  float glide = 0, bendRange = 2;
+  bool usesPatchBend = true;
   bool hasVoiceTaps = false;
 };
 
@@ -114,11 +116,12 @@ struct Plan {
   int lanes = 1;
   int partCount = 0;
   std::array<PartPlan, Patch::kMaxNoteIns> parts;
-  float glide = 0, bendRange = 2, tempo = 120;
+  float glide = 0, tempo = 120;
   std::array<float, kMacroCount> macros{};
   std::vector<std::unique_ptr<Node>> nodes;
   std::map<std::string, int> index;
-  Instance* out = nullptr;
+  // Stereo buffers owned by instances. Final Output alone, or Outputs in patch order.
+  std::vector<std::array<const float*, 2>> outputs;
   std::vector<std::shared_ptr<Instance>> instances;
 };
 
@@ -252,12 +255,19 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
   auto plan = std::make_shared<Plan>();
   plan->lanes = 0;
   std::map<std::string, int> partIndexes;
+  const auto& noteDef = *findModule("io.note");
+  const int glide = noteDef.paramIndex("glide"), bend = noteDef.paramIndex("bend");
   for (const auto& config : p.partLayout()) {
     if (!config.lanes) break;
     auto& part = plan->parts[size_t(plan->partCount)];
+    part.bendRange = p.bendRange;
     if (config.noteIn) {
       part.id = config.noteIn->id;
       part.sourceName = config.noteIn->source;
+      part.glide = config.noteIn->param(noteDef, glide);
+      const float bendOverride = config.noteIn->param(noteDef, bend);
+      part.usesPatchBend = bendOverride <= 0.f;
+      if (!part.usesPatchBend) part.bendRange = bendOverride;
     }
     part.inputSource.store(resolveInputSource(part.sourceName), std::memory_order_relaxed);
     part.firstLane = config.firstLane;
@@ -269,12 +279,12 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
     partIndexes.emplace(part.id, plan->partCount++);
   }
   plan->glide = p.glide;
-  plan->bendRange = p.bendRange;
   plan->tempo = p.tempo;
   plan->macros = p.macros;
 
   // Instances, reused from the previous plan where possible.
   std::map<std::string, std::shared_ptr<Instance>> byId;
+  const auto* final = p.finalOutput();
   for (const auto& m : p.modules) {
     const ModuleDef* d = findModule(m.type);
     if (!d) continue;
@@ -311,6 +321,8 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
       inst->clearParamViews();  // routes may have gone; the audio thread re-marks the modulated ones
     }
     byId[m.id] = inst;
+    if (final ? &m == final : m.type == "io.out")
+      plan->outputs.push_back({inst->outPtr(0, 0), inst->outPtr(0, 1)});
     plan->instances.push_back(inst);
   }
 
@@ -378,7 +390,6 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
       node->continuous[size_t(i)] = has && (d->params[size_t(i)].curve == Curve::Linear || d->params[size_t(i)].curve == Curve::Exp);
     }
     plan->index[m.id] = int(plan->nodes.size());
-    if (d->type == "io.out") plan->out = node->inst.get();
     plan->nodes.push_back(std::move(node));
   }
 
@@ -535,12 +546,15 @@ Engine::LaneView Engine::laneView(int lane) const {
 void Engine::activatePlan(Plan& plan) {
   const Plan* previous = cur_;
   const bool fresh = !previous || plan.patchLoad != previous->patchLoad;
-  const bool bendRangeChanged = fresh || plan.bendRange != previous->bendRange;
   std::array<bool, Patch::kMaxNoteIns> resetVoices{};
   std::array<bool, Patch::kMaxNoteIns> newPart{};
+  // Read everything needed from `previous` before publishing the new serial: once
+  // published, the control thread may free the previous plan.
+  std::array<bool, Patch::kMaxNoteIns> bendChanged{};
   for (int i = 0; i < std::max(partCount_, plan.partCount); ++i) {
     auto& next = plan.parts[size_t(i)];
     const auto* old = previous && i < partCount_ ? &previous->parts[size_t(i)] : nullptr;
+    bendChanged[size_t(i)] = !old || next.bendRange != old->bendRange || next.usesPatchBend != old->usesPatchBend;
     const bool exists = i < plan.partCount;
     const bool samePart = exists && old && (old->id == next.id || (partCount_ == 1 && plan.partCount == 1));
     const bool sameFilter = samePart && old->channel == next.channel && old->group == next.group &&
@@ -565,7 +579,7 @@ void Engine::activatePlan(Plan& plan) {
       part.rpnLsb.fill(0);
       part.bankMsb.fill(0);
       part.bankLsb.fill(0);
-      setBendRange(part, plan.bendRange);
+      setBendRange(part, next.bendRange);
       part.mpeBendRange = 48.f;
       part.mpeBendRangeValue = 48u << 25;
       part.global.modWheel = part.global.breath = part.global.sustain = 0;
@@ -576,7 +590,6 @@ void Engine::activatePlan(Plan& plan) {
 
   cur_ = &plan;
   activeSerial_.store(plan.serial, std::memory_order_release);
-  glide_ = plan.glide;
   laneCount_ = plan.lanes;
   for (int i = 0; i < plan.partCount; ++i) {
     const auto& config = plan.parts[size_t(i)];
@@ -586,7 +599,8 @@ void Engine::activatePlan(Plan& plan) {
     part.laneEnd = config.firstLane + config.lanes;
     part.mode = config.mode;
     part.allChannels = config.channel == 0;
-    if (newPart[size_t(i)] || bendRangeChanged) setBendRange(part, plan.bendRange);
+    part.glide = config.glide > 0.f ? config.glide : plan.glide;
+    if (fresh || newPart[size_t(i)] || bendChanged[size_t(i)]) setBendRange(part, config.bendRange);
     for (int l = part.firstLane; l < part.laneEnd; ++l) lanes_[size_t(l)]->part = i;
     if (resetVoices[size_t(i)] && part.mode == VoiceMode::Drone)
       startLane(*lanes_[size_t(part.firstLane)], {}, 48, 0.8f, false, false, -1);
@@ -868,14 +882,27 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
 
   // Master.
   const float gainTarget = masterGain_ * channelVolume_ * channelVolume_;
-  if (plan.out) {
-    const float* l = plan.out->outPtr(0, 0);
-    const float* r = plan.out->outPtr(0, 1);
+  if (!plan.outputs.empty()) {
+    const auto& [l, r] = plan.outputs.front();
     const float step = (gainTarget - gainSmoothed_) / float(frames);
-    for (int i = 0; i < frames; ++i) {
-      gainSmoothed_ += step;
-      left[i] = l[i] * gainSmoothed_;
-      right[i] = r[i] * gainSmoothed_;
+    if (plan.outputs.size() == 1) {
+      for (int i = 0; i < frames; ++i) {
+        gainSmoothed_ += step;
+        left[i] = l[i] * gainSmoothed_;
+        right[i] = r[i] * gainSmoothed_;
+      }
+    } else {
+      for (int i = 0; i < frames; ++i) {
+        float sumL = l[i], sumR = r[i];
+        for (size_t k = 1; k < plan.outputs.size(); ++k) {
+          const auto& [outL, outR] = plan.outputs[k];
+          sumL += outL[i];
+          sumR += outR[i];
+        }
+        gainSmoothed_ += step;
+        left[i] = sumL * gainSmoothed_;
+        right[i] = sumR * gainSmoothed_;
+      }
     }
   } else {
     std::fill(left, left + frames, 0.f);
@@ -1117,10 +1144,14 @@ void Engine::handleCommand(const Command& c) {
       tempoView_.store(std::clamp(c.value, 20.f, 300.f), std::memory_order_relaxed);
       break;
     case CommandType::SetGlide:
-      glide_ = std::clamp(c.value, 0.f, 10.f);
+      for (int i = 0; i < partCount_; ++i)
+        if (cur_->parts[size_t(i)].glide == 0.f)
+          parts_[size_t(i)].glide = std::clamp(c.value, 0.f, 10.f);
       break;
     case CommandType::SetBendRange:
-      for (int i = 0; i < partCount_; ++i) setBendRange(parts_[size_t(i)], std::clamp(c.value, 0.f, 96.f));
+      for (int i = 0; i < partCount_; ++i)
+        if (cur_->parts[size_t(i)].usesPatchBend)
+          setBendRange(parts_[size_t(i)], std::clamp(c.value, 0.f, 96.f));
       break;
     case CommandType::SetMacroCcs:
       macroCcs_ = c.index != 0;
@@ -1332,7 +1363,7 @@ float Engine::lanePitchSemis(const Lane& l) const {
   semis += l.pnBend * perNoteBendRange_;
   if (l.address.isClip()) {
     const ClipChannel& channel = part.clipChannels[l.address.clipSlot()];
-    const float range = channel.bendRange >= 0 ? channel.bendRange : cur_->bendRange;
+    const float range = channel.bendRange >= 0 ? channel.bendRange : cur_->parts[size_t(l.part)].bendRange;
     semis += channel.bend * range;
   } else {
     if (part.mpe() && l.address.channel != 0)
@@ -1389,9 +1420,9 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
   l.quiet = 0;
   const float pitch = (lanePitchSemis(l) - 60.f) / 12.f;
   l.pitchTarget = pitch;
-  if (glide && glide_ > 0.f) {
+  if (glide && part.glide > 0.f) {
     if (!wasActive) l.pitchS.reset(part.lastPitchVoct);
-    l.pitchS.setRampMilliseconds(glide_ * 1000.f);
+    l.pitchS.setRampMilliseconds(part.glide * 1000.f);
     l.pitchS.setTarget(pitch);
   } else {
     l.pitchS.setRampMilliseconds(2.f);
