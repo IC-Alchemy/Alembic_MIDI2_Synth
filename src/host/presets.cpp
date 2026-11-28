@@ -22,50 +22,6 @@ std::vector<std::string>& problemLog() {
 using presetdetail::B;
 using presetdetail::problemLog;
 
-void autoLayout(Patch& p) {
-  // Depth = longest cable path from a module with no cabled inputs. Bounded
-  // relaxation so feedback loops cannot spin.
-  std::map<std::string, int> depth;
-  for (const auto& m : p.modules) depth[m.id] = 0;
-  for (size_t pass = 0; pass < p.modules.size(); ++pass) {
-    bool changed = false;
-    for (const auto& c : p.cables) {
-      if (!depth.count(c.from.module) || !depth.count(c.to.module)) continue;
-      const int d = depth[c.from.module] + 1;
-      if (d > depth[c.to.module] && d < int(p.modules.size()) + 1) {
-        depth[c.to.module] = d;
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  // Modules only feeding modulation routes sit one column left of their target.
-  for (const auto& r : p.mods)
-    if (depth.count(r.from.module) && depth.count(r.to.module) && depth[r.from.module] == 0)
-      depth[r.from.module] = std::max(0, depth[r.to.module] - 1);
-  std::map<int, float> widths, xByColumn, yByColumn;
-  for (const auto& m : p.modules) {
-    if (const auto* d = findModule(m.type)) {
-      const int col = depth[m.id];
-      widths[col] = std::max(widths[col], patchCardWidth(*d));
-    }
-  }
-  float x = 40.f;
-  for (const auto& column : widths) {
-    xByColumn[column.first] = x;
-    yByColumn[column.first] = 40.f;
-    x += column.second + 72.f;
-  }
-  for (auto& m : p.modules) {
-    const auto* d = findModule(m.type);
-    if (!d) continue;
-    const int col = depth[m.id];
-    m.x = xByColumn[col];
-    m.y = yByColumn[col];
-    yByColumn[col] += patchCardHeight(*d) + 64.f;
-  }
-}
-
 std::vector<std::string> factoryPatchProblems() {
   problemLog().clear();
   factoryPatches();

@@ -23,8 +23,11 @@ std::vector<Patch> factoryPatches();
 // What sanitize() had to drop from the factory set (should be empty; tests check).
 std::vector<std::string> factoryPatchProblems();
 
-// Places modules left to right by signal depth (used by the factory set and
-// the editor's "tidy").
+// Tidy: columns left to right by signal depth, each column ordered to cut cable
+// crossings and lined up so cables run straight where they can. Modules that take
+// more modulation than they send lean slightly lower, senders slightly higher.
+// Several parts get a band each. Used by the factory set and the editor's Tidy.
+// See patch_autolayout.cpp.
 void autoLayout(Patch& p);
 
 class PresetBank {

@@ -77,6 +77,7 @@ add_library(alembic_core STATIC
   src/ci/ci_initiator.cpp
   src/host/instrument.cpp
   src/host/module_suggest.cpp
+  src/host/patch_autolayout.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
   src/host/presets_multi.cpp
@@ -107,6 +108,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_preset_merge.cpp
     tests/test_ci.cpp
     tests/test_presets.cpp
+    tests/test_layout.cpp
     tests/test_threads.cpp
     tests/test_intonation.cpp
     tests/test_suggest.cpp
