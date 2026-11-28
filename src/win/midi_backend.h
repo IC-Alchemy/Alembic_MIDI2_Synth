@@ -76,6 +76,8 @@ class Backend {
   virtual std::wstring name() const = 0;
   virtual bool usesUmp() const = 0;
   virtual std::vector<MidiEndpoint> endpoints() = 0;
+  // The inputs open now: id, name and source only.
+  virtual std::vector<MidiEndpoint> opened() = 0;
   virtual bool open(const std::wstring& id, std::wstring* error) = 0;
   virtual void closeAll() = 0;
   virtual bool sendSysEx(uint16_t source, uint8_t group, const uint8_t* payload, size_t size,

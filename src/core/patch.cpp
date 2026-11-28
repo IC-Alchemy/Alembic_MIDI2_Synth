@@ -42,7 +42,99 @@ float PatchModule::portAmount(const std::string& key, bool input) const {
 }
 
 int Patch::lanes() const {
-  return voiceMode == VoiceMode::Poly ? std::clamp(polyphony, 1, kMaxLanes) : 1;
+  int total = 0;
+  for (const auto& part : partLayout()) total += part.lanes;
+  return total;
+}
+
+std::array<PatchPart, Patch::kMaxNoteIns> Patch::partLayout() const {
+  std::array<PatchPart, kMaxNoteIns> parts{};
+  int count = 0;
+  const auto& def = *findModule("io.note");
+  const int voices = def.paramIndex("voices"), mode = def.paramIndex("mode");
+  const int group = def.paramIndex("group"), channel = def.paramIndex("channel");
+  for (const auto& m : modules) {
+    if (m.type != "io.note") continue;
+    auto& part = parts[size_t(count++)];
+    part.noteIn = &m;
+    part.lanes = int(m.param(def, voices));
+    part.group = int(m.param(def, group));
+    part.channel = int(m.param(def, channel));
+    const int overrideMode = int(m.param(def, mode));
+    part.mode = overrideMode ? VoiceMode(overrideMode - 1) : voiceMode;
+    if (count == kMaxNoteIns) break;
+  }
+  if (count == 0) {
+    parts[0].mode = voiceMode;
+    count = 1;
+  }
+  int total = 0;
+  for (int i = 0; i < count; ++i) {
+    auto& part = parts[size_t(i)];
+    if (part.mode != VoiceMode::Poly) part.lanes = 1;
+    else if (!part.lanes) part.lanes = std::clamp(polyphony, 1, kMaxLanes);
+    total += part.lanes;
+  }
+  while (total > kMaxLanes) {
+    // Ties are trimmed in Note In order.
+    auto largest = std::max_element(parts.begin(), parts.begin() + count,
+                                    [](const PatchPart& a, const PatchPart& b) { return a.lanes < b.lanes; });
+    --largest->lanes;
+    --total;
+  }
+  int first = 0;
+  for (int i = 0; i < count; ++i) {
+    parts[size_t(i)].firstLane = first;
+    first += parts[size_t(i)].lanes;
+  }
+  return parts;
+}
+
+std::vector<std::string> Patch::noteIns() const {
+  std::vector<std::string> ids;
+  for (const auto& m : modules)
+    if (m.type == "io.note") ids.push_back(m.id);
+  return ids;
+}
+
+std::string Patch::partOf(const PatchModule& m) const {
+  if (m.type == "io.note") return m.id;
+  if (!m.part.empty()) {
+    const auto* note = find(m.part);
+    if (note && note->type == "io.note") return note->id;
+  }
+  for (const auto& note : modules)
+    if (note.type == "io.note") return note.id;
+  return {};
+}
+
+std::string Patch::addNoteIn(float x, float y) {
+  const auto ids = noteIns();
+  if (ids.size() >= kMaxNoteIns) return {};
+  PatchModule note;
+  note.id = uniqueId("note");
+  note.type = "io.note";
+  note.x = x;
+  note.y = y;
+  const auto& def = *findModule(note.type);
+  const int channel = def.paramIndex("channel"), group = def.paramIndex("group");
+  if (!ids.empty()) {
+    auto& last = *find(ids.back());
+    if (ids.size() == 1 && last.param(def, channel) == 0.f) last.params["channel"] = 1.f;
+    note.source = last.source;
+    const float groupValue = last.param(def, group);
+    if (groupValue) note.params["group"] = groupValue;
+    std::array<bool, 17> used{};
+    for (const auto& id : ids) {
+      const auto& other = *find(id);
+      if (other.source == note.source && other.param(def, group) == groupValue)
+        used[size_t(other.param(def, channel))] = true;
+    }
+    const auto free = std::find(used.begin() + 1, used.end(), false);
+    note.params["channel"] = free == used.end() ? 1.f : float(free - used.begin());
+  }
+  modules.push_back(std::move(note));
+  return modules.back().id;
 }
 
 PatchModule* Patch::find(const std::string& id) {
@@ -81,6 +173,7 @@ int Patch::wireNoteInputs(const std::string& moduleId) {
   if (!d || m->type == "io.note" || m->type == "io.lastnote") return 0;
   const bool voice = rateOf(*m) == Rate::Voice;
   const float mx = m->x, my = m->y;
+  std::string part = partOf(*m);
   int added = 0;
   for (const auto& in : d->inputs) {
     const char* out = noteOutputFor(in.normal);
@@ -90,19 +183,23 @@ int Patch::wireNoteInputs(const std::string& moduleId) {
       if (c.to.module == moduleId && c.to.port == in.key) connected = true;
     if (connected) continue;
     const char* type = voice ? "io.note" : "io.lastnote";
-    std::string src;
-    for (const auto& pm : modules)
-      if (pm.type == type) src = pm.id;
+    std::string src = voice ? part : std::string{};
+    if (!voice) {
+      for (const auto& pm : modules)
+        if (pm.type == type && partOf(pm) == part) src = pm.id;
+    }
     if (src.empty()) {
       PatchModule nm;
       nm.type = type;
       nm.id = uniqueId(voice ? "note" : "lastnote");
+      if (!voice) nm.part = part;
       float left = mx;
       for (const auto& pm : modules) left = std::min(left, pm.x);
       nm.x = left - patchCardWidth(*findModule(type)) - 54.f;
       nm.y = voice ? my : my + 200;
       modules.push_back(nm);
       src = nm.id;
+      if (voice) part = src;
     }
     cables.push_back(Cable{PortRef{src, out}, PortRef{moduleId, in.key}});
     enableCableAmounts(cables.back());
@@ -163,7 +260,7 @@ std::vector<std::string> Patch::sanitize() {
   for (auto& m : macros) m = std::isfinite(m) ? std::clamp(m, 0.f, 1.f) : 0.f;
 
   // Modules: known type, unique id, singleton respected, params clamped.
-  std::set<std::string> ids, singletons;
+  std::set<std::string> ids, singletons, noteIds;
   std::vector<PatchModule> kept;
   for (auto& m : modules) {
     const ModuleDef* d = findModule(m.type);
@@ -178,6 +275,16 @@ std::vector<std::string> Patch::sanitize() {
     if (d->singleton && !singletons.insert(d->type).second) {
       dropped.push_back("module " + m.id + ": only one " + d->name + " allowed");
       continue;
+    }
+    if (m.type == "io.note") {
+      if (noteIds.size() == kMaxNoteIns) {
+        dropped.push_back("module " + m.id + ": only eight Note Ins allowed");
+        continue;
+      }
+      noteIds.insert(m.id);
+      m.part.clear();
+    } else {
+      m.source.clear();
     }
     if (!d->rateSelectable) m.global = d->rate == Rate::Global;
     std::map<std::string, float> params;
@@ -210,6 +317,8 @@ std::vector<std::string> Patch::sanitize() {
     kept.push_back(std::move(m));
   }
   modules = std::move(kept);
+  for (auto& m : modules)
+    if (!m.part.empty() && !noteIds.count(m.part)) m.part.clear();
 
   // Cables: existing output -> existing input, one cable per input.
   std::set<std::pair<std::string, std::string>> usedInputs;
@@ -242,7 +351,7 @@ std::vector<std::string> Patch::sanitize() {
     const ModuleDef* db = b ? findModule(b->type) : nullptr;
     const std::string desc = r.from.module + "." + r.from.port + " ~> " + r.to.module + "." + r.to.port;
     const int pi = db ? db->paramIndex(r.to.port) : -1;
-    if (!da || pi < 0 || da->outputIndex(r.from.port) < 0) {
+    if (!da || pi < 0 || !db->params[size_t(pi)].modulatable || da->outputIndex(r.from.port) < 0) {
       dropped.push_back("mod " + desc + ": no such port or parameter");
       continue;
     }
@@ -332,6 +441,8 @@ Json Patch::toJson() const {
     o.set("type", m.type);
     o.set("x", m.x);
     o.set("y", m.y);
+    if (m.type == "io.note" && !m.source.empty()) o.set("source", m.source);
+    if (m.type != "io.note" && !m.part.empty()) o.set("part", m.part);
     const ModuleDef* d = findModule(m.type);
     if (d && d->rateSelectable) o.set("global", m.global);
     Json p = Json::object();
@@ -391,6 +502,8 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
     if (!std::isfinite(pm.x)) pm.x = 0;
     if (!std::isfinite(pm.y)) pm.y = 0;
     pm.global = m["global"].asBool(false);
+    pm.source = m["source"].asString("");
+    pm.part = m["part"].asString("");
     for (const auto& kv : m["params"].members())
       if (kv.second.isNumber() || kv.second.isBool()) pm.params[kv.first] = float(kv.second.asNumber());
     readAmounts(m["inputAmounts"], pm.inputAmounts);

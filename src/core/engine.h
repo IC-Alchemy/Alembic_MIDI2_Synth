@@ -9,7 +9,7 @@
 //
 // A patch compiles into a Plan: nodes in processing order, each holding a
 // shared Instance (the module's DSP objects and output buffers). Instances are
-// reused across recompiles when the module id, type, rate and lane count are
+// reused across recompiles when the module id, type, rate and part slice are
 // unchanged, so editing cables or adding a module never resets what is already
 // sounding. Feedback cables are allowed: a node that reads an output not yet
 // computed this block gets the previous block's (one-block delay).
@@ -88,7 +88,7 @@ class Engine {
   // Structural edits: change patch() via edit() then call commit().
   Patch& edit() { return patch_; }
   void commit();
-  // Parameter change without recompiling.
+  // Parameter change. Note In configuration recompiles the plan.
   bool setParam(const std::string& moduleId, const std::string& key, float value);
   float param(const std::string& moduleId, const std::string& key) const;
   // Bipolar amount for a non-audio port, without recompiling.
@@ -105,6 +105,14 @@ class Engine {
   // it up at its next block; held notes move with it.
   void setNoteTable(const std::array<float, 128>& semis);
   const std::array<float, 128>& noteTable() const { return tuneWanted_; }
+
+  // Control thread. The MIDI inputs now open: display name and Ump::source.
+  // A Note In whose `source` names an input not in this list never matches
+  // (silent) until a later call lists it. Call whenever inputs open or close.
+  void setInputSources(const std::vector<std::pair<std::string, uint16_t>>& connected);
+  // Control thread. True when that Note In names a source not in the last
+  // setInputSources list.
+  bool noteInSourceMissing(const std::string& noteInId) const;
 
   // Any thread.
   bool sendUmp(const Ump& p, uint32_t take = 0) { return umpIn_.push(RecordedController{p, take}); }
@@ -138,12 +146,12 @@ class Engine {
   int focusLane() const { return focusLaneView_.load(std::memory_order_relaxed); }
   uint32_t gatedLanes() const { return gatedLanesView_.load(std::memory_order_relaxed); }
   uint32_t activeLanes() const { return activeLanesView_.load(std::memory_order_relaxed); }
-  // Block mean / peak of an output on the focus voice (or the global instance). 0 if unknown.
+  // Block mean / peak of an output on the module's part focus (or its global instance).
   float outputMean(const std::string& moduleId, int port) const;
   float outputPeak(const std::string& moduleId, int port) const;
-  // Block mean of an output on one voice lane (global modules: lane is ignored).
+  // Block mean of an output on an absolute voice lane (global modules ignore the lane).
   float laneOutput(const std::string& moduleId, int port, int lane) const;
-  // Effective normalised value of a modulated parameter on the focus voice; NaN when nothing modulates it.
+  // Effective normalised value on the module's part focus, or NaN when unmodulated.
   float paramModulated(const std::string& moduleId, int paramIndex) const;
 
   // Lane introspection for tests (audio thread data, read only when audio is not running).
@@ -159,6 +167,7 @@ class Engine {
   struct MidiAddress {
     int channel = 0;
     int clipGroup = -1;  // live input keeps its channel-only addressing
+    bool liveInput = false;  // hardware note origin, independent of channel matching
     bool isClip() const { return clipGroup >= 0; }
     size_t clipSlot() const { return size_t(clipGroup * 16 + channel); }
     bool operator==(const MidiAddress& other) const {
@@ -177,41 +186,65 @@ class Engine {
     float volume = 1, expression = 1;
     bool sustain = false;
   };
+  struct Part {
+    int index = 0, firstLane = 0, laneEnd = 1;
+    VoiceMode mode = VoiceMode::Poly;
+    bool allChannels = true, sustain = false, mpeOn = false;
+    bool mpe() const { return allChannels && mpeOn; }
+    std::array<StackNote, 16> noteStack{};
+    int noteStackSize = 0;
+    std::array<float, 16> chBend{}, chPressure{}, chTimbre{};
+    std::array<bool, 16> chTimbreSet{};
+    std::array<int, 16> rpnMsb{}, rpnLsb{}, bankMsb{}, bankLsb{};
+    std::array<ClipChannel, 16 * 16> clipChannels{};
+    float bendRange = 2.f, mpeBendRange = 48.f;
+    uint32_t bendRangeValue = 2u << 25, mpeBendRangeValue = 48u << 25, mpeConfigValue = 0;
+    GlobalInfo global;
+    float lastPitchVoct = 0, lastVelocity = 0;
+    std::array<float, kBlock> anyGate{}, lastPitch{};
+    int focusLane = -1;
+  };
   struct Lane;
+  int resolveInputSource(const std::string& name) const;
   void publish(std::shared_ptr<Plan> plan);
   std::shared_ptr<Plan> compile(const Patch& p, const Plan* previous);
   const Instance* viewInstance(const std::string& moduleId) const;
 
   // Audio thread.
   void processBlock(Plan& plan, float* left, float* right, int frames, MidiClipPlayer* clip);
+  void activatePlan(Plan& plan);
   void handleUmp(const Ump& p, uint32_t take = 0);
+  bool handleChannelVoice(Part& part, const Ump& p, uint32_t take);
   void handleCommand(const Command& c);
-  void noteOn(MidiAddress address, int note, float vel, int attrType, uint16_t attr);
-  void noteOff(MidiAddress address, int note, float relVel);
+  void noteOn(Part& part, MidiAddress address, int note, float vel, int attrType, uint16_t attr);
+  void noteOff(Part& part, MidiAddress address, int note, float relVel);
   void queueLaneRelease(Lane& l, float relVel);
   void releaseLane(Lane& l, float relVel);
   void startLane(Lane& l, MidiAddress address, int note, float vel, bool retrigger, bool glide,
                  float pitchOverride);
   void restoreMonoNote(Lane& l);
-  int allocateLane(MidiAddress address, int note);
+  int allocateLane(const Part& part, MidiAddress address, int note);
   float lanePitchSemis(const Lane& l) const;
-  float& channelPressure(MidiAddress address);
-  float channelTimbre(MidiAddress address) const;
-  float& channelBend(MidiAddress address);
-  void controlChange(MidiAddress address, int cc, float v01, uint32_t raw32);
-  void clipControlChange(MidiAddress address, int cc, float value);
-  bool registeredController(MidiAddress address, int bank, int index, uint32_t& value, bool relative = false);
+  static float& channelPressure(Part& part, MidiAddress address);
+  static float channelTimbre(const Part& part, MidiAddress address);
+  static float& channelBend(Part& part, MidiAddress address);
+  void controlChange(Part& part, MidiAddress address, int cc, float v01, uint32_t raw32);
+  void clipControlChange(Part& part, MidiAddress address, int cc, float value);
+  bool registeredController(Part& part, MidiAddress address, int bank, int index, uint32_t& value,
+                            bool relative = false);
   bool assignableController(int& bank, int& index, uint32_t& value, bool relative);
   void recordController(const Ump& event, int bank, int index, uint32_t value, uint32_t take);
-  void perNoteController(MidiAddress address, int note, bool registered, int index, uint32_t v);
-  void allNotesOff(bool hard, bool liveOnly = false);
-  void silenceClipVoices(const MidiAddress* channel, bool hard);
+  void perNoteController(const Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v);
+  void releaseLiveInput(Part& part);
+  void allNotesOff(Part& part, bool hard, bool liveOnly = false);
+  void silenceClipVoices(Part& part, const MidiAddress* channel, bool hard);
   void resetClipVoices(bool hard = true);
-  void setSustain(bool on);
-  void setClipSustain(MidiAddress address, bool on);
+  void setSustain(Part& part, bool on);
+  void setClipSustain(Part& part, MidiAddress address, bool on);
+  static void setBendRange(Part& part, float range);
   void syncKnobBank();
   void updateClock(int frames);
-  void prepareLanes(int frames);
+  void prepareLanes(Part& part, int frames);
   void finishLanes(Plan& plan, const std::array<float, kMaxLanes>& tapPeaks);
   void resetLaneDsp(Plan& plan, int lane);
   void resetAllDsp(Plan& plan);
@@ -221,6 +254,8 @@ class Engine {
   float sampleRate_ = 48000;
   int maxFrames_ = 4096;
   Patch patch_;
+  std::vector<std::pair<std::string, uint16_t>> inputSources_;
+  uint64_t patchLoad_ = 0;
   uint64_t nextSerial_ = 1;
   std::deque<std::shared_ptr<Plan>> plans_;  // newest at back
 
@@ -242,33 +277,19 @@ class Engine {
   Plan* cur_ = nullptr;
   std::vector<std::unique_ptr<Lane>> lanes_;
   int laneCount_ = 1;
-  VoiceMode mode_ = VoiceMode::Poly;
+  int partCount_ = 1;
+  std::array<Part, Patch::kMaxNoteIns> parts_{};
   uint64_t startCounter_ = 0;
   uint32_t noteSerial_ = 0;
-  std::array<StackNote, 16> noteStack_{};
-  int noteStackSize_ = 0;
-  bool sustain_ = false;
-  bool mpeOn_ = false;
+  bool mpeProfileOn_ = false;
   bool macroCcs_ = true;
   bool clockFollow_ = true;
-  float mpeBendRange_ = 48.f;
   float perNoteBendRange_ = 48.f;
   std::array<float, 128> tune_{};  // note -> semitones (audio thread)
-  float bendRange_ = 2.f;
-  uint32_t bendRangeValue_ = 2u << 25;
-  uint32_t mpeBendRangeValue_ = 48u << 25;
-  uint32_t mpeConfigValue_ = 0;
   float glide_ = 0.f;
-  std::array<float, 16> chBend_{};      // -1..1 per channel
-  std::array<float, 16> chPressure_{};  // 0..1 per channel
-  std::array<float, 16> chTimbre_{};    // 0..1 per channel (CC74)
-  std::array<bool, 16> chTimbreSet_{};
-  std::array<ClipChannel, 16 * 16> clipChannels_{};
-  std::array<int, 16> rpnMsb_{}, rpnLsb_{};
-  std::array<int, 16> bankMsb_{}, bankLsb_{};
   float masterGain_ = 1.f, channelVolume_ = 1.f;
   float gainSmoothed_ = 1.f;
-  GlobalInfo global_;
+  uint64_t blockIndex_ = 0;
   std::array<float, kMacroCount> macros_{};
   std::array<uint32_t, kMacroCount> macroValues_{};
   uint32_t pageControlValue_ = 0;
@@ -279,7 +300,6 @@ class Engine {
   bool knobsDirty_ = false;
   rpdsp::CallbackPerformanceMeter perf_;
   uint32_t perfBudget_ = 0;
-  float lastPitchVoct_ = 0, lastVelocity_ = 0;
 
   // Clock.
   bool internalRunning_ = true;
@@ -295,7 +315,6 @@ class Engine {
 
   // Shared constant buffers.
   std::array<float, kBlock> zeros_{}, ones_{};
-  std::array<float, kBlock> anyGate_{}, lastPitch_{}, lastVel_{};
 
   // Views.
   std::atomic<int> activeVoices_{0};

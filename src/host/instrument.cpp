@@ -313,11 +313,15 @@ void Instrument::load(const Patch& p, int program) {
 
 void Instrument::commitEdit() {
   engine_.commit();
+  channelDirty_ = true;
   notifyChanges(true);
 }
 
 bool Instrument::setParam(const std::string& moduleId, const std::string& key, float value) {
-  return engine_.setParam(moduleId, key, value);
+  if (!engine_.setParam(moduleId, key, value)) return false;
+  const auto* module = engine_.patch().find(moduleId);
+  if (key == "channel" && module && module->type == "io.note") channelDirty_ = true;
+  return true;
 }
 
 void Instrument::setMacro(int index, float value) {
@@ -411,32 +415,36 @@ Json Instrument::deviceInfo() const {
 
 Json Instrument::channelList() const {
   Json a = Json::array();
-  Json c = Json::object();
-  c.set("title", "Alembic");
-  c.set("channel", 1);
-  if (profileState_[kProfileMpe]) {
-    // Channel 1 manages the custom MPE profile. The member channels are 2–16.
-    c.set("clusterChannelStart", 2);
-    c.set("clusterLength", 15);
-    c.set("clusterType", "profile");
-  }
-  Json programs = Json::object();
-  programs.set("resource", "ProgramList");
-  programs.set("resId", kProgramCollectionId);
-  programs.set("title", "Presets");
-  Json links = Json::array();
-  links.push(std::move(programs));
-  c.set("links", std::move(links));
   const Patch& p = engine_.patch();
-  c.set("programTitle", p.name);
-  if (program_ >= 0) {
-    Json b = Json::array();
-    b.push((program_ / 128) >> 7);
-    b.push((program_ / 128) & 0x7F);
-    b.push(program_ % 128);
-    c.set("bankPC", std::move(b));
+  const auto parts = p.partLayout();
+  for (const auto& part : parts) {
+    if (!part.lanes) break;
+    Json c = Json::object();
+    c.set("title", parts[1].lanes ? part.noteIn->id : "Alembic");
+    c.set("channel", part.channel ? part.channel : 1);
+    if (!part.channel && profileState_[kProfileMpe]) {
+      // Channel 1 manages the custom MPE profile. The member channels are 2–16.
+      c.set("clusterChannelStart", 2);
+      c.set("clusterLength", 15);
+      c.set("clusterType", "profile");
+    }
+    Json programs = Json::object();
+    programs.set("resource", "ProgramList");
+    programs.set("resId", kProgramCollectionId);
+    programs.set("title", "Presets");
+    Json links = Json::array();
+    links.push(std::move(programs));
+    c.set("links", std::move(links));
+    c.set("programTitle", p.name);
+    if (program_ >= 0) {
+      Json b = Json::array();
+      b.push((program_ / 128) >> 7);
+      b.push((program_ / 128) & 0x7F);
+      b.push(program_ % 128);
+      c.set("bankPC", std::move(b));
+    }
+    a.push(std::move(c));
   }
-  a.push(std::move(c));
   return a;
 }
 
