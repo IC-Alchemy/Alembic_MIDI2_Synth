@@ -501,14 +501,21 @@ void registerEffects(std::vector<ModuleDef>& r) {
   const char* FX = "Effects";
   const char* DY = "Dynamics";
   {
+    std::vector<std::string> channels{"All"}, groups{"Any"};
+    for (int i = 1; i <= 16; ++i) {
+      channels.push_back(std::to_string(i));
+      groups.push_back(std::to_string(i));
+    }
     auto d = def<NoteIn>("io.note", "Note In", IO, "(engine) MIDI 2.0 note + per-note controllers",
-                         "Each voice's note: pitch, gate, velocity and MIDI 2.0 per-note expression.", Rate::Voice, {},
+                         "MIDI notes and per-note expression for one part, filtered by input, group and channel.", Rate::Voice, {},
                          {Out("pitch", "Pitch", PortKind::Pitch), Out("gate", "Gate", PortKind::Gate),
                           Out("vel", "Velocity", PortKind::Cv), Out("press", "Pressure", PortKind::Cv),
                           Out("timbre", "Timbre", PortKind::Cv), Out("mod", "Per-note mod", PortKind::Cv),
                           Out("rand", "Random", PortKind::Cv), Out("relvel", "Release vel", PortKind::Cv)},
-                         {});
-    d.singleton = true;
+                         {PE("channel", "Channel", std::move(channels)), PE("group", "Group", std::move(groups)),
+                          PI("voices", "Voices", 0, 16, 0),
+                          PE("mode", "Mode", {"Patch", "Poly", "Mono", "Legato", "Drone"})});
+    for (auto& param : d.params) param.modulatable = false;
     r.push_back(d);
   }
   {
@@ -519,7 +526,6 @@ void registerEffects(std::vector<ModuleDef>& r) {
                            {Out("pitch", "Pitch", PortKind::Pitch), Out("gate", "Any gate", PortKind::Gate),
                             Out("vel", "Velocity", PortKind::Cv), Out("press", "Pressure", PortKind::Cv)},
                            {});
-    d.singleton = true;
     r.push_back(d);
   }
   r.push_back(def<VoiceOut>("io.voice", "Voice Out", IO, "equalPowerPanLeft/Right",

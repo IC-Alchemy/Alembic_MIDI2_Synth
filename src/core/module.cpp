@@ -108,6 +108,7 @@ const std::vector<ModuleDef>& moduleRegistry() {
       d.inputs.reserve(d.inputs.size() + d.params.size());
       for (size_t i = 0; i < d.params.size(); ++i) {
         const auto& p = d.params[i];
+        if (!p.modulatable) continue;
         d.inputs.push_back({paramPortKey(p.key), p.name, PortKind::Cv, Normal::Zero, int(i)});
       }
     }

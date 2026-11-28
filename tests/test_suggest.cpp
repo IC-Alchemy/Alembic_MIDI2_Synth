@@ -169,6 +169,8 @@ TEST(suggest_leaves_out_singletons_in_patch) {
   CHECK(has(suggestModules("fx.room", "l", true), "io.out"));
   CHECK(has(suggestModules("env.adsr", "gate", false), "io.note"));
   CHECK(!has(suggestModules("fx.room", "l", true, &p), "io.out"));
+  CHECK(has(suggestModules("env.adsr", "gate", false, &p), "io.note"));
+  for (int i = 1; i < Patch::kMaxNoteIns; ++i) CHECK(!p.addNoteIn(0, 0).empty());
   CHECK(!has(suggestModules("env.adsr", "gate", false, &p), "io.note"));
   // Non-singletons stay.
   CHECK(has(suggestModules("osc.basic", "out", true, &p), "util.vca"));
