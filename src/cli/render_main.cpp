@@ -40,6 +40,7 @@ void usage() {
       "  --notes N,N,...        MIDI notes (default 48,55,60,64)\n"
       "  --channels LIST       MIDI channels, e.g. 1,2 or 1-8 (default 1)\n"
       "  --velocity V           0..1 (default 0.75)\n"
+      "  --pressure V           MIDI 2.0 poly pressure for each note, 0..1\n"
       "  --arp SECONDS          start each note this long after the last (default 0: a chord)\n"
       "  --hold SECONDS         how long the last note is held (default 2)\n"
       "  --tail SECONDS         time after release (default 3)\n"
@@ -136,7 +137,7 @@ std::vector<uint8_t> parseChannels(std::string_view list) {
 int main(int argc, char** argv) {
   std::string presetArg = "0", patchFile, outFile, notesArg = "48,55,60,64";
   std::string channelsArg = "1";
-  double velocity = 0.75, arp = 0, hold = 2, tail = 3;
+  double velocity = 0.75, pressure = 0, arp = 0, hold = 2, tail = 3;
   int rate = 48000;
   bool summary = false;
 
@@ -168,6 +169,14 @@ int main(int argc, char** argv) {
       channelsArg = next();
     } else if (a == "--velocity") {
       velocity = std::atof(next().c_str());
+    } else if (a == "--pressure") {
+      const std::string value = next();
+      char* end = nullptr;
+      pressure = std::strtod(value.c_str(), &end);
+      if (end == value.c_str() || *end || !std::isfinite(pressure) || pressure < 0 || pressure > 1) {
+        std::fprintf(stderr, "invalid pressure: \"%s\" (expected 0..1)\n", value.c_str());
+        return 2;
+      }
     } else if (a == "--arp") {
       arp = std::atof(next().c_str());
     } else if (a == "--hold") {
@@ -270,6 +279,7 @@ int main(int argc, char** argv) {
   };
 
   const uint16_t vel16 = uint16_t(std::clamp(velocity, 0.0, 1.0) * 65535.0);
+  const uint32_t pressure32 = uint32_t(std::llround(pressure * 4294967295.0));
   auto send = [&](Ump packet) {
     // Like clip playback, offline notes need no connected MIDI device.
     packet.source = kSourceMidiClip;
@@ -280,7 +290,10 @@ int main(int argc, char** argv) {
   };
   run(0.02);
   for (int n : notes) {
-    for (uint8_t ch : channels) send(m2NoteOn(ch, uint8_t(n), vel16));
+    for (uint8_t ch : channels) {
+      send(m2NoteOn(ch, uint8_t(n), vel16));
+      if (pressure32 > 0) send(m2PolyPressure(ch, uint8_t(n), pressure32));
+    }
     if (arp > 0) run(arp);
   }
   run(hold);

@@ -14,6 +14,11 @@
 
 using namespace alembic;
 
+namespace {
+constexpr const char* kPressurePads = "Pressure Pads";
+constexpr const char* kFutureBass = "Future Bass";
+}
+
 TEST(presets_load_cleanly_and_cover_every_module) {
   const auto problems = factoryPatchProblems();
   for (const auto& p : problems) CHECK_MSG(false, "%s", p.c_str());
@@ -53,7 +58,10 @@ TEST(presets_play_a_chord_and_release) {
       }
     };
     run(0.05);
-    for (int n : {48, 55, 60, 64}) e.sendUmp(m2NoteOn(0, uint8_t(n), 50000));
+    for (int n : {48, 55, 60, 64}) {
+      e.sendUmp(m2NoteOn(0, uint8_t(n), 50000));
+      if (patch.category == kPressurePads) e.sendUmp(m2PolyPressure(0, uint8_t(n), 0xffffffffu));
+    }
     run(1.5);
     const double rms = std::sqrt(sum / double(count));
     for (int n : {48, 55, 60, 64}) e.sendUmp(m2NoteOff(0, uint8_t(n)));
@@ -64,6 +72,180 @@ TEST(presets_play_a_chord_and_release) {
     if (patch.voiceMode != VoiceMode::Drone)
       CHECK_MSG(e.activeVoices() == 0, "%s: %d voices still active", patch.name.c_str(), e.activeVoices());
     std::printf("     %-18s peak %.3f rms %.4f cpu %.3f\n", patch.name.c_str(), peak, rms, e.cpuPeak());
+  }
+}
+
+TEST(pressure_pads_gate_each_note_and_open_three_delay_clouds) {
+  int pads = 0;
+  int pressureDelays = 0;
+  for (const auto& patch : factoryPatches()) {
+    if (patch.category != kPressurePads) continue;
+    ++pads;
+    CHECK(patch.voiceMode == VoiceMode::Poly && patch.lanes() == 8);
+
+    Engine e;
+    constexpr int chunk = 256;
+    e.prepare(48000, chunk);
+    e.loadPatch(patch);
+    std::array<float, chunk> l{}, r{};
+    auto render = [&](int blocks) {
+      float peak = 0.f;
+      for (int block = 0; block < blocks; ++block) {
+        e.process(l.data(), r.data(), chunk);
+        for (int i = 0; i < chunk; ++i)
+          peak = std::max({peak, std::abs(l[size_t(i)]), std::abs(r[size_t(i)])});
+      }
+      return peak;
+    };
+    auto send = [&](Ump packet) {
+      packet.source = 3;
+      CHECK(e.sendUmp(packet));
+    };
+    send(m2NoteOn(0, 60, 0xffffu));
+    send(m2NoteOn(0, 67, 0xffffu));
+    CHECK_MSG(render(20) == 0.f, "%s: note-on leaked through", patch.name.c_str());
+    send(m2PolyPressure(0, 60, 0x40000000u));
+    send(m2PolyPressure(0, 67, 0x20000000u));
+    CHECK_MSG(render(180) == 0.f, "%s: 25%% pressure leaked through", patch.name.c_str());
+
+    const auto* delay = patch.find("delay");
+    CHECK(delay && patch.find("verb"));
+    if (!delay) continue;
+    const auto* delayDef = findModule(delay->type);
+    const int fb = delayDef->paramIndex("fb");
+    const int mix = delayDef->paramIndex("mix");
+    const float baseFb = e.paramModulated("delay", fb);
+    const float baseMix = e.paramModulated("delay", mix);
+
+    // The older held note drives the shared delay even while the newer note stays closed.
+    const int quietLane = e.focusLane();
+    send(m2PolyPressure(0, 60, 0x80000000u));
+    CHECK_MSG(render(180) > 0.005f, "%s: no swell at 50%% pressure", patch.name.c_str());
+    CHECK(e.laneOutput("pressure", 0, quietLane) == 0.f);
+    send(m2PolyPressure(0, 60, 0xffffffffu));
+    CHECK_MSG(render(80) > 0.02f, "%s: no swell at full pressure", patch.name.c_str());
+    CHECK(e.laneOutput("pressure", 0, quietLane) == 0.f);
+    const bool pressureDelay = std::isfinite(baseFb) || std::isfinite(baseMix);
+    if (pressureDelay) {
+      ++pressureDelays;
+      CHECK(e.paramModulated("delay", fb) > baseFb);
+      CHECK(e.paramModulated("delay", mix) > baseMix);
+    }
+
+    send(m2PolyPressure(0, 60, 0x40000000u));
+    send(m2PolyPressure(0, 67, 0xffffffffu));
+    render(40);
+    CHECK(e.laneOutput("pressure", 0, quietLane) > 0.99f);
+    for (int lane = 0; lane < patch.lanes(); ++lane)
+      if (e.laneView(lane).note == 60) CHECK(e.laneOutput("pressure", 0, lane) == 0.f);
+
+    send(m2NoteOff(0, 60));
+    send(m2NoteOff(0, 67));
+    render(480);
+    CHECK(e.activeVoices() == 0);
+    CHECK_MSG(render(40) > 1e-5f, "%s: missing effect tail", patch.name.c_str());
+    if (pressureDelay) {
+      CHECK(std::abs(e.paramModulated("delay", fb) - baseFb) < 1e-5f);
+      CHECK(std::abs(e.paramModulated("delay", mix) - baseMix) < 1e-5f);
+    }
+  }
+  CHECK(pads == 8);
+  CHECK(pressureDelays == 3);
+}
+
+TEST(future_bass_keeps_one_voice_and_responds_to_both_midi_controls) {
+  constexpr int note = 36;
+  constexpr int block = 256;
+  int presets = 0;
+  std::set<std::pair<std::string, std::string>> velocityTargets;
+  for (const auto& patch : factoryPatches()) {
+    if (patch.category != kFutureBass) continue;
+    ++presets;
+    CHECK(patch.polyphony == 1);
+    CHECK(patch.voiceMode == VoiceMode::Mono);
+    for (const auto& route : patch.mods) {
+      if (route.from.module != "note" || route.from.port != "vel") continue;
+      const auto* target = patch.find(route.to.module);
+      if (target) CHECK(velocityTargets.emplace(target->type, route.to.port).second);
+    }
+
+    auto audition = [&](uint16_t velocity, uint32_t pressure) {
+      Engine e;
+      e.prepare(48000, block);
+      e.loadPatch(patch);
+      std::array<float, block> l{}, r{};
+      e.process(l.data(), r.data(), block);
+      CHECK(e.sendUmp(m2NoteOn(0, note, velocity)));
+      std::vector<float> sound;
+      sound.reserve(288 * block);
+      float peak = 0;
+      for (int b = 0; b < 384; ++b) {
+        if (b == 12) CHECK(e.sendUmp(m2PolyPressure(0, note, 0x0cccccccu)));  // 5%, inside the dead zone
+        if (b == 32) CHECK(e.sendUmp(m2PolyPressure(0, note, pressure)));
+        e.process(l.data(), r.data(), block);
+        if (b == 31) CHECK(e.laneOutput("aftertouch", 0, 0) == 0.f);
+        if (b == 32) CHECK(e.laneOutput("aftertouch", 0, 0) < 0.16f);
+        if (b == 95 && pressure != 0) CHECK(e.laneOutput("aftertouch", 0, 0) > 0.99f);
+        if (b >= 96) sound.insert(sound.end(), l.begin(), l.end());
+        for (int i = 0; i < block; ++i) peak = std::max({peak, std::fabs(l[i]), std::fabs(r[i])});
+      }
+      CHECK_MSG(peak > 0.15f && peak < 0.89f, "%s: bass peak %.4f", patch.name.c_str(), peak);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.sendUmp(m2NoteOn(0, note + 7, velocity)));
+      e.process(l.data(), r.data(), block);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.laneView(0).note == note + 7);
+      CHECK(e.sendUmp(m2NoteOff(0, note + 7)));
+      e.process(l.data(), r.data(), block);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.laneView(0).note == note);
+      return sound;
+    };
+    const auto soft = audition(13107, 0);
+    const auto hard = audition(58982, 0);
+    const auto pressed = audition(13107, 0xffffffffu);
+    auto difference = [](const auto& a, const auto& b) {
+      double energy = 0;
+      for (size_t i = 0; i < a.size(); ++i) {
+        const double delta = double(a[i]) - b[i];
+        energy += delta * delta;
+      }
+      return std::sqrt(energy / double(a.size()));
+    };
+    const double velocity = difference(soft, hard);
+    CHECK_MSG(velocity > 0.01, "%s: velocity difference %.5f RMS", patch.name.c_str(), velocity);
+    const double pressure = difference(soft, pressed);
+    CHECK_MSG(pressure > 0.01, "%s: pressure difference %.5f RMS", patch.name.c_str(), pressure);
+  }
+  CHECK(presets == 8);
+  CHECK(velocityTargets.size() == 8);
+}
+
+TEST(future_bass_jaw_phrase_stays_on_the_transport_grid) {
+  const auto presets = factoryPatches();
+  const auto jaw = std::find_if(presets.begin(), presets.end(), [](const auto& patch) {
+    return patch.name == "Antimatter Jaw";
+  });
+  CHECK(jaw != presets.end());
+  if (jaw == presets.end()) return;
+  constexpr std::array<bool, 16> expected{
+      true, true, true, false, true, true, true, false, true, true, true, true, true, true, true, false};
+  constexpr int block = 64;
+  for (float tempo : {96.f, 140.f}) {
+    Patch patch = *jaw;
+    patch.tempo = tempo;
+    Engine e;
+    e.prepare(48000, block);
+    e.loadPatch(patch);
+    std::array<float, block> l{}, r{};
+    CHECK(e.sendUmp(m2NoteOn(0, 36, 45000)));
+    for (size_t step = 0; step < expected.size(); ++step) {
+      const double middle = (double(step) + 0.5) / 4.0;
+      for (int b = 0; b < 480 && e.beatPosition() < middle; ++b) e.process(l.data(), r.data(), block);
+      CHECK(e.beatPosition() >= middle);
+      const float gate = e.laneOutput("phrase", 0, 0);
+      CHECK_MSG((gate > 0.5f) == expected[step], "%.0f BPM step %zu: gate %.3f", tempo, step, gate);
+    }
   }
 }
 
@@ -92,8 +274,8 @@ TEST(multi_presets_have_the_expected_parts_and_mixer_channels) {
       {"Strange Attractors", {"garden", "symbiote", "double", "orrery", "prism", "storm", "spectral", "morph"}},
   };
   const auto presets = factoryPatches();
-  CHECK(presets.size() == 90);
-  if (presets.size() != 90) return;
+  CHECK(presets.size() == 106);
+  if (presets.size() < 90) return;
   const auto& note = *findModule("io.note");
   const auto& mixer = *findModule("io.final");
   size_t index = 74;

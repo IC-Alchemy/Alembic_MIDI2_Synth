@@ -118,5 +118,7 @@ class B {
 void addPico2SeqPresets(std::vector<Patch>& v);
 void addLibraryPresets(std::vector<Patch>& v);
 void addMultiPresets(std::vector<Patch>& v);
+void addPressurePresets(std::vector<Patch>& v);
+void addFutureBassPresets(std::vector<Patch>& v);
 
 }  // namespace alembic::presetdetail

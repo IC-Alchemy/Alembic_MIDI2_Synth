@@ -426,6 +426,10 @@ std::vector<Patch> factoryPatches() {
   presetdetail::addLibraryPresets(v);
   // 74..89: the combos and ensembles (presets_multi.cpp).
   presetdetail::addMultiPresets(v);
+  // 90..97: the Launchpad pressure pads (presets_pressure.cpp).
+  presetdetail::addPressurePresets(v);
+  // 98..105: the monophonic Future Bass bank (presets_future_bass.cpp).
+  presetdetail::addFutureBassPresets(v);
   return v;
 }
 

@@ -81,6 +81,8 @@ add_library(alembic_core STATIC
   src/host/presets_library.cpp
   src/host/presets_multi.cpp
   src/host/presets_pico2seq.cpp
+  src/host/presets_pressure.cpp
+  src/host/presets_future_bass.cpp
   src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
