@@ -1,4 +1,4 @@
-// Factory presets: they load cleanly, cover the single-preset modules,
+// Factory presets: they load cleanly, cover every module type,
 // make a sensible amount of sound from a chord, and free their voices.
 
 #include <algorithm>
@@ -144,12 +144,15 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
       std::array<float, chunk> l{}, r{};
       std::array<float, Patch::kFinalChannels> peaks{};
       float master = 0.f;
+      bool finite = true;
       auto run = [&](int frames) {
         for (int done = 0; done < frames;) {
           const int n = std::min(chunk, frames - done);
           e.process(l.data(), r.data(), n);
-          for (int i = 0; i < n; ++i)
+          for (int i = 0; i < n; ++i) {
+            finite = finite && std::isfinite(l[size_t(i)]) && std::isfinite(r[size_t(i)]);
             master = std::max({master, std::abs(l[size_t(i)]), std::abs(r[size_t(i)])});
+          }
           for (size_t k = 0; k < roles.size(); ++k)
             peaks[k] = std::max(peaks[k], e.readout(final->id, 4 + int(k)));
           done += n;
@@ -166,6 +169,7 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
       for (int n : {48, 55, 60, 64})
         for (int ch : playing) send(m2NoteOff(uint8_t(ch), uint8_t(n)));
       run(144000);
+      CHECK_MSG(finite, "%s: non-finite output", patch.name.c_str());
       return std::make_pair(master, peaks);
     };
     for (int channel : channels) {
