@@ -424,6 +424,8 @@ std::vector<Patch> factoryPatches() {
   presetdetail::addPico2SeqPresets(v);
   // 42..73: the library (presets_library.cpp).
   presetdetail::addLibraryPresets(v);
+  // 74..89: the combos and ensembles (presets_multi.cpp).
+  presetdetail::addMultiPresets(v);
   return v;
 }
 

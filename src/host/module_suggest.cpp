@@ -90,6 +90,7 @@ bool isParam(const End& e) { return e.port->paramIndex >= 0; }
 Stats mine() {
   Stats s;
   for (const Patch& patch : factoryPatches()) {
+    const bool combined = patch.category == "Combos" || patch.category == "Ensembles";
     std::map<std::string, const ModuleDef*> defs;
     for (const auto& m : patch.modules)
       if (const ModuleDef* d = findModule(m.type)) defs[m.id] = d;
@@ -98,6 +99,11 @@ Stats mine() {
     auto addWire = [&](const PortRef& from, const PortRef& to, const std::string& inputKey) {
       auto a = defs.find(from.module), b = defs.find(to.module);
       if (a == defs.end() || b == defs.end()) return;
+      // Combined presets copy the wiring of their source presets. Count only
+      // their new links between parts or through the shared mixer.
+      if (combined && a->second->type != "io.final" && b->second->type != "io.final" &&
+          patch.partOf(*patch.find(from.module)) == patch.partOf(*patch.find(to.module)))
+        return;
       const int oi = a->second->outputIndex(from.port), ii = b->second->inputIndex(inputKey);
       if (oi < 0 || ii < 0) return;
       wires.push_back({from.module, to.module,
