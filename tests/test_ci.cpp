@@ -292,11 +292,13 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(info["manufacturerId"][size_t(0)].asInt() == 0x7D);
   CHECK(info["family"].asString() == "Alembic");
 
-  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","offset":2,"limit":3})");
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","resId":"presets","offset":2,"limit":3})");
   const Json progs = Json::parse(r.body);
   CHECK(progs.size() == 3);
   CHECK(r.header["totalCount"].asInt() == rig.inst.presets().size());
   CHECK(progs[size_t(0)]["bankPC"][size_t(2)].asInt() == 2);
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","resId":"unknown"})");
+  CHECK(r.header["status"].asInt() == 404);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChCtrlList"})");
   const Json ctrls = Json::parse(r.body);
@@ -305,7 +307,19 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(nrpn == kMacroCount);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
-  CHECK(Json::parse(r.body)[size_t(0)]["programTitle"].asString() == "First Light");
+  const Json regularChannels = Json::parse(r.body);
+  CHECK(regularChannels[size_t(0)]["programTitle"].asString() == "First Light");
+  CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resource"].asString() == "ProgramList");
+  CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resId"].asString() == "presets");
+
+  rig.inst.setProfileFromUi(Instrument::kProfileMpe, true);
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
+  const Json profileChannels = Json::parse(r.body);
+  const Json& zone = profileChannels[size_t(0)];
+  CHECK(zone["channel"].asInt() == 1);
+  CHECK(zone["clusterChannelStart"].asInt() == 2);
+  CHECK(zone["clusterLength"].asInt() == 15);
+  CHECK(zone["clusterType"].asString() == "profile");
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"NoSuchThing"})");
   CHECK(r.header["status"].asInt() == 404);

@@ -119,6 +119,7 @@ if(ALEMBIC_BUILD_TESTS)
     # own target with only its include path, and the test sees Alembic's first.
     add_library(m2s_ci_initiator STATIC
       "${ALEMBIC_MIDI2SOUND_DIR}/src/ci/ci_agent.cpp"
+      "${ALEMBIC_MIDI2SOUND_DIR}/src/common/json.cpp"
       "${ALEMBIC_MIDI2SOUND_DIR}/src/common/ump_text.cpp"
     )
     if(NOT WIN32)
