@@ -9,6 +9,7 @@ namespace {
 
 constexpr size_t kLogLimit = 400;
 constexpr auto kNotifyInterval = std::chrono::milliseconds(100);
+constexpr char kProgramCollectionId[] = "presets";
 
 const char* kindName(PortKind k) {
   switch (k) {
@@ -372,18 +373,20 @@ bool Instrument::setProfile(size_t index, bool on) {
 
 Json Instrument::resourceList() const {
   Json a = Json::array();
-  auto add = [&](const char* name, bool paginate, const char* canSet, bool subscribe, const char* schema = nullptr) {
+  auto add = [&](const char* name, bool paginate, const char* canSet, bool subscribe,
+                 const char* schema = nullptr, bool requireResId = false) {
     Json r = Json::object();
     r.set("resource", name);
     if (paginate) r.set("canPaginate", true);
     if (canSet) r.set("canSet", canSet);
     if (subscribe) r.set("canSubscribe", true);
+    if (requireResId) r.set("requireResId", true);
     if (schema) r.set("schema", Json::parse(schema));
     a.push(std::move(r));
   };
   add("DeviceInfo", false, nullptr, false);
   add("ChannelList", false, nullptr, true);
-  add("ProgramList", true, nullptr, false);
+  add("ProgramList", true, nullptr, false, nullptr, true);
   add("ChCtrlList", false, nullptr, false);
   add("X-ModuleList", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
   add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch)"})j");
@@ -412,10 +415,18 @@ Json Instrument::channelList() const {
   c.set("title", "Alembic");
   c.set("channel", 1);
   if (profileState_[kProfileMpe]) {
-    c.set("clusterChannelStart", 1);
-    c.set("clusterLength", 16);
-    c.set("clusterType", "mpe");
+    // Channel 1 manages the custom MPE profile. The member channels are 2–16.
+    c.set("clusterChannelStart", 2);
+    c.set("clusterLength", 15);
+    c.set("clusterType", "profile");
   }
+  Json programs = Json::object();
+  programs.set("resource", "ProgramList");
+  programs.set("resId", kProgramCollectionId);
+  programs.set("title", "Presets");
+  Json links = Json::array();
+  links.push(std::move(programs));
+  c.set("links", std::move(links));
   const Patch& p = engine_.patch();
   c.set("programTitle", p.name);
   if (program_ >= 0) {
@@ -553,8 +564,12 @@ ci::PeReply Instrument::get(const std::string& resource, const Json& header) {
   if (resource == "ResourceList") r.body = resourceList().dump();
   else if (resource == "DeviceInfo") r.body = deviceInfo().dump();
   else if (resource == "ChannelList") r.body = channelList().dump();
-  else if (resource == "ProgramList") r.body = paginate(programList(), header, r.extraHeader).dump();
-  else if (resource == "ChCtrlList") r.body = controllerList().dump();
+  else if (resource == "ProgramList") {
+    // Older editors queried the only collection without a resId.
+    if (header.has("resId") && header["resId"].asString() != kProgramCollectionId)
+      return ci::PeReply{404, "", "unknown program collection", {}};
+    r.body = paginate(programList(), header, r.extraHeader).dump();
+  } else if (resource == "ChCtrlList") r.body = controllerList().dump();
   else if ((resource == "X-ModuleList" || resource == "X-ModuleCatalog")) r.body = paginate(moduleCatalog(), header, r.extraHeader).dump();
   else if (resource == "X-Patch") r.body = engine_.patch().toJson().dump();
   else if (resource == "X-ParamValues") r.body = paramValues().dump();
