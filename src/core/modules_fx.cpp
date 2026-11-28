@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "core/modules_common.h"
+#include "core/patch.h"
 #include "rpdsp/DSPFunctions.h"
 #include "rpdsp/analysis.h"
 #include "rpdsp/bbd_delay.h"
@@ -112,11 +113,39 @@ struct Macros final : ModuleDsp {
   }
 };
 
-// --- io.out: master output, metered with RmsPeakMeter ---------------------------------
-struct MasterOut final : ModuleDsp {
+struct StereoMeter {
   rpdsp::RmsPeakMeter meterL, meterR;
   int blocks = 0;
   std::atomic<float> rmsL{0}, rmsR{0}, peakL{0}, peakR{0};
+  void process(float l, float r) {
+    meterL.process(l);
+    meterR.process(r);
+  }
+  bool publish() {
+    // Publish roughly every 50 ms at 48 kHz.
+    if (++blocks < 75) return false;
+    rmsL.store(meterL.rms(), std::memory_order_relaxed);
+    rmsR.store(meterR.rms(), std::memory_order_relaxed);
+    peakL.store(meterL.peak(), std::memory_order_relaxed);
+    peakR.store(meterR.peak(), std::memory_order_relaxed);
+    meterL.reset();
+    meterR.reset();
+    blocks = 0;
+    return true;
+  }
+  float readout(int i) const {
+    switch (i) {
+      case 0: return rmsL.load(std::memory_order_relaxed);
+      case 1: return rmsR.load(std::memory_order_relaxed);
+      case 2: return peakL.load(std::memory_order_relaxed);
+      default: return peakR.load(std::memory_order_relaxed);
+    }
+  }
+};
+
+// --- io.out: a preset's metered stereo output -----------------------------------------
+struct MasterOut final : ModuleDsp {
+  StereoMeter meter;
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
     const float gain = rpdsp::dbToGain(a.p[0]);
@@ -130,27 +159,66 @@ struct MasterOut final : ModuleDsp {
       }
       a.out[0][n] = l;
       a.out[1][n] = rr;
-      meterL.process(l);
-      meterR.process(rr);
+      meter.process(l, rr);
     }
-    // Publish roughly every 50 ms at 48 kHz.
-    if (++blocks >= 75) {
-      rmsL.store(meterL.rms(), std::memory_order_relaxed);
-      rmsR.store(meterR.rms(), std::memory_order_relaxed);
-      peakL.store(meterL.peak(), std::memory_order_relaxed);
-      peakR.store(meterR.peak(), std::memory_order_relaxed);
-      meterL.reset();
-      meterR.reset();
-      blocks = 0;
+    meter.publish();
+  }
+  float readout(int i) const override { return meter.readout(i); }
+};
+
+// --- io.final: stereo mixer and sound card output ------------------------------------
+struct FinalOut final : ModuleDsp {
+  static constexpr int channels = Patch::kFinalChannels;
+  StereoMeter meter;
+  std::array<float, channels> peaks{};
+  std::array<std::atomic<float>, channels> channelReadouts{};
+
+  void prepare(float) override {}
+  void process(ProcessArgs& a) override {
+    // Mix into local buffers: an input cabled from this module's own output reads
+    // the output buffer, so nothing may be written there before all inputs are read.
+    float l[kBlock] = {}, r[kBlock] = {};
+    for (int k = 0; k < channels; ++k) {
+      if (a.p[k] <= -60.f || a.p[2 * channels + k] > 0.5f) continue;
+      if (!a.connected[2 * k] && !a.connected[2 * k + 1]) continue;
+      const float gain = rpdsp::dbToGain(a.p[k]);
+      const float pan = a.p[channels + k];
+      const float gainL = gain * std::min(1.f, 1.f - pan);
+      const float gainR = gain * std::min(1.f, 1.f + pan);
+      const float* inL = a.in[2 * k];
+      const float* inR = a.connected[2 * k + 1] ? a.in[2 * k + 1] : inL;
+      float peak = peaks[size_t(k)];
+      for (int n = 0; n < a.frames; ++n) {
+        const float left = inL[n] * gainL, right = inR[n] * gainR;
+        l[n] += left;
+        r[n] += right;
+        peak = std::max(peak, std::max(std::abs(left), std::abs(right)));
+      }
+      peaks[size_t(k)] = peak;
+    }
+    const float gain = rpdsp::dbToGain(a.p[3 * channels]);
+    const bool clip = a.p[3 * channels + 1] > 0.5f;
+    for (int n = 0; n < a.frames; ++n) {
+      l[n] *= gain;
+      r[n] *= gain;
+      if (clip) {
+        l[n] = rpdsp::softClip(l[n]);
+        r[n] = rpdsp::softClip(r[n]);
+      }
+      meter.process(l[n], r[n]);
+      a.out[0][n] = l[n];
+      a.out[1][n] = r[n];
+    }
+    if (meter.publish()) {
+      for (int k = 0; k < channels; ++k)
+        channelReadouts[size_t(k)].store(peaks[size_t(k)], std::memory_order_relaxed);
+      peaks.fill(0.f);
     }
   }
   float readout(int i) const override {
-    switch (i) {
-      case 0: return rmsL.load(std::memory_order_relaxed);
-      case 1: return rmsR.load(std::memory_order_relaxed);
-      case 2: return peakL.load(std::memory_order_relaxed);
-      default: return peakR.load(std::memory_order_relaxed);
-    }
+    if (i < 0 || i >= 4 + channels) return 0.f;
+    if (i < 4) return meter.readout(i);
+    return channelReadouts[size_t(i - 4)].load(std::memory_order_relaxed);
   }
 };
 
@@ -514,7 +582,9 @@ void registerEffects(std::vector<ModuleDef>& r) {
                           Out("rand", "Random", PortKind::Cv), Out("relvel", "Release vel", PortKind::Cv)},
                          {PE("channel", "Channel", std::move(channels)), PE("group", "Group", std::move(groups)),
                           PI("voices", "Voices", 0, 16, 0),
-                          PE("mode", "Mode", {"Patch", "Poly", "Mono", "Legato", "Drone"})});
+                          PE("mode", "Mode", {"Patch", "Poly", "Mono", "Legato", "Drone"}),
+                          P("glide", "Glide", 0, 2, 0, Curve::Linear, "s"),
+                          PI("bend", "Bend range", 0, 96, 0, "st")});
     for (auto& param : d.params) param.modulatable = false;
     r.push_back(d);
   }
@@ -549,11 +619,39 @@ void registerEffects(std::vector<ModuleDef>& r) {
                           {PE("page", "Page", {"A (1-8)", "B (9-16)", "C (17-24)", "D (25-32)"}, 0)}));
   {
     auto d = def<MasterOut>("io.out", "Output", IO, "RmsPeakMeter, softClip, dbToGain",
-                            "Master output to the sound card.", Rate::Global, stereoIn(), stereoOut(),
+                            "Metered stereo output. Feeds the sound card when the patch has no Final Output.",
+                            Rate::Global, stereoIn(), stereoOut(),
                             {P("vol", "Volume", -60, 12, -3, Curve::Linear, "dB"), PT("clip", "Soft clip", true)});
-    d.singleton = true;
     d.readouts = 4;
     r.push_back(d);
+  }
+  {
+    std::vector<PortSpec> inputs;
+    std::vector<ParamSpec> params;
+    for (int k = 1; k <= FinalOut::channels; ++k) {
+      const auto n = std::to_string(k);
+      inputs.push_back({"l" + n, n + " L", PortKind::Audio});
+      inputs.push_back({"r" + n, n + " R", PortKind::Audio});
+    }
+    for (int k = 1; k <= FinalOut::channels; ++k) {
+      const auto n = std::to_string(k);
+      params.push_back(P(("lvl" + n).c_str(), (n + " Level").c_str(), -60, 12, 0, Curve::Linear, "dB"));
+    }
+    for (int k = 1; k <= FinalOut::channels; ++k) {
+      const auto n = std::to_string(k);
+      params.push_back(P(("pan" + n).c_str(), (n + " Pan").c_str(), -1, 1, 0));
+    }
+    for (int k = 1; k <= FinalOut::channels; ++k)
+      params.push_back(PT(("mute" + std::to_string(k)).c_str(), (std::to_string(k) + " Mute").c_str()));
+    params.push_back(P("vol", "Volume", -60, 12, 0, Curve::Linear, "dB"));
+    params.push_back(PT("clip", "Soft clip", true));
+    for (size_t i = FinalOut::channels; i < params.size(); ++i) params[i].modulatable = false;
+    auto d = def<FinalOut>("io.final", "Final Output", IO, "RmsPeakMeter, softClip, dbToGain",
+                           "Mixes eight stereo channels with level, balance and mute into the sound card.",
+                           Rate::Global, std::move(inputs), stereoOut(), std::move(params));
+    d.singleton = true;
+    d.readouts = 4 + FinalOut::channels;
+    r.push_back(std::move(d));
   }
   {
     auto d = def<Analyzer>("io.analyzer", "Analyzer", IO, "YinPitchDetector, ZeroCrossingPitchDetector, RmsPeakMeter, OnePoleLowpass",

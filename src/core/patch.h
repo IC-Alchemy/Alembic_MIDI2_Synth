@@ -62,6 +62,16 @@ struct PatchPart {
   VoiceMode mode = VoiceMode::Poly;
 };
 
+// What Patch::addPreset did.
+struct PresetMerge {
+  bool ok = false;
+  std::string error;                  // why nothing changed, when !ok
+  std::string firstNoteIn;            // the added preset's first Note In ("" if none)
+  int channel = 0;                    // that Note In's channel 1..16 (0 = All or none)
+  int finalChannel = -1;              // 0-based Final Output channel its Output feeds (-1 none)
+  std::vector<std::string> problems;  // what sanitize() dropped
+};
+
 struct Patch {
   std::string name = "Init";
   std::string category = "User";
@@ -96,7 +106,23 @@ struct Patch {
   // already kMaxNoteIns). The second one moves the first from All to channel 1.
   // A new one takes the lowest channel free for its source and group, and copies
   // source and group from the last Note In.
+  // When the patch then has two or more Note Ins it also calls ensureFinalOutput().
   std::string addNoteIn(float x, float y);
+
+  // Final Output ("io.final"): the one mixer that feeds the sound card when present.
+  static constexpr int kFinalChannels = 8;
+  const PatchModule* finalOutput() const;
+  PatchModule* finalOutput();
+  // The 0-based Final Output channel whose lK input is cabled from that module's
+  // "l" output, else -1.
+  int finalChannelOf(const std::string& outputId) const;
+  // Adds a Final Output if missing, then cables every Output (io.out) whose "l"
+  // goes nowhere into the lowest free channel. Idempotent. Returns its id.
+  std::string ensureFinalOutput();
+  // Merges another patch (a preset) into this one as extra parts: ids renamed,
+  // Note Ins on the next free channels, modules placed below, Outputs into the
+  // Final Output. Changes nothing when it fails.
+  PresetMerge addPreset(const Patch& other);
 
   // Cables each unconnected input that wants the note (pitch, gate, velocity)
   // from Note In, or from Last Note for a global module, adding either module if

@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <utility>
 
 #include "core/module.h"
 #include "core/midi_clip_player.h"
@@ -117,9 +118,12 @@ const wchar_t* kindName(PortKind k) {
 
 // What each module's readouts mean (see the module definitions).
 std::wstring readoutLabel(const std::string& type, int i) {
-  if (type == "io.out") {
+  if (type == "io.out" || type == "io.final") {
     static const wchar_t* n[] = {L"RMS L", L"RMS R", L"Peak L", L"Peak R"};
-    return i < 4 ? n[i] : L"";
+    if (i >= 0 && i < 4) return n[i];
+    // Final Output: 4..11 are each channel's peak after its level, pan and mute.
+    if (type == "io.final" && i < 4 + Patch::kFinalChannels) return L"Ch " + std::to_wstring(i - 3) + L" peak";
+    return L"";
   }
   if (type == "io.analyzer") {
     static const wchar_t* n[] = {L"YIN pitch", L"Confidence", L"Zero-cross pitch", L"RMS", L"Peak"};
@@ -133,7 +137,7 @@ std::wstring readoutLabel(const std::string& type, int i) {
 }
 
 std::wstring readoutValue(const std::string& type, int i, float v) {
-  if (type == "io.out") {
+  if (type == "io.out" || type == "io.final") {
     const float db = 20.f * std::log10(std::max(v, 1e-6f));
     return v < 1e-5f ? L"-inf dB" : fmt(L"%.1f dB", db);
   }
@@ -366,6 +370,8 @@ struct AppWindow::Impl {
 
   // Meters.
   float peakL = 0, peakR = 0, cpuShown = 0;
+  std::array<float, Patch::kFinalChannels> finalPeaks{};  // Final Output strips, decayed like peakL/R
+  std::vector<std::string> pendingFrame;  // modules to frame once the Patch canvas first appears
 
   // Devices.
   std::vector<AudioDevice> audioDevices;
@@ -504,13 +510,19 @@ struct AppWindow::Impl {
     if (now - devicesAt > 4.0) refreshDevices(now);
     announceSilentNoteIns();
 
-    // Output meter from the Output module's peak readouts.
+    // Output meter from the peak readouts (2, 3) of what feeds the sound card: the Final
+    // Output when there is one, else the loudest Output.
     float pl = 0, pr = 0;
-    for (const auto& m : patch().modules)
-      if (m.type == "io.out") {
-        pl = engine().readout(m.id, 2);
-        pr = engine().readout(m.id, 3);
-      }
+    if (const PatchModule* fin = patch().finalOutput()) {
+      pl = engine().readout(fin->id, 2);
+      pr = engine().readout(fin->id, 3);
+    } else {
+      for (const auto& m : patch().modules)
+        if (m.type == "io.out") {
+          pl = std::max(pl, engine().readout(m.id, 2));
+          pr = std::max(pr, engine().readout(m.id, 3));
+        }
+    }
     const float decay = std::exp(-ui.dt / 0.35f);
     peakL = std::max(pl, peakL * decay);
     peakR = std::max(pr, peakR * decay);
@@ -717,7 +729,11 @@ struct AppWindow::Impl {
       const bool firstCanvas = canvasRect.w <= 0.f;
       canvasRect = all;
       inspectorRect = right;
-      if (firstCanvas) fitView(true);
+      if (firstCanvas) {
+        // A preset added before the canvas was ever shown is framed now.
+        if (pendingFrame.empty()) fitView(true);
+        else frameModules(std::exchange(pendingFrame, {}));
+      }
       drawCanvas(all);
       drawPalette(left);
       drawInspector(right);
@@ -992,7 +1008,16 @@ struct AppWindow::Impl {
     if (prog >= 0 && prog < n && bank.at(prog).patch.name != patch().name) label += L"  (edited)";
     const int pick = ui.dropdown(id("presets"), cutLeft(row, 210, 4), label, names, prog);
     if (pick >= 0) inst.loadProgram(pick);
-    if (ui.button(id("next"), cutLeft(row, 28, 8), L"›") && n > 0) inst.loadProgram((prog + 1) % n);
+    if (ui.button(id("next"), cutLeft(row, 28, 4), L"›") && n > 0) inst.loadProgram((prog + 1) % n);
+    // "+": the same list, but the pick joins this patch as another part instead of replacing it.
+    {
+      const uint64_t addId = id("addpreset");
+      const Rect addR = cutLeft(row, 28, 8);
+      if (ui.button(addId, addR, L"+", false, n > 0)) ui.openMenu(addId, addR, names);
+      if (ui.isHot(addId)) ui.tooltip(L"Add a preset to this patch on the next MIDI channel");
+      const int add = ui.menuResult(addId);
+      if (add >= 0 && add < n) addPresetToPatch(add);
+    }
     if (ui.button(id("save"), cutLeft(row, 52, 16), L"Save", true)) savePreset();
     if (ui.isHot(id("save"))) ui.tooltip(L"Save as a user preset (Ctrl+S)");
 
@@ -1065,14 +1090,16 @@ struct AppWindow::Impl {
   void drawStereoMeter(Rect r) {
     gfx.text(L"OUT", Rect{r.x, r.y, 26, r.h}, Font::Tiny, th::faint);
     Rect m{r.x + 28, r.y + 4, r.w - 28, r.h - 8};
-    auto bar = [&](Rect b, float v) {
-      gfx.fill(b, th::inset);
-      const float db = 20.f * std::log10(std::max(v, 1e-5f));
-      const float x = std::clamp((db + 60.f) / 63.f, 0.f, 1.f);
-      gfx.fillGradientH(Rect{b.x, b.y, b.w * x, b.h}, th::ok, v > 0.89f ? th::bad : (v > 0.5f ? th::warn : th::ok));
-    };
-    bar(Rect{m.x, m.y, m.w, m.h * 0.5f - 1}, peakL);
-    bar(Rect{m.x, m.cy() + 1, m.w, m.h * 0.5f - 1}, peakR);
+    meterBar(Rect{m.x, m.y, m.w, m.h * 0.5f - 1}, peakL);
+    meterBar(Rect{m.x, m.cy() + 1, m.w, m.h * 0.5f - 1}, peakR);
+  }
+
+  // A horizontal peak meter, -60..+3 dB; amber past -6 dB, red near full scale.
+  void meterBar(Rect b, float v) {
+    gfx.fill(b, th::inset);
+    const float db = 20.f * std::log10(std::max(v, 1e-5f));
+    const float x = std::clamp((db + 60.f) / 63.f, 0.f, 1.f);
+    gfx.fillGradientH(Rect{b.x, b.y, b.w * x, b.h}, th::ok, v > 0.89f ? th::bad : (v > 0.5f ? th::warn : th::ok));
   }
 
   void drawMidiPicker(Rect r) {
@@ -1144,6 +1171,46 @@ struct AppWindow::Impl {
       say(L"Couldn't save: " + W(err), 6);
     else
       say(L"Saved “" + W(patch().name) + L"” to " + inst.presets().userFolder().wstring());
+  }
+
+  // Top bar "+": merges preset `index` into this patch as more parts (Instrument::addPreset),
+  // then selects what came in and frames it with the Final Output that mixes it.
+  void addPresetToPatch(int index) {
+    if (index < 0 || index >= inst.presets().size()) return;
+    const std::wstring name = W(inst.presets().at(index).patch.name);
+    std::set<std::string> before;
+    for (const auto& m : patch().modules) before.insert(m.id);
+    const PresetMerge r = inst.addPreset(index);
+    if (!r.ok) {
+      say(L"Couldn't add " + name + L": " + (r.error.empty() ? std::wstring(L"nothing changed") : W(r.error)), 6);
+      return;
+    }
+    // The merge committed a new module list: work from ids only.
+    restoreModuleFocus();
+    const Patch& p = patch();
+    std::vector<std::string> added, framed;
+    for (const auto& m : p.modules) {
+      if (before.count(m.id)) continue;
+      framed.push_back(m.id);
+      if (m.type != "io.final") added.push_back(m.id);  // a new Final Output mixes both presets
+    }
+    if (const PatchModule* fin = p.finalOutput())
+      if (std::find(framed.begin(), framed.end(), fin->id) == framed.end()) framed.push_back(fin->id);
+    if (!added.empty()) {
+      // Selected together, so one drag moves the whole preset (and Delete takes it out again).
+      selection = added;
+      setPrimary(p.find(r.firstNoteIn) ? r.firstNoteIn : added.front());
+      selectedCable = -1;
+    }
+    frameModules(framed);
+    std::wstring msg = L"Added " + name;
+    if (r.channel > 0) msg += L" on channel " + std::to_wstring(r.channel);
+    if (r.finalChannel >= 0)
+      msg += (r.channel > 0 ? L", Final Output " : L" on Final Output ") + std::to_wstring(r.finalChannel + 1);
+    if (!r.problems.empty())
+      msg += L" (dropped " + std::to_wstring(r.problems.size()) +
+             (r.problems.size() == 1 ? L" invalid item)" : L" invalid items)");
+    say(msg, 5);
   }
 
   // ---------------------------------------------------------------- canvas
@@ -2259,17 +2326,25 @@ struct AppWindow::Impl {
     openCanvasChooser(ui.in.mx, ui.in.my);
   }
 
-  void fitView(bool initial = false) {
+  void fitView(bool initial = false) { frameModules({}, initial); }
+
+  // Pans and zooms so these modules fill the canvas (every module when `ids` is empty).
+  void frameModules(const std::vector<std::string>& ids, bool initial = false) {
     const Patch& p = patch();
-    if (p.modules.empty()) return;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     for (const auto& m : p.modules) {
+      if (!ids.empty() && std::find(ids.begin(), ids.end(), m.id) == ids.end()) continue;
       const ModuleDef* d = findModule(m.type);
       x0 = std::min(x0, m.x);
       y0 = std::min(y0, m.y);
       x1 = std::max(x1, m.x + (d ? patchCardWidth(*d) : 240.f));
       y1 = std::max(y1, m.y + (d ? patchCardHeight(*d) : 70.f));
     }
+    if (canvasRect.w <= 0.f) {  // no canvas yet: frame these when it first appears
+      pendingFrame = ids;
+      return;
+    }
+    if (x1 <= x0 || y1 <= y0) return;  // nothing to frame
     const float pad = 40;
     const float availableW = canvasRect.w - 2 * pad, availableH = canvasRect.h - 2 * pad - 30;
     const float overviewZoom = std::min(availableW / (x1 - x0), availableH / (y1 - y0));
@@ -2381,6 +2456,19 @@ struct AppWindow::Impl {
     // patch cord you can pull out.
     const int wired = p.wireNoteInputs(mid);
     const size_t parts = p.noteIns().size();
+    // Several Outputs reach the sound card only through the Final Output: a second Output (or
+    // one added beside a Final Output) gets a channel there, adding the Final Output if needed.
+    // A Final Output added by hand takes in the Outputs already there, so none falls silent.
+    int finalChannel = -1;
+    if (d.type == "io.out" || d.type == "io.final") {
+      const bool otherOutput = std::any_of(p.modules.begin(), p.modules.end(), [&](const PatchModule& o) {
+        return o.type == "io.out" && o.id != mid;
+      });
+      if (d.type == "io.final" || p.finalOutput() || otherOutput) {
+        p.ensureFinalOutput();
+        if (d.type == "io.out") finalChannel = p.finalChannelOf(mid);
+      }
+    }
     selected = mid;
     selectedCable = -1;
     tab = 0;
@@ -2391,6 +2479,8 @@ struct AppWindow::Impl {
           L" (pull them out to play it differently)");
     else if (noteIn && parts > 1)
       say(L"Added " + W(mid) + L", a new part on its own channel: set its Source, Channel and Group", 5);
+    else if (finalChannel >= 0)
+      say(L"Added " + W(mid) + L" on Final Output channel " + std::to_wstring(finalChannel + 1), 4);
   }
 
   // ---------------------------------------------------------------- palette
@@ -2482,6 +2572,115 @@ struct AppWindow::Impl {
     cutTop(body, 6);
   }
 
+  // What feeds Final Output channel k (0-based), e.g. "out2 · ch 2"; "" when nothing is cabled in.
+  // An Output shows the channel of its part's Note In.
+  std::wstring finalFeed(const Patch& p, const std::string& fin, int k) {
+    const std::string lk = "l" + std::to_string(k + 1), rk = "r" + std::to_string(k + 1);
+    const Cable *l = nullptr, *r = nullptr;
+    for (const auto& c : p.cables) {
+      if (c.to.module != fin) continue;
+      if (c.to.port == lk) l = &c;
+      else if (c.to.port == rk) r = &c;
+    }
+    auto name = [&](const Cable& c) {
+      std::wstring s = W(c.from.module);
+      const PatchModule* src = p.find(c.from.module);
+      const std::string part = src && src->type == "io.out" ? p.partOf(*src) : std::string();
+      if (!part.empty()) {
+        const int ch = int(std::lround(engine().param(part, "channel")));
+        s += ch > 0 ? L" · ch " + std::to_wstring(ch) : std::wstring(L" · all channels");
+      }
+      return s;
+    };
+    if (l && r && r->from.module != l->from.module) return name(*l) + L" / " + name(*r);
+    if (l) return name(*l);
+    if (r) return name(*r);
+    return {};
+  }
+
+  // A level slider's text: "-inf" at the bottom of the range (silent), else dB.
+  static std::wstring levelText(const ParamSpec& s, float v) {
+    return v <= s.min + 0.05f ? std::wstring(L"-inf dB") : fmt(L"%.1f dB", v);
+  }
+
+  // One of the mixer's sliders: edits like the PARAMETERS rows (setParam, no commit) and, when
+  // the parameter is modulatable, takes a dropped cable as a mod route.
+  void mixerSlider(const ModuleDef& d, const std::string& mid, int index, Rect r, std::wstring_view label) {
+    if (index < 0) return;
+    const ParamSpec& s = d.params[size_t(index)];
+    float norm = s.toNorm(engine().param(mid, s.key));
+    float modDepth = 0;
+    for (const auto& mr : patch().mods)
+      if (mr.to.module == mid && mr.to.port == s.key) modDepth += mr.depth;
+    const float shown = s.fromNorm(norm);
+    std::wstring text;
+    if (s.key.rfind("pan", 0) == 0)
+      text = std::fabs(shown) < 0.005f ? std::wstring(L"C") : fmt(shown < 0 ? L"L %.0f" : L"R %.0f", std::fabs(shown) * 100);
+    else
+      text = levelText(s, shown);
+    if (ui.slider(id(mid + "/" + s.key, 20), r, norm, s.toNorm(s.def), label, text, th::glass, modDepth))
+      inst.setParam(mid, s.key, s.fromNorm(norm));
+    if (!s.modulatable) return;
+    if (r.y >= inspectorBody.y && r.b() <= inspectorBody.b()) paramRows.push_back({r, mid, s.key});
+    if (drag == Drag::Cable && r.contains(ui.in.mx, ui.in.my)) gfx.strokeRound(r, 3, th::mod, 1.5f);
+  }
+
+  void mixerToggle(const ModuleDef& d, const std::string& mid, int index, Rect r, std::wstring_view label, Color c) {
+    if (index < 0) return;
+    const ParamSpec& s = d.params[size_t(index)];
+    const bool on = engine().param(mid, s.key) > 0.5f;
+    // Own salt: the focused front-panel card uses salt 9 for the same param.
+    if (ui.chip(id(mid + "/" + s.key, 21), r, label, on, c)) inst.setParam(mid, s.key, on ? 0.f : 1.f);
+  }
+
+  // Final Output in the inspector: a strip per channel (what feeds it, its peak, level, pan,
+  // mute; dimmed while nothing is cabled in), then the master volume, soft clip and meter.
+  void finalMixer(Rect& body, const ModuleDef& d, const std::string& mid) {
+    section(body, L"MIXER");
+    const float decay = std::exp(-ui.dt / 0.35f);
+    for (int k = 0; k < Patch::kFinalChannels; ++k) {
+      const std::string n = std::to_string(k + 1);
+      const std::wstring feed = finalFeed(patch(), mid, k);
+      const bool used = !feed.empty();
+      Rect strip = cutTop(body, 42, 8);
+      const Rect whole = strip;
+      Rect head = cutTop(strip, 16, 2);
+      Rect num = cutLeft(head, 18, 6);
+      gfx.fillRound(num, 3, used ? alpha(th::copper, 0.25f) : th::inset);
+      gfx.text(std::to_wstring(k + 1), num, Font::MonoSmall, used ? th::text : th::faint, HA::C);
+      float& peak = finalPeaks[size_t(k)];
+      peak = std::max(engine().readout(mid, 4 + k), peak * decay);
+      const Rect meter = cutRight(head, 90, 6);
+      meterBar(Rect{meter.x, meter.cy() - 2.5f, meter.w, 5}, peak);
+      gfx.text(readoutValue("io.final", 4 + k, peak), cutRight(head, 56, 4), Font::MonoSmall, th::dim, HA::R);
+      gfx.text(used ? feed : std::wstring(L"Nothing cabled in"), head, Font::Small, used ? th::text : th::faint);
+      Rect ctl = cutTop(strip, 24);
+      const Rect mute = cutRight(ctl, 54, 6);
+      const Rect pan = cutRight(ctl, 84, 6);
+      mixerSlider(d, mid, d.paramIndex("lvl" + n), ctl, L"Level");
+      mixerSlider(d, mid, d.paramIndex("pan" + n), pan, L"Pan");
+      mixerToggle(d, mid, d.paramIndex("mute" + n), mute, L"Mute", th::bad);
+      if (!used) gfx.fillRound(whole, 3, alpha(th::panel, 0.55f));
+    }
+    gfx.text(L"Cable an Output’s L and R into a channel’s inputs (“3 L”, “3 R”) to mix it in", cutTop(body, 18),
+             Font::Tiny, th::faint);
+
+    section(body, L"MASTER");
+    Rect row = cutTop(body, 26, 6);
+    mixerToggle(d, mid, d.paramIndex("clip"), cutRight(row, 96, 6), L"Soft clip", th::glass);
+    mixerSlider(d, mid, d.paramIndex("vol"), row, L"Volume");
+    // Readouts 2, 3: the top bar's OUT meter shows the same peaks while this feeds the sound card.
+    const bool feedsCard = patch().finalOutput() && patch().finalOutput()->id == mid;
+    const float l = feedsCard ? peakL : engine().readout(mid, 2), r = feedsCard ? peakR : engine().readout(mid, 3);
+    Rect m = cutTop(body, 14, 4);
+    gfx.text(L"L", cutLeft(m, 12, 4), Font::Tiny, th::faint);
+    meterBar(Rect{m.x, m.cy() - 3, m.w, 6}, l);
+    m = cutTop(body, 14, 4);
+    gfx.text(L"R", cutLeft(m, 12, 4), Font::Tiny, th::faint);
+    meterBar(Rect{m.x, m.cy() - 3, m.w, 6}, r);
+    gfx.text(L"Double-click resets · Shift drags finely · Ctrl+wheel nudges", cutTop(body, 18), Font::Tiny, th::faint);
+  }
+
   void moduleTab(Rect& body) {
     const Patch& p = patch();
     const PatchModule* m = p.find(selected);
@@ -2535,7 +2734,9 @@ struct AppWindow::Impl {
                th::faint);
     }
 
-    if (!d->params.empty()) {
+    if (d->type == "io.final") {
+      finalMixer(body, *d, mid);
+    } else if (!d->params.empty()) {
       section(body, L"PARAMETERS");
       for (const auto& spec : d->params) {
         Rect row = cutTop(body, 26, 4);
@@ -2545,7 +2746,7 @@ struct AppWindow::Impl {
         for (const auto& mr : p.mods)
           if (mr.to.module == mid && mr.to.port == spec.key) modDepth += mr.depth;
         const uint64_t wid = id(mid + "/" + spec.key, 3);
-        if (ui.slider(wid, row, norm, spec.toNorm(spec.def), W(spec.name), W(spec.format(spec.fromNorm(norm))),
+        if (ui.slider(wid, row, norm, spec.toNorm(spec.def), W(spec.name), paramText(*d, spec, spec.fromNorm(norm)),
                       th::glass, modDepth))
           inst.setParam(mid, spec.key, spec.fromNorm(norm));
         if (!spec.modulatable) continue;  // not a mod-route drop target
@@ -2556,9 +2757,11 @@ struct AppWindow::Impl {
                th::faint);
     }
 
-    if (d->readouts > 0) {
+    // The Final Output's per-channel peaks (4..11) are on its mixer strips.
+    const int readouts = d->type == "io.final" ? std::min(d->readouts, 4) : d->readouts;
+    if (readouts > 0) {
       section(body, L"READOUTS");
-      for (int i = 0; i < d->readouts; ++i) {
+      for (int i = 0; i < readouts; ++i) {
         Rect row = cutTop(body, 20);
         gfx.text(readoutLabel(d->type, i), row, Font::Small, th::dim);
         gfx.text(readoutValue(d->type, i, engine().readout(mid, i)), row, Font::Mono, th::text, HA::R);

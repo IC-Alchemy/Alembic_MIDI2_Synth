@@ -158,6 +158,13 @@ const NoteSrc kCtlSrcs[] = {{"mod", L"Mod wheel"},   {"breath", L"Breath"},  {"e
 
 }  // namespace
 
+std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value) {
+  if (d.type == "io.note" && (spec.key == "voices" || spec.key == "glide" || spec.key == "bend") &&
+      spec.clampValue(value) <= 0.f)
+    return L"Patch";
+  return W(spec.format(value));
+}
+
 // ------------------------------------------------------------------ pages
 const wchar_t* FrontPanel::pageName(int p) {
   static const wchar_t* n[] = {L"Play", L"Expression", L"Mod", L"FX", L"Intonation", L"Launchpad", L"MIDI-CI",
@@ -288,7 +295,7 @@ void FrontPanel::drawPage(Rect r) {
       drawCards(r,
                 [](const PatchModule&, const ModuleDef& d) {
                   return d.category == "Effects" || d.category == "Dynamics" || d.type == "io.out" ||
-                         d.type == "io.analyzer";
+                         d.type == "io.final" || d.type == "io.analyzer";
                 },
                 false, L"No effects in this patch.");
       break;
@@ -572,7 +579,7 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   }
 
   if (ui.isHot(wid)) {
-    std::wstring tip = W(spec.name) + L": " + W(spec.format(value));
+    std::wstring tip = W(spec.name) + L": " + paramText(d, spec, value);
     if (routes) tip += L"  ·  " + std::to_wstring(routes) + (routes == 1 ? L" route" : L" routes");
     if (spec.modulatable) tip += L"  ·  right-click to modulate";
     ui.tooltip(tip);
@@ -587,7 +594,7 @@ void FrontPanel::drawKnobCell(const PatchModule& m, const ModuleDef& d, int inde
   const float labelOffset = focused ? 27.f : 24.f, valueOffset = focused ? 40.f : 36.f;
   gfx.text(W(spec.name), Rect{cell.x, centerY + labelOffset, cell.w, 13}, focused ? Font::Small : Font::Tiny,
            focused ? th::text : th::dim, HA::C);
-  gfx.text(W(spec.format(engine().param(m.id, spec.key))), Rect{cell.x, centerY + valueOffset, cell.w, 12},
+  gfx.text(paramText(d, spec, engine().param(m.id, spec.key)), Rect{cell.x, centerY + valueOffset, cell.w, 12},
            focused ? Font::MonoSmall : Font::Tiny, focused ? th::dim : th::faint, HA::C);
 }
 
@@ -1039,9 +1046,11 @@ void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
     std::vector<std::pair<std::string, std::string>> targets;
     for (const auto& m : p.modules) {
       const ModuleDef* d = findModule(m.type);
-      if (!d || (m.type.rfind("io.", 0) == 0 && m.type != "io.voice" && m.type != "io.out")) continue;
+      if (!d || (m.type.rfind("io.", 0) == 0 && m.type != "io.voice" && m.type != "io.out" && m.type != "io.final"))
+        continue;
       for (const auto& s : d->params) {
-        if (!knobParam(s)) continue;
+        // Only what a route can reach (sanitize() drops routes onto the rest, e.g. Final Output's pans).
+        if (!knobParam(s) || !s.modulatable) continue;
         items.push_back(W(m.id) + L" · " + W(s.name));
         targets.push_back({m.id, s.key});
       }

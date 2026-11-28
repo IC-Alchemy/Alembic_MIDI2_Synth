@@ -692,7 +692,8 @@ TEST(patch_json_round_trip_and_sanitize) {
 
   Patch bad = p;
   bad.modules.push_back(PatchModule{"x", "no.such", 0, 0, false, {}});
-  bad.modules.push_back(PatchModule{"out2", "io.out", 0, 0, false, {}});
+  bad.modules.push_back(PatchModule{"final1", "io.final", 0, 0, false, {}});
+  bad.modules.push_back(PatchModule{"final2", "io.final", 0, 0, false, {}});
   bad.cables.push_back(Cable{{"osc", "out"}, {"vca", "in"}});  // input already used
   bad.cables.push_back(Cable{{"osc", "nope"}, {"vo", "pan"}});
   bad.mods.push_back(ModRoute{{"osc", "out"}, {"vca", "nope"}, 0.5f});
