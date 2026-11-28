@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/module.h"
 
@@ -30,5 +31,33 @@ inline float patchCardHeight(const ModuleDef& d) {
          (audioInputs < d.inputs.size() ? kPatchCardModBandHeight : 0.f) +
          (audioOutputs < d.outputs.size() ? kPatchCardModBandHeight : 0.f);
 }
+
+struct PatchJackOffset {
+  float x = 0, y = 0;
+};
+
+// Where a socket sits relative to its card's top-left corner. Audio sockets sit on the
+// left (in) and right (out) edges, one per row; every other kind sits along the top (in)
+// and bottom (out) edges, centred. `extraHeight` grows the card (focus view) and moves
+// the bottom sockets with it.
+inline PatchJackOffset patchJackOffset(const ModuleDef& d, size_t index, bool input, float extraHeight = 0.f) {
+  const auto& ports = input ? d.inputs : d.outputs;
+  const bool audio = ports[index].kind == PortKind::Audio;
+  const auto sameEdge = [audio](const PortSpec& port) { return (port.kind == PortKind::Audio) == audio; };
+  const float slot = float(std::count_if(ports.begin(), ports.begin() + std::ptrdiff_t(index), sameEdge));
+  const float width = patchCardWidth(d);
+  if (audio) {
+    const bool signalInputs = audioPortCount(d.inputs) < d.inputs.size();
+    const float y = (signalInputs ? kPatchCardModBandHeight : 0.f) + kPatchCardHeaderHeight;
+    return {input ? 0.f : width, y + (slot + 0.5f) * kPatchCardAudioRowHeight};
+  }
+  const float count = float(std::count_if(ports.begin(), ports.end(), sameEdge));
+  return {width * 0.5f + (slot - (count - 1.f) * 0.5f) * kPatchCardPortPitch,
+          input ? 0.f : patchCardHeight(d) + extraHeight};
+}
+
+// How far a cable's Bezier handles reach out of its sockets, from the distance between
+// them. The canvas draws with it and Tidy scores layouts with it.
+inline float patchCableBend(float dx, float dy) { return std::clamp(std::hypot(dx, dy) * 0.5f, 40.f, 220.f); }
 
 }  // namespace alembic

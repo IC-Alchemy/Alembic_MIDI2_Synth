@@ -70,7 +70,7 @@ Pages across the top, F2–F10:
 
 - Modulation: a purple ring on a knob means something's moving it. Right-click to add or remove a source. Or pick a source, hit Assign by clicking knobs, click targets and drag for depth. Esc when done.
 - Patching: click a module in the sidebar; it lands pre-wired. Audio runs left to right, control top to bottom. Drag out to in, right-click a cable to delete. Note In feeds poly voices, Last Note feeds global modules like sequencers.
-- Canvas: right-drag pans, wheel zooms, Tidy and Fit tidy up.
+- Canvas: right-drag pans, wheel zooms, Fit frames it all. Tidy lays it out by signal flow and keeps crossed cables to a minimum, one band per part. Hover a module and its cables light up while the rest fade.
 - Keyboard: the on-screen keys send MIDI 2.0. Click height is velocity, vertical drag is pressure, sideways drag bends that note. `A W S E D F T G Y H U J K` is an octave, `Z` and `X` shift.
 - Presets: dropdown or Program Change. Ctrl+S saves `<name>.alembic.json` to `%APPDATA%\Alembic\Presets`.
 - Clips: Ctrl+O opens `.mid`, `.midi`, `.midi2` (SMF 0 and 1). Space plays, drag the timeline to seek. Program Change and SysEx in files are skipped.
