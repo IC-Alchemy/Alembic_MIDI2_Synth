@@ -1,14 +1,14 @@
 # Alembic
 
-A polyphonic modular synthesizer for Windows and Linux  where **every [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch**, played over MIDI 2.0 and configurable over MIDI-CI.
+A polyphonic modular synthesizer for Windows and Linux.  A work in progress, but fully functional now.  Every [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch, played over MIDI 2.0 and configurable over MIDI-CI and also MIDI back compatible.  
 
+Written for use with [Launchpad MIDI2](https://github.com/IC-Alchemy/launchpad-pro-MIDI2) but works without any MIDI controller, or any MIDI 
 Alembic is a polyphonic modular synth for Windows. Each [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch. You play it over MIDI 2.0 and configure it over MIDI-CI. The name is the old distillation still; the UI is dark glass with copper trim.
 
 - Per-note MIDI 2.0: pitch bend, pressure, timbre and registered per-note controllers go straight to their voice. MIDI 1.0 and MPE get up-converted to the same model.
 - MIDI-CI responder: Discovery, three Profiles (MPE, macro knobs, clock follow) and Property Exchange for the module list, the patch and every parameter. Another initiator can rebuild or edit your patch remotely.
-- MIDI-CI initiator: scans open ports and edits what it finds. A Launchpad Pro MIDI 2.0 on the IC Alchemy firmware gets its own page.
 - Microtonal: Pico2Seq's 29 tunings and their scales, kept in sync with a linked Launchpad both ways.
-- Nothing hidden: MIDI only reaches a voice through a cable or route you can see. New modules arrive with pitch, gate and velocity patched, and you can pull any of it.
+- No hidden connections, and all knobs are single function.  Even MIDI only reaches a voice through a cable or route you can see. New modules arrive with pitch, gate and velocity patched, and you can pull any of it.
 
 ## Building
 
