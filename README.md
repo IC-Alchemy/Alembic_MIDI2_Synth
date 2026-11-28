@@ -76,14 +76,15 @@ The top navigation bar switches between pages (also mapped to F2–F10):
 | **Launchpad** | Bidirectional MIDI-CI control over a Launchpad Pro MIDI 2.0's scale (root, scale, octave, layout) and pad settings (velocity, pressure mode/threshold, smoothing, channel) |
 | **MIDI-CI** | Status of Alembic's responder, discovered devices with their exposed resources, and a live MIDI-CI message log |
 | **Patch** | Node-based canvas showing all modules, cables, and modulation routes for manual patching |
-| **Clip Player** | Open a `.midi2` MIDI Clip File and follow it on a grand staff, piano roll, pitch-class wheel, and expression plot |
+| **Clip Player** | Open a Standard MIDI File (`.mid`) or MIDI Clip File (`.midi2`), or record what you play, and follow it on a grand staff, piano roll, pitch-class wheel, and expression plot |
 
 - **Knobs and modulation:** A knob with active modulation routes displays a purple ring: the faint arc shows the full modulation range, while the bright arc and dot show the current value. Right-click a knob to assign a modulation source (or create a new LFO) or remove existing routes. Alternatively, select a source on the Expression or Mod page, click **Assign by clicking knobs**, and click target knobs on any page (drag up/down on a knob to set depth). Press Esc or Done to exit assignment mode.
 - **Presets:** Select via the top-left dropdown or MIDI Program Change. **Save** (Ctrl+S) writes patches to `%APPDATA%\Alembic\Presets` as `<name>.alembic.json`; user presets are listed after the factory presets.
 - **Patching (Patch page):** Click a module in the left sidebar to add it to the canvas with note inputs pre-wired. Audio flows left-to-right (inputs on the left, outputs on the right); modulation, gate, and pitch flow top-to-bottom. Drag from an output jack to an input jack to connect. The **Amount** control inside each modulation input scales or inverts the incoming signal. Patching a cable to a parameter jack sums its modulation with the knob's base value. Drag a patched input to move or unplug it, right-click a cable to delete it, or select a cable/module and press Delete. Dropping a cable onto a parameter in the inspector creates a modulation route (defaulting to 25% depth). **Note In** feeds polyphonic voice modules; **Last Note** feeds the most recent note to global modules (such as sequencers or drones).
 - **Canvas navigation:** Right-drag to pan, scroll wheel to zoom, **Tidy** to auto-arrange modules by signal flow, and **Fit** to frame the entire patch.
 - **Playing:** The on-screen keyboard outputs MIDI 2.0: vertical click position sets velocity, dragging vertically adds per-note pressure, and dragging horizontally bends that specific note. Computer keys `A W S E D F T G Y H U J K` play one octave; `Z` and `X` shift octaves.
-- **MIDI clips** open with **Ctrl+O**. Press **Space** on the Clip Player page to play or pause, click or drag the timeline to seek, and use **Stop** to return to the beginning. The staff, piano roll, and expression plot show four seconds on either side of the playhead. Clips sound through the selected Alembic patch. Embedded Program Change and SysEx messages are skipped. Seeking re-triggers notes held at the destination.
+- **MIDI files** (`.mid`, `.midi`, `.midi2`) open with **Ctrl+O**. Standard MIDI Files of format 0 and 1 are supported, including tempo changes and SMPTE timing. Press **Space** on the Clip Player page to play or pause, click or drag the timeline to seek, and use **Stop** to return to the beginning. The staff, piano roll, and expression plot show four seconds on either side of the playhead. Clips sound through the selected Alembic patch. Embedded Program Change and SysEx messages are skipped. Seeking re-triggers notes held at the destination.
+- **Recording:** **Ctrl+R** (or **Record** on the Clip Player page) records the MIDI coming into Alembic from the selected MIDI inputs and the on-screen keyboard, from any page; a red **REC** chip in the top bar shows the take is running. The take starts at the first message you play, and starting a recording stops clip playback. Press Ctrl+R again to stop: the take is saved to `%APPDATA%\Alembic\Recordings` as `Take <date> <time>.midi2` and loads into the Clip Player. Closing Alembic or opening a file while recording also stops and saves the take. **Save As…** writes the loaded clip as `.midi2` (lossless) or `.mid`; a `.mid` keeps notes, controllers, pressure and channel pitch bend at MIDI 1.0 resolution but drops per-note pitch bend and per-note controllers.
 - **Macros:** 32 knobs arranged in four banks of eight. The active hardware-controlled bank is highlighted. With the macro knob profile enabled, CC 16–23 control the current bank and CC 24 cycles through banks. Knobs use pickup behavior (remaining dimmed until the hardware controller reaches the stored value). Right-click a macro to map it using click-to-assign mode.
 - **Launchpad:** Select the Launchpad (or All inputs) in the MIDI menu. Alembic broadcasts MIDI-CI Discovery to all open bidirectional ports and populates the Launchpad page once the firmware responds. Click **Find devices** to re-scan.
 - **Intonation:** Changing the tuning resets the scale to that tuning's default if the previous scale is unavailable. Standard MIDI notes map to the active pitches: in 12-tone tunings, keys retain their standard note names with adjusted pitches; in non-12-tone tunings, consecutive keys map to consecutive scale degrees starting from the tonic (MIDI note 60 + tonic). MIDI 2.0 notes carrying explicit pitch attributes (such as from the Launchpad over USB) preserve their incoming pitch. When **Link to Launchpad** is enabled, Alembic adopts the Launchpad's settings upon connection and syncs subsequent changes in both directions; enabling the link pushes Alembic's current settings to the hardware. Tuning and link states are saved in `settings.json`.
@@ -96,8 +97,26 @@ Command-line flags:
                 [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
                 [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
     Alembic.exe --clip performance.midi2
+    Alembic.exe song.mid                  opens a .mid, .midi or .midi2 in the Clip Player
 
 Set `ALEMBIC_FORCE_WINMM=1` to bypass Windows MIDI Services.
+
+## Network MIDI 2.0 on Windows
+
+With a Windows MIDI Services build that includes Network MIDI 2.0, connect
+to a peer in Network MIDI Setup, then select its endpoint in Alembic’s MIDI
+menu. Windows MIDI Services owns the UDP session and exposes the resulting
+UMP endpoint to Alembic. The Wi-Fi or Ethernet test is to play notes across
+that endpoint and then run **Find devices** and read the peer’s ResourceList.
+[Windows Network MIDI 2.0 transport](https://microsoft.github.io/MIDI/kb/network-midi2-transport/)
+
+## MIDI 2.0 relative controllers
+
+Relative registered and assignable messages adjust the matching absolute
+controller. Alembic accumulates the signed deltas in 32-bit controller units
+and clamps at the controller's endpoints. The recorder saves the resolved
+absolute values, so replaying a take sets the same macro values each time.
+[Relative controller guidance](https://midi.org/midi-2-0-protocol-using-relative-registered-assignable-controls)
 
 ## MIDI-CI
 
@@ -106,10 +125,10 @@ Set `ALEMBIC_FORCE_WINMM=1` to bypass Windows MIDI Services.
 | Identity | SysEx ID `7D 00 00` (non-commercial), family `0002`, model `0001`, product instance "Alembic" |
 | Categories | Profile Configuration and Property Exchange (0x0C), max SysEx 4096 |
 | Profiles | `7D 00 00 41 01` MPE lower zone (off by default), `.. 41 02` hardware macro knobs (on), `.. 41 03` follow MIDI clock (on). UI toggles and Set Profile messages update the same state and notify peers |
-| Property Exchange | `ResourceList`, `DeviceInfo`, `ChannelList`, `ProgramList` (paginated), `ChCtrlList`, `X-ModuleCatalog` (paginated), `X-Patch` (get/set, subscribable, full updates), `X-ParamValues` (get/set, subscribable, partial updates) |
+| Property Exchange | `ResourceList`, `DeviceInfo`, `ChannelList`, `ProgramList` (paginated), `ChCtrlList`, `X-ModuleList` (paginated), `X-Patch` (get/set, subscribable, full updates), `X-ParamValues` (get/set, subscribable, partial updates) |
 | Transport | Windows MIDI Services: SysEx7 UMP over the same bidirectional connection. WinMM: `F0..F7` on output ports paired by name with input ports, enabling CI over MIDI 1.0 |
 
-Replies exceeding a peer's max receivable size are chunked; unrecognized messages receive a NAK; messages addressed to other MUIDs are ignored. The MIDI-CI page displays the local MUID, active peers, subscribers, profile states, and a traffic log.
+The MIDI-CI responder uses format 2 for its MUID and accepts older format 1 messages. Property Exchange follows the v1.2 rules for ASCII JSON. Requests for flow control or a different encoding receive statuses 406 or 415. Replies exceeding a peer's max receivable size are chunked; unrecognized messages receive a NAK; messages addressed to other MUIDs are ignored. The MIDI-CI page displays the local MUID, active peers, subscribers, profile states, and a traffic log.
 
 As an **initiator** (sharing the same MUID, `src/ci/ci_initiator.h`), Alembic broadcasts Discovery on open ports, queries Property Exchange devices for capabilities and `ResourceList`, and supports Get, Set, and Subscribe operations—handling chunk reassembly and subscription updates. When connecting to a device exposing `X-ScaleSettings` and `X-PlayOptions` (such as the Launchpad Pro MIDI 2.0 firmware), Alembic reads and subscribes to both along with `X-ScaleList` for scale names. UI controls are generated dynamically from each resource's schema, allowing new firmware settings to appear without modifying Alembic. If a device rejects a Set request, the UI reverts the value.
 

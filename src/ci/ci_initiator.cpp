@@ -25,7 +25,7 @@ bool isUpdateCommand(const std::string& c) { return c == "full" || c == "partial
 }  // namespace
 
 Initiator::Initiator(SendFn send, std::function<uint32_t()> muid, uint32_t maxSysEx)
-    : send_(std::move(send)), muid_(std::move(muid)), maxSysEx_(std::clamp<uint32_t>(maxSysEx, 128, 1u << 20)) {}
+    : send_(std::move(send)), muid_(std::move(muid)), maxSysEx_(std::clamp<uint32_t>(maxSysEx, 512, 1u << 20)) {}
 
 const RemoteDevice* Initiator::device(uint32_t muid) const {
   auto it = devices_.find(muid);
@@ -127,11 +127,24 @@ bool Initiator::receive(uint16_t source, uint8_t group, const ms::ParsedMessage&
       return handleReply(m, payload);
     case ms::MessageType::PropertySubscriptionInquiry:
       return handleUpdate(source, group, m, payload);
+    case ms::MessageType::Ack: {
+      const auto& ack = m.Acknowledgment;
+      auto pit = peers_.find(from);
+      if (pit == peers_.end() || !m.HasAcknowledgmentFields || ack.StatusCode != 0x10) return false;
+      for (auto& r : pit->second.queue) {
+        if (r.sent && r.type == ack.OriginalMessageType && r.requestId == ack.Details[0]) {
+          r.deadline += std::chrono::milliseconds(100 * ack.StatusData);
+          return true;
+        }
+      }
+      return false;
+    }
     case ms::MessageType::Nak: {
       auto pit = peers_.find(from);
       if (pit == peers_.end() || !m.HasAcknowledgmentFields) return false;
       for (auto& r : pit->second.queue) {
-        if (r.sent && r.type == m.Acknowledgment.OriginalMessageType) {
+        if (r.sent && r.type == m.Acknowledgment.OriginalMessageType &&
+            r.requestId == m.Acknowledgment.Details[0]) {
           PeResult res;
           res.status = 0;
           res.header = Json::object();
@@ -168,11 +181,13 @@ bool Initiator::handleReply(const ms::ParsedMessage& m, const uint8_t* payload) 
   });
   if (it == q.end()) return false;
   Request& r = *it;
-  if (pe.ChunkNumber <= 1) {
+  if (pe.ChunkNumber == 1 && r.nextChunk == 1) {
+    r.chunkCount = pe.ChunkCount;
     r.replyHeader.assign(reinterpret_cast<const char*>(payload + pe.HeaderOffset), pe.HeaderByteCount);
     r.replyBody.clear();
     r.nextChunk = 1;
-  } else if (pe.ChunkNumber != r.nextChunk) {
+  } else if (pe.ChunkNumber == 0 || pe.ChunkNumber != r.nextChunk || pe.HeaderByteCount != 0 ||
+             (pe.ChunkCount != r.chunkCount && !(r.chunkCount == 0 && pe.ChunkCount == pe.ChunkNumber))) {
     PeResult res;
     res.header = Json::object();
     res.header.set("message", "reply chunks out of order");
@@ -188,8 +203,8 @@ bool Initiator::handleReply(const ms::ParsedMessage& m, const uint8_t* payload) 
   }
   r.replyBody.append(reinterpret_cast<const char*>(payload + pe.DataOffset), pe.DataByteCount);
   r.nextChunk = uint16_t(pe.ChunkNumber + 1);
-  r.sentAt = Clock::now();  // a long reply keeps the request alive
-  if (pe.ChunkCount != 0 && pe.ChunkNumber < pe.ChunkCount) return true;
+  r.deadline = Clock::now() + timeout_;
+  if (pe.ChunkCount == 0 || pe.ChunkNumber < pe.ChunkCount) return true;
 
   PeResult res;
   std::string err;
@@ -229,7 +244,9 @@ bool Initiator::handleUpdate(uint16_t source, uint8_t group, const ms::ParsedMes
     const std::string header(reinterpret_cast<const char*>(payload + pe.HeaderOffset), pe.HeaderByteCount);
     std::string err;
     const Json h = Json::parse(header, &err);
-    if (!err.empty() || !isUpdateCommand(h["command"].asString(""))) return false;  // start/end: the Responder's
+    const std::string command = h["command"].asString("");
+    const bool responderEnd = command == "end" && h["endedBy"].asString() == "responder";
+    if (!err.empty() || (!isUpdateCommand(command) && !responderEnd)) return false;
     Incoming in;
     in.header = header;
     in.source = source;
@@ -264,6 +281,7 @@ bool Initiator::handleUpdate(uint16_t source, uint8_t group, const ms::ParsedMes
     status = 400;  // not a subscription of ours
   } else {
     resource = sit->resource;
+    if (command == "end") subs_.erase(sit);
   }
 
   // Every update gets a reply (Common Rules for PE: Subscription).
@@ -285,7 +303,7 @@ bool Initiator::handleUpdate(uint16_t source, uint8_t group, const ms::ParsedMes
          "PE update (" + command + ") " + (resource.empty() ? sid : resource) +
              (body.empty() ? "" : " +" + std::to_string(body.size()) + " bytes"));
   sendPe(*d, u8(ms::MessageType::PropertySubscriptionReply), pe.RequestId, rh, "");
-  if (status == 200 && onUpdate_) onUpdate_(m.SourceMuid, resource, command, body);
+  if (status == 200 && command != "end" && onUpdate_) onUpdate_(m.SourceMuid, resource, command, body);
   return true;
 }
 
@@ -333,9 +351,13 @@ void Initiator::pump(uint32_t muid) {
   for (auto& r : pit->second.queue) {
     if (inFlight >= d.simultaneousRequests) break;
     if (r.sent) continue;
-    r.requestId = nextRequestId();
+    do {
+      r.requestId = nextRequestId();
+    } while (std::any_of(pit->second.queue.begin(), pit->second.queue.end(), [&](const Request& other) {
+      return other.sent && other.requestId == r.requestId;
+    }));
     r.sent = true;
-    r.sentAt = Clock::now();
+    r.deadline = Clock::now() + timeout_;
     ++inFlight;
     sendPe(d, r.type, r.requestId, r.header, r.body);
   }
@@ -361,9 +383,10 @@ bool Initiator::get(uint32_t muid, const std::string& resource, DoneFn done) {
   return enqueue(muid, u8(ms::MessageType::PropertyGetDataInquiry), resource, std::move(h), "", std::move(done));
 }
 
-bool Initiator::set(uint32_t muid, const std::string& resource, const std::string& jsonBody, DoneFn done) {
+bool Initiator::set(uint32_t muid, const std::string& resource, const std::string& jsonBody, DoneFn done, bool partial) {
   Json h = Json::object();
   h.set("resource", resource);
+  if (partial) h.set("setPartial", true);
   return enqueue(muid, u8(ms::MessageType::PropertySetDataInquiry), resource, std::move(h), jsonBody, std::move(done));
 }
 
@@ -381,6 +404,7 @@ bool Initiator::unsubscribe(uint32_t muid, const std::string& resource) {
   if (sit == subs_.end()) return false;
   Json h = Json::object();
   h.set("command", "end");
+  h.set("endedBy", "initiator");
   h.set("resource", resource);
   if (!sit->id.empty()) h.set("subscribeId", sit->id);
   subs_.erase(sit);
@@ -403,7 +427,7 @@ void Initiator::tick(Clock::time_point now) {
       ready.push_back(kv.first);
     }
     for (auto& r : kv.second.queue) {
-      if (r.sent && now - r.sentAt > timeout_) {
+      if (r.sent && now > r.deadline) {
         if (log_) log_(false, dit->second.source, r.type, kv.first, subIdName(r.type) + " " + r.resource + ": no reply");
         PeResult res;
         res.header = Json::object();
@@ -437,6 +461,12 @@ void Initiator::dropDevice(uint32_t muid) {
   for (auto it = incoming_.begin(); it != incoming_.end();) it = it->first.first == muid ? incoming_.erase(it) : std::next(it);
   if (log_) log_(false, gone.source, 0, muid, "Device " + hex(muid, 7) + " gone");
   if (onDevice_) onDevice_(gone, DeviceEvent::Gone);
+}
+
+void Initiator::reset() {
+  while (!devices_.empty()) dropDevice(devices_.begin()->first);
+  incoming_.clear();
+  subs_.clear();
 }
 
 void Initiator::invalidate(uint32_t muid) { dropDevice(muid); }

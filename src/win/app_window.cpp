@@ -22,6 +22,7 @@
 
 #include "core/module.h"
 #include "core/midi_clip_player.h"
+#include "core/midi_file.h"
 #include "core/patch.h"
 #include "core/patch_layout.h"
 #include "host/instrument.h"
@@ -54,6 +55,36 @@ std::wstring fmt(const wchar_t* f, double v) {
   wchar_t b[64];
   std::swprintf(b, 64, f, v);
   return b;
+}
+
+std::wstring recTime(double seconds) {
+  const auto secs = static_cast<unsigned long long>(std::max(0.0, seconds));
+  wchar_t text[32];
+  std::swprintf(text, std::size(text), L"%llu:%02llu", secs / 60, secs % 60);
+  return text;
+}
+
+bool writeBytes(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) return false;
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  return bool(out.flush());
+}
+
+bool isMidi1Extension(const std::filesystem::path& path) {
+  const std::wstring ext = path.extension().wstring();
+  return _wcsicmp(ext.c_str(), L".mid") == 0 || _wcsicmp(ext.c_str(), L".midi") == 0;
+}
+
+// Per-note bend, per-note controllers and per-note management have no .mid equivalent.
+bool hasPerNoteExpression(const MidiClip& clip) {
+  for (const auto& e : clip.events) {
+    if (umpMt(e.packet) != 0x4) continue;
+    const uint8_t op = umpStatus(e.packet);
+    if (op == kOpRegPerNoteCtrl || op == kOpAsgPerNoteCtrl || op == kOpPerNoteBend || op == kOpPerNoteMgmt)
+      return true;
+  }
+  return false;
 }
 
 std::wstring clipTime(double seconds) {
@@ -364,6 +395,9 @@ struct AppWindow::Impl {
   std::vector<float> offL, offR;
   std::wstring clipName, clipError;
   bool pickClipRequested = false;
+  bool saveClipRequested = false;
+  // The take as it grows, for the Clip page while recording.
+  MidiClip liveTake;
 
   // Every page but Patch.
   std::unique_ptr<FrontPanel> front;
@@ -448,6 +482,10 @@ struct AppWindow::Impl {
 
     inst.tick();
     sv.clip->collectGarbage();
+    if (inst.recorder().recording() && inst.recorder().full()) {
+      stopRecording();
+      say(L"Recording stopped: the take is full", 5);
+    }
     // No audio thread (screenshot mode, or the device is stopped or lost):
     // render here so MIDI, meters and MIDI-CI keep working.
     if (sv.offlineAudio || !sv.audio || !sv.audio->status().running) {
@@ -503,6 +541,11 @@ struct AppWindow::Impl {
     if (pickClipRequested) {
       pickClipRequested = false;
       openClip();
+      if (!hwnd || !createTarget()) return;
+    }
+    if (saveClipRequested) {
+      saveClipRequested = false;
+      saveClipAs();
       if (!hwnd || !createTarget()) return;
     }
     update();
@@ -599,7 +642,58 @@ struct AppWindow::Impl {
     drawToast(all);
   }
 
+  bool recording() const { return inst.recorder().recording(); }
+
+  void startRecording() {
+    if (recording()) return;
+    sv.clip->stop();
+    liveTake = MidiClip{};
+    inst.recorder().start();
+    say(L"Recording. Ctrl+R stops.");
+  }
+
+  // Stops, saves the take to the Recordings folder and loads it into the Clip Player.
+  void stopRecording() {
+    if (!recording()) return;
+    auto take = inst.stopRecording();
+    liveTake = MidiClip{};
+    if (!take) {
+      say(L"Nothing was recorded");
+      return;
+    }
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t stamp[64];
+    std::swprintf(stamp, std::size(stamp), L"Take %04u-%02u-%02u %02u%02u%02u", unsigned(t.wYear), unsigned(t.wMonth),
+                  unsigned(t.wDay), unsigned(t.wHour), unsigned(t.wMinute), unsigned(t.wSecond));
+    bool saved = false;
+    std::filesystem::path path;
+    if (!sv.recordingsDir.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(sv.recordingsDir, ec);
+      path = sv.recordingsDir / (std::wstring(stamp) + L".midi2");
+      for (int n = 2; std::filesystem::exists(path, ec); ++n)
+        path = sv.recordingsDir / (std::wstring(stamp) + L" (" + std::to_wstring(n) + L").midi2");
+      saved = writeBytes(path, writeMidiClip(*take));
+    }
+    sv.clip->load(std::move(take));
+    clipError.clear();
+    if (saved) {
+      clipName = path.filename().wstring();
+      say(L"Saved to Recordings\\" + clipName, 5);
+    } else {
+      clipName = std::wstring(stamp) + L" (unsaved)";
+      say(L"Couldn’t save the take to the Recordings folder. Use Save As.", 6);
+    }
+  }
+
+  void toggleRecording() {
+    if (recording()) stopRecording();
+    else startRecording();
+  }
+
   void loadClip(const std::filesystem::path& path) {
+    stopRecording();
     front->setPage(FrontPanel::Clip);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto end = in.tellg();
@@ -620,7 +714,7 @@ struct AppWindow::Impl {
       }
       auto clip = std::make_shared<MidiClip>();
       std::string error;
-      if (!parseMidiClip(bytes.data(), bytes.size(), *clip, error)) {
+      if (!parseMidiFile(bytes.data(), bytes.size(), *clip, error)) {
         clipError = path.filename().wstring() + L"  ·  " + W(error);
         return;
       }
@@ -636,15 +730,19 @@ struct AppWindow::Impl {
   }
 
   void openClip() {
+    stopRecording();
     front->setPage(FrontPanel::Clip);
     ComPtr<IFileOpenDialog> dialog;
-    const auto failed = [this] { clipError = L"Couldn’t open the MIDI Clip file picker."; };
+    const auto failed = [this] { clipError = L"Couldn’t open the MIDI file picker."; };
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
       failed();
       return;
     }
-    const COMDLG_FILTERSPEC filters[] = {{L"MIDI 2.0 Clip Files (*.midi2)", L"*.midi2"}, {L"All files", L"*.*"}};
-    dialog->SetTitle(L"Open MIDI 2.0 Clip");
+    const COMDLG_FILTERSPEC filters[] = {{L"MIDI files (*.mid; *.midi; *.midi2)", L"*.mid;*.midi;*.midi2"},
+                                         {L"MIDI 2.0 Clip (*.midi2)", L"*.midi2"},
+                                         {L"Standard MIDI File (*.mid; *.midi)", L"*.mid;*.midi"},
+                                         {L"All files", L"*.*"}};
+    dialog->SetTitle(L"Open MIDI File");
     dialog->SetFileTypes(UINT(std::size(filters)), filters);
     DWORD options = 0;
     if (SUCCEEDED(dialog->GetOptions(&options)))
@@ -662,6 +760,49 @@ struct AppWindow::Impl {
     loadClip(path);
   }
 
+  void saveClipAs() {
+    const MidiClip* clip = sv.clip->clip();
+    if (!clip || recording()) return;
+    ComPtr<IFileSaveDialog> dialog;
+    const auto failed = [this] { clipError = L"Couldn’t open the save dialog."; };
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+      failed();
+      return;
+    }
+    const COMDLG_FILTERSPEC filters[] = {{L"MIDI 2.0 Clip (*.midi2)", L"*.midi2"},
+                                         {L"Standard MIDI File (*.mid)", L"*.mid"}};
+    dialog->SetTitle(L"Save MIDI File");
+    dialog->SetFileTypes(UINT(std::size(filters)), filters);
+    dialog->SetFileTypeIndex(1);
+    dialog->SetDefaultExtension(L"midi2");
+    std::wstring stem = std::filesystem::path(clipName).stem().wstring();
+    const auto unsaved = stem.find(L" (unsaved)");
+    if (unsaved != std::wstring::npos) stem.erase(unsaved);
+    if (!stem.empty()) dialog->SetFileName(stem.c_str());
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options)))
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR);
+    const HRESULT shown = dialog->Show(hwnd);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    ComPtr<IShellItem> item;
+    PWSTR file = nullptr;
+    if (FAILED(shown) || FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &file))) {
+      failed();
+      return;
+    }
+    std::filesystem::path path(file);
+    CoTaskMemFree(file);
+    const bool midi1 = isMidi1Extension(path);
+    if (!writeBytes(path, midi1 ? writeStandardMidiFile(*clip) : writeMidiClip(*clip))) {
+      clipError = L"Couldn’t write " + path.filename().wstring();
+      return;
+    }
+    clipError.clear();
+    clipName = path.filename().wstring();
+    if (midi1 && hasPerNoteExpression(*clip)) say(L"Saved. Per-note expression isn’t kept in .mid files.", 6);
+    else say(L"Saved " + clipName);
+  }
+
   void drawClipPage(Rect bounds) {
     gfx.fill(bounds, th::bg);
     Rect body = bounds.inset(14, 12);
@@ -670,17 +811,30 @@ struct AppWindow::Impl {
     gfx.strokeRound(header, 6, th::border);
     Rect controls = header.inset(10, 10);
     Rect buttons = cutTop(controls, 26, 5);
-    if (ui.button(id("clip-open"), cutLeft(buttons, 112, 8), L"Open MIDI 2.0", true)) pickClipRequested = true;
+    if (ui.button(id("clip-open"), cutLeft(buttons, 74, 5), L"Open…", true)) pickClipRequested = true;
+    const bool rec = recording();
+    if (ui.chip(id("clip-rec"), cutLeft(buttons, 92, 5), rec ? L"Stop rec" : L"Record", rec, th::bad))
+      toggleRecording();
+    if (ui.isHot(id("clip-rec"))) ui.tooltip(L"Record what you play (Ctrl+R)");
 
-    const MidiClip* clip = sv.clip->clip();
+    if (rec) inst.recorder().snapshot(liveTake, inst.clockMicros());
+    const MidiClip* clip = rec ? &liveTake : sv.clip->clip();
+    const bool loaded = !rec && clip != nullptr;
     const bool playing = sv.clip->playing();
-    if (ui.button(id("clip-play"), cutLeft(buttons, 70, 5), playing ? L"Pause" : L"Play", false, clip != nullptr))
+    if (ui.button(id("clip-play"), cutLeft(buttons, 70, 5), playing ? L"Pause" : L"Play", false, loaded))
       sv.clip->toggle();
-    if (ui.button(id("clip-stop"), cutLeft(buttons, 52, 12), L"Stop", false, clip != nullptr)) sv.clip->stop();
-    gfx.text(clip ? clipName : L"MIDI 2.0 Clip File", buttons, Font::Bold, th::text);
+    if (ui.button(id("clip-stop"), cutLeft(buttons, 52, 5), L"Stop", false, loaded)) sv.clip->stop();
+    if (ui.button(id("clip-save"), cutLeft(buttons, 84, 12), L"Save As…", false, loaded)) saveClipRequested = true;
+    gfx.text(rec ? std::wstring(L"Recording…") : clip ? clipName : std::wstring(L"MIDI File"), buttons, Font::Bold,
+             rec ? th::bad : th::text);
 
-    double position = sv.clip->position();
-    if (clip) {
+    double position = rec ? inst.recorder().elapsed(inst.clockMicros()) : sv.clip->position();
+    if (rec) {
+      Rect caption = cutRight(controls, 122, 8);
+      const Rect line{controls.x, controls.cy() - 2, controls.w, 4};
+      gfx.fillRound(line, 2, alpha(th::bad, 0.35f));
+      gfx.text(clipTime(position), caption, Font::MonoSmall, th::bad, HA::R);
+    } else if (clip) {
       Rect caption = cutRight(controls, 122, 8);
       const uint64_t seek = id("clip-seek");
       const bool hot = ui.hit(seek, controls);
@@ -699,7 +853,7 @@ struct AppWindow::Impl {
       gfx.fillCircle(line.x + w, controls.cy(), hot ? 5.f : 4.f, th::copper);
       gfx.text(clipTime(position) + L" / " + clipTime(clip->duration), caption, Font::MonoSmall, th::dim, HA::R);
     } else {
-      gfx.text(L"Ctrl+O opens a .midi2 file", controls, Font::Small, th::dim);
+      gfx.text(L"Ctrl+O opens a .mid or .midi2 file  ·  Ctrl+R records what you play", controls, Font::Small, th::dim);
     }
     if (!clipError.empty()) {
       Rect error = cutTop(body, 28, 8);
@@ -711,8 +865,8 @@ struct AppWindow::Impl {
     } else {
       gfx.fillRound(body, 6, th::panel);
       gfx.strokeRound(body, 6, th::border);
-      gfx.text(L"Open a MIDI 2.0 clip", {body.x, body.cy() - 29, body.w, 30}, Font::Big, th::text, HA::C);
-      gfx.text(L"Follow the notes, harmony, and expression as the clip plays.",
+      gfx.text(L"Open a MIDI file or record one", {body.x, body.cy() - 29, body.w, 30}, Font::Big, th::text, HA::C);
+      gfx.text(L"Ctrl+O opens .mid or .midi2  ·  Ctrl+R records what you play",
                {body.x, body.cy() + 3, body.w, 23}, Font::Normal, th::dim, HA::C);
     }
   }
@@ -768,6 +922,11 @@ struct AppWindow::Impl {
       say(L"All notes off, every module reset");
     }
     if (ui.isHot(id("panic"))) ui.tooltip(L"All notes off and reset every module");
+    if (recording() && front->page() != FrontPanel::Clip) {
+      const std::wstring label = L"REC " + recTime(inst.recorder().elapsed(inst.clockMicros()));
+      if (ui.chip(id("rec-chip"), cutRight(row, 74, 8), label, true, th::bad)) front->setPage(FrontPanel::Clip);
+      if (ui.isHot(id("rec-chip"))) ui.tooltip(L"Recording (Ctrl+R stops). Click to watch the take.");
+    }
     if (showMeter) drawStereoMeter(cutRight(row, 90, 12));
     static const wchar_t* profileNames[] = {L"MPE", L"Knobs", L"Clock"};
     static const wchar_t* profileTips[] = {
@@ -2611,7 +2770,11 @@ struct AppWindow::Impl {
       if (!(lp & (1 << 30))) pickClipRequested = true;
       return true;
     }
-    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE) {
+    if (ctrl && wp == 'R') {
+      if (!(lp & (1 << 30))) toggleRecording();
+      return true;
+    }
+    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE && !recording()) {
       if (!(lp & (1 << 30))) sv.clip->toggle();
       return true;
     }
@@ -2812,7 +2975,11 @@ struct AppWindow::Impl {
         return 0;
       case WM_CLOSE:
         releaseAllKeys();
+        stopRecording();  // never lose a take
         DestroyWindow(hwnd);
+        return 0;
+      case WM_ENDSESSION:
+        if (wp) stopRecording();  // logoff or shutdown: no WM_CLOSE comes
         return 0;
       case WM_DESTROY:
         discardTarget();

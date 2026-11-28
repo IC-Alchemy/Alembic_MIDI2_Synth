@@ -135,17 +135,38 @@ void Responder::sendNak(uint16_t source, uint8_t group, uint8_t deviceId, uint32
 
 void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, size_t size) {
   ms::ParsedMessage m;
-  if (ms::Parse(payload, size, m) != ms::ParseStatus::Ok) return;  // not MIDI-CI, or malformed
+  if (size < ms::CommonHeaderByteCount) return;
+  const auto parsed = ms::Parse(payload, size, m);
+  if (!ms::MuidIsUsable(m.SourceMuid) || (m.DeviceId > 0x0F && m.DeviceId < 0x7E)) return;
   ++received_;
   const uint8_t type = u8(m.Type);
   const uint32_t from = m.SourceMuid;
   const bool toUs = m.DestinationMuid == muid_;
   const bool broadcast = m.DestinationMuid == ms::MuidBroadcast;
 
+  const bool management = m.Type == ms::MessageType::Discovery || m.Type == ms::MessageType::InvalidateMuid;
+  if (management ? !broadcast || m.DeviceId != ms::DeviceIdFunctionBlock : !toUs) return;
+  const bool request = m.Type == ms::MessageType::Discovery || ms::MessageTypeExpectsAResponderAnswer(m.Type);
+  if (!m.VersionFormat || (m.VersionFormat & 0x70)) {
+    if (request && from != muid_) sendNak(source, group, m.DeviceId, from, type, 0x02, nullptr, "unsupported format");
+    return;
+  }
+  if (parsed != ms::ParseStatus::Ok ||
+      (m.VersionFormat >= ms::MessageVersion12 &&
+       (m.Type == ms::MessageType::SetProfileOn || m.Type == ms::MessageType::SetProfileOff) &&
+       !m.Profile.HasChannelCount)) {
+    if (request && from != muid_)
+      sendNak(source, group, m.DeviceId, from, type, ms::NakStatusMessageMalformed, nullptr, "malformed inquiry");
+    return;
+  }
+
   if (m.Type == ms::MessageType::InvalidateMuid) {
     if (log_) log_(LogEntry{false, source, type, from, "Invalidate MUID " + hex(m.TargetMuid, 7)});
     if (m.TargetMuid == muid_) {
       newMuid();
+      pending_.clear();
+      subs_.clear();
+      if (initiator_) initiator_->reset();
     } else {
       if (initiator_) initiator_->invalidate(m.TargetMuid);
       peers_.erase(m.TargetMuid);
@@ -163,11 +184,24 @@ void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, 
     return;
   }
 
-  if (!toUs && !broadcast) return;  // for another device
-  if (toUs && initiator_ && initiator_->receive(source, group, m, payload, size)) return;
+  if (from == muid_) return;
+  if (m.Type == ms::MessageType::Nak && m.HasAcknowledgmentFields) {
+    const auto& nak = m.Acknowledgment;
+    if ((nak.StatusCode == 0x20 && nak.StatusData == 1) || nak.StatusCode == 0x42) {
+      const auto it = pending_.find({from, nak.Details[0]});
+      if (it != pending_.end() && it->second.type == nak.OriginalMessageType) pending_.erase(it);
+      if (nak.StatusCode == 0x20) return;
+    }
+  }
+  if (initiator_ && initiator_->receive(source, group, m, payload, size)) return;
   if (log_) log_(LogEntry{false, source, type, from, subIdName(type)});
-  Peer& p = peer(from, source, group);
-  if (m.VersionFormat < p.version) p.version = std::max<uint8_t>(m.VersionFormat, 1);
+  peer(from, source, group);
+  if ((m.Type == ms::MessageType::EndpointInquiry || ms::MessageTypeCarriesPropertyExchangeData(m.Type) ||
+       m.Type == ms::MessageType::PropertyExchangeCapabilitiesInquiry) &&
+      m.DeviceId != ms::DeviceIdFunctionBlock) {
+    if (request) sendNak(source, group, m.DeviceId, from, type, 0x03, nullptr, "Function Block address required");
+    return;
+  }
 
   switch (m.Type) {
     case ms::MessageType::EndpointInquiry: {
@@ -179,19 +213,20 @@ void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, 
       std::vector<uint8_t> buf(ms::EndpointReplyFixedByteCount + pid.size());
       const size_t n = ms::BuildEndpointReply(muid_, from, ms::EndpointStatusProductInstanceId,
                                               reinterpret_cast<const uint8_t*>(pid.data()), uint16_t(pid.size()),
-                                              buf.data(), buf.size(), p.version >= 2 ? ms::MessageVersionCurrent : ms::MessageVersion11);
+                                              buf.data(), buf.size());
       send(source, group, buf.data(), n, u8(ms::MessageType::EndpointReply), from, "Endpoint Reply \"" + pid + "\"");
       return;
     }
     case ms::MessageType::ProfileInquiry:
     case ms::MessageType::SetProfileOn:
     case ms::MessageType::SetProfileOff:
+    case ms::MessageType::ProfileDetailsInquiry:
       handleProfile(source, group, m);
       return;
     case ms::MessageType::PropertyExchangeCapabilitiesInquiry: {
       uint8_t buf[64];
       const size_t n = ms::BuildPropertyExchangeCapabilitiesReply(
-          muid_, from, kSimultaneousRequests, buf, sizeof buf, p.version >= 2 ? ms::MessageVersionCurrent : ms::MessageVersion11);
+          muid_, from, kSimultaneousRequests, buf, sizeof buf);
       send(source, group, buf, n, u8(ms::MessageType::PropertyExchangeCapabilitiesReply), from, "PE Capabilities Reply");
       return;
     }
@@ -233,7 +268,6 @@ void Responder::receive(uint16_t source, uint8_t group, const uint8_t* payload, 
 void Responder::handleDiscovery(uint16_t source, uint8_t group, const uint8_t* payload, size_t size, uint32_t from,
                                 uint8_t version, uint8_t outputPathId) {
   Peer& p = peer(from, source, group);
-  p.version = std::clamp<uint8_t>(version, 1, ms::MessageVersionCurrent);
   // Discovery: header(13) manufacturer(3) family(2) model(2) revision(4) categories(1) max SysEx(4)
   constexpr size_t kMaxSysExOffset = ms::CommonHeaderByteCount + 3 + 2 + 2 + 4 + 1;
   if (size >= kMaxSysExOffset + 4) {
@@ -253,9 +287,9 @@ void Responder::handleDiscovery(uint16_t source, uint8_t group, const uint8_t* p
   std::copy(id_.softwareRevision, id_.softwareRevision + 4, f.SoftwareRevisionLevel);
   f.CapabilityCategories = ms::CategoryProfileConfiguration | ms::CategoryPropertyExchange;
   f.ReceivableMaximumSysExSize = id_.maxSysEx;
-  f.OutputPathId = outputPathId;
+  f.OutputPathId = version >= ms::MessageVersion12 ? outputPathId : 0;
   f.FunctionBlockNumber = 0x7F;
-  f.MessageVersion = p.version >= 2 ? ms::MessageVersionCurrent : ms::MessageVersion11;
+  f.MessageVersion = ms::MessageVersionCurrent;
   uint8_t buf[64];
   const size_t n = ms::BuildDiscoveryReply(f, buf, sizeof buf);
   send(source, group, buf, n, u8(ms::MessageType::DiscoveryReply), from, "Discovery Reply (MUID " + hex(muid_, 7) + ")");
@@ -290,8 +324,18 @@ void Responder::handleProfile(uint16_t source, uint8_t group, const ms::ParsedMe
     for (size_t i = 0; i < profiles.size(); ++i)
       if (std::equal(profiles[i].id, profiles[i].id + 5, m.Profile.ProfileId)) index = i;
   if (!functionBlock || index == profiles.size()) {
-    sendNak(source, group, m.DeviceId, from, u8(m.Type), ms::NakStatusMessageNotSupported,
+    sendNak(source, group, m.DeviceId, from, u8(m.Type), 0x04,
             m.HasProfileFields ? m.Profile.ProfileId : nullptr, "profile not supported here");
+    return;
+  }
+  if (m.Type == ms::MessageType::ProfileDetailsInquiry) {
+    sendNak(source, group, m.DeviceId, from, u8(m.Type), ms::NakStatusMessageNotSupported,
+            m.Profile.ProfileId, "inquiry target not supported");
+    return;
+  }
+  if (on && m.Profile.HasChannelCount && m.Profile.ChannelCount != 0) {
+    sendNak(source, group, m.DeviceId, from, u8(m.Type), ms::NakStatusMessageMalformed,
+            m.Profile.ProfileId, "Function Block channel count must be zero");
     return;
   }
   const bool state = delegate_.setProfile(index, on);
@@ -325,20 +369,53 @@ void Responder::handlePeChunk(uint16_t source, uint8_t group, const ms::ParsedMe
   const auto& pe = m.PropertyExchange;
   const uint32_t from = m.SourceMuid;
   const auto key = std::make_pair(from, pe.RequestId);
-  if (pe.ChunkNumber <= 1) {
+  auto replyStatus = [&](int status) {
+    Json h = Json::object();
+    h.set("status", status);
+    sendPe(source, group, from, uint8_t(u8(m.Type) + 1), pe.RequestId, h, "");
+  };
+  if (pe.ChunkNumber == 1) {
+    if (pending_.count(key) || pending_.size() >= kSimultaneousRequests) {
+      replyStatus(343);
+      return;
+    }
+    if (pe.ChunkCount == 1) {
+      handlePeRequest(source, group, from, u8(m.Type), pe.RequestId,
+                      std::string(reinterpret_cast<const char*>(payload + pe.HeaderOffset), pe.HeaderByteCount),
+                      std::string(reinterpret_cast<const char*>(payload + pe.DataOffset), pe.DataByteCount));
+      return;
+    }
+    if (m.Type != ms::MessageType::PropertySetDataInquiry || !pe.HeaderByteCount || !pe.DataByteCount) {
+      replyStatus(400);
+      return;
+    }
+    // A sender requesting flow control waits for a response before sending
+    // the next chunk. Decline that mode before allocating an inquiry.
+    const Json header = Json::parse(std::string(reinterpret_cast<const char*>(payload + pe.HeaderOffset), pe.HeaderByteCount));
+    if (header["flowControl"].asBool()) {
+      replyStatus(406);
+      return;
+    }
     PendingInquiry fresh;
     fresh.type = u8(m.Type);
     fresh.header.assign(payload + pe.HeaderOffset, payload + pe.HeaderOffset + pe.HeaderByteCount);
     fresh.chunkCount = pe.ChunkCount;
-    pending_[key] = std::move(fresh);
+    pending_.emplace(key, std::move(fresh));
   }
   auto it = pending_.find(key);
-  if (it == pending_.end()) return;  // a later chunk with no first chunk
-  PendingInquiry& q = it->second;
-  if (q.type != u8(m.Type) || (pe.ChunkNumber > 1 && pe.ChunkNumber != q.nextChunk)) {
-    pending_.erase(it);  // out of order: drop the whole inquiry
+  if (it == pending_.end()) {
+    replyStatus(342);
     return;
   }
+  PendingInquiry& q = it->second;
+  if (q.type != u8(m.Type) || pe.ChunkNumber != q.nextChunk ||
+      (pe.ChunkNumber > 1 && pe.HeaderByteCount != 0) ||
+      (pe.ChunkCount != q.chunkCount && !(q.chunkCount == 0 && pe.ChunkCount == pe.ChunkNumber))) {
+    pending_.erase(it);
+    replyStatus(342);
+    return;
+  }
+  q.lastChunk = std::chrono::steady_clock::now();
   if (q.data.size() + pe.DataByteCount > kMaxInquiryBytes) {
     pending_.erase(it);
     Json h = Json::object();
@@ -349,7 +426,7 @@ void Responder::handlePeChunk(uint16_t source, uint8_t group, const ms::ParsedMe
   }
   q.data.insert(q.data.end(), payload + pe.DataOffset, payload + pe.DataOffset + pe.DataByteCount);
   q.nextChunk = uint16_t(pe.ChunkNumber + 1);
-  if (pe.ChunkCount != 0 && pe.ChunkNumber < pe.ChunkCount) return;  // more to come
+  if (pe.ChunkCount == 0 || pe.ChunkNumber < pe.ChunkCount) return;
   const std::string header(q.header.begin(), q.header.end());
   const std::string body(q.data.begin(), q.data.end());
   const uint8_t type = q.type;
@@ -378,7 +455,17 @@ void Responder::handlePeRequest(uint16_t source, uint8_t group, uint32_t from, u
     sendPe(source, group, from, replyType, requestId, reply, withBody && r.status == 200 ? r.body : "");
   };
 
+  if ((header.has("flowControl") && !header["flowControl"].isBool()) ||
+      (header.has("setPartial") && !header["setPartial"].isBool()) ||
+      (header.has("mutualEncoding") && !header["mutualEncoding"].isString()) ||
+      (header.has("mediaType") && !header["mediaType"].isString()))
+    return finish(PeReply{400, "", "invalid header field", {}}, false);
+  if (header["flowControl"].asBool()) return finish(PeReply{406, "", "", {}}, false);
+  if (header["mutualEncoding"].asString("ASCII") != "ASCII" ||
+      header["mediaType"].asString("application/json") != "application/json")
+    return finish(PeReply{415, "", "", {}}, false);
   if (type == u8(ms::MessageType::PropertyGetDataInquiry)) {
+    if (!body.empty()) return finish(PeReply{400, "", "", {}}, false);
     if (resource.empty()) return finish(PeReply{400, "", "no resource", {}}, false);
     return finish(delegate_.get(resource, header), true);
   }
@@ -414,7 +501,7 @@ void Responder::handlePeRequest(uint16_t source, uint8_t group, uint32_t from, u
 
 void Responder::sendPe(uint16_t source, uint8_t group, uint32_t to, uint8_t type, uint8_t requestId, const Json& header,
                        const std::string& body) {
-  const std::string h = header.dump();
+  std::string h = header.dump();
   const auto pit = peers_.find(to);
   const uint32_t maxSysEx = pit != peers_.end() ? pit->second.maxSysEx : 512u;
   ms::PropertyReplyChunker c;
@@ -424,8 +511,14 @@ void Responder::sendPe(uint16_t source, uint8_t group, uint32_t to, uint8_t type
   c.Header = reinterpret_cast<const uint8_t*>(h.data());
   c.HeaderByteCount = uint16_t(std::min<size_t>(h.size(), 0x3FFF));
   if (!c.Plan(maxSysEx)) {
-    // The peer's buffer cannot hold even the header: a bare status is all we can say.
-    if (body.empty() || !c.Plan(1u << 16)) return;
+    // Never exceed the receivable SysEx size announced by the peer.
+    if (type == u8(ms::MessageType::PropertySubscriptionInquiry)) return;
+    h = "{\"status\":413}";
+    c.Resource = nullptr;
+    c.ResourceByteCount = 0;
+    c.Header = reinterpret_cast<const uint8_t*>(h.data());
+    c.HeaderByteCount = uint16_t(h.size());
+    if (!c.Plan(maxSysEx)) return;
   }
   std::vector<uint8_t> buf(ms::PropertyExchangeFixedByteCount + c.HeaderByteCount + c.FirstChunkDataByteCount +
                            c.LaterChunkDataByteCount + 16);
@@ -451,6 +544,14 @@ void Responder::notify(const std::string& resource, const std::string& command, 
     nextRequestId_ = uint8_t((nextRequestId_ + 1) & 0x7F);
     sendPe(pit->second.source, pit->second.group, s.peerMuid, u8(ms::MessageType::PropertySubscriptionInquiry), rid, h,
            command == "notify" ? "" : body);
+  }
+}
+
+void Responder::tick() {
+  const auto now = std::chrono::steady_clock::now();
+  for (auto it = pending_.begin(); it != pending_.end();) {
+    if (now - it->second.lastChunk >= std::chrono::seconds(3)) it = pending_.erase(it);
+    else ++it;
   }
 }
 
