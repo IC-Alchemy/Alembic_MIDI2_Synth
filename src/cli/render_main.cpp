@@ -5,10 +5,12 @@
 //   alembic-render --list
 //   alembic-render --modules
 //   alembic-render --preset "Glass Formants" -o glass.wav
+//   alembic-render --preset "Full Band" --channels 1-8 --summary
 //   alembic-render --patch my.alembic.json --notes 48,55,60 --hold 3 --tail 4 -o out.wav
 //   alembic-render --preset 4 --arp 0.25 --notes 60,64,67,72 -o arp.wav
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/engine.h"
@@ -35,6 +38,7 @@ void usage() {
       "  --preset NAME|INDEX    factory preset to play (default 0)\n"
       "  --patch FILE           a saved .alembic.json patch instead\n"
       "  --notes N,N,...        MIDI notes (default 48,55,60,64)\n"
+      "  --channels LIST       MIDI channels, e.g. 1,2 or 1-8 (default 1)\n"
       "  --velocity V           0..1 (default 0.75)\n"
       "  --arp SECONDS          start each note this long after the last (default 0: a chord)\n"
       "  --hold SECONDS         how long the last note is held (default 2)\n"
@@ -102,10 +106,36 @@ std::vector<int> parseNotes(const std::string& s) {
   return out;
 }
 
+std::vector<uint8_t> parseChannels(std::string_view list) {
+  auto channel = [](std::string_view token) {
+    if (token.empty()) return 0;
+    int value = 0;
+    const char* end = token.data() + token.size();
+    const auto parsed = std::from_chars(token.data(), end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end && value >= 1 && value <= 16 ? value : 0;
+  };
+  std::vector<uint8_t> out;
+  for (;;) {
+    const auto comma = list.find(',');
+    const auto item = list.substr(0, comma);
+    const auto dash = item.find('-');
+    const int first = channel(item.substr(0, dash));
+    const int last = dash == item.npos ? first : channel(item.substr(dash + 1));
+    if (!first || last < first) return {};
+    for (int ch = first; ch <= last; ++ch) {
+      const auto midiChannel = uint8_t(ch - 1);
+      if (std::find(out.begin(), out.end(), midiChannel) == out.end()) out.push_back(midiChannel);
+    }
+    if (comma == list.npos) return out;
+    list.remove_prefix(comma + 1);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string presetArg = "0", patchFile, outFile, notesArg = "48,55,60,64";
+  std::string channelsArg = "1";
   double velocity = 0.75, arp = 0, hold = 2, tail = 3;
   int rate = 48000;
   bool summary = false;
@@ -134,6 +164,8 @@ int main(int argc, char** argv) {
       patchFile = next();
     } else if (a == "--notes") {
       notesArg = next();
+    } else if (a == "--channels") {
+      channelsArg = next();
     } else if (a == "--velocity") {
       velocity = std::atof(next().c_str());
     } else if (a == "--arp") {
@@ -156,6 +188,12 @@ int main(int argc, char** argv) {
       usage();
       return 2;
     }
+  }
+  const auto channels = parseChannels(channelsArg);
+  if (channels.empty()) {
+    std::fprintf(stderr, "invalid MIDI channels: \"%s\" (expected channels or ascending ranges in 1-16)\n",
+                 channelsArg.c_str());
+    return 2;
   }
   if (rate < 8000 || rate > 384000) {
     std::fprintf(stderr, "sample rate %d is out of range\n", rate);
@@ -232,13 +270,22 @@ int main(int argc, char** argv) {
   };
 
   const uint16_t vel16 = uint16_t(std::clamp(velocity, 0.0, 1.0) * 65535.0);
+  auto send = [&](Ump packet) {
+    // Like clip playback, offline notes need no connected MIDI device.
+    packet.source = kSourceMidiClip;
+    if (!e.sendUmp(packet)) {
+      std::fprintf(stderr, "too many notes queued for one render block\n");
+      std::exit(2);
+    }
+  };
   run(0.02);
   for (int n : notes) {
-    e.sendUmp(m2NoteOn(0, uint8_t(n), vel16));
+    for (uint8_t ch : channels) send(m2NoteOn(ch, uint8_t(n), vel16));
     if (arp > 0) run(arp);
   }
   run(hold);
-  for (int n : notes) e.sendUmp(m2NoteOff(0, uint8_t(n)));
+  for (int n : notes)
+    for (uint8_t ch : channels) send(m2NoteOff(ch, uint8_t(n)));
   run(tail);
 
   if (!outFile.empty() && !writeWav(outFile, out, rate)) {

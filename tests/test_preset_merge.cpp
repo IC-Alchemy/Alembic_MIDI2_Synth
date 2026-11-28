@@ -285,7 +285,7 @@ TEST(preset_merge_rewires_output_when_its_mixer_only_connection_is_dropped) {
   CHECK(connected(p, {"out2", "r"}, {p.finalOutput()->id, "r2"}));
 }
 
-TEST(preset_merge_remaps_later_collisions_and_keeps_full_macro_pages) {
+TEST(preset_merge_remaps_later_collisions_and_bakes_full_macro_pages) {
   Patch p = partPreset();
   for (int page = 1; page < kMacroPages; ++page)
     p.modules.push_back({p.uniqueId("macros"), "io.macros", 0, 0, true, {{"page", float(page)}}});
@@ -295,15 +295,45 @@ TEST(preset_merge_remaps_later_collisions_and_keeps_full_macro_pages) {
   incoming.modules = {{"osc1", "osc.basic", 0, 0, false, {}}, {"osc2", "osc.basic", 0, 0, false, {}},
                       {"out1", "io.out", 0, 0, true, {}}, {"macros1", "io.macros", 0, 0, true, {}}};
   incoming.cables = {{{"osc1", "out"}, {"out1", "l"}}, {{"osc2", "out"}, {"out1", "r"}}};
-  incoming.macros[0] = 0.75f;
-  incoming.macroNames[0] = "Incoming";
+  incoming.find("macros1")->params["page"] = 2;
+  incoming.macros[16] = 0.75f;
+  incoming.macros[17] = 0.5f;
+  incoming.macroNames[16] = "Incoming";
+  incoming.find("osc2")->params["fine"] = 90.f;
+  incoming.mods = {{{"macros1", "m1"}, {"osc1", "fine"}, 0.25f},
+                   {{"macros1", "m2"}, {"osc1", "fine"}, -0.1f},
+                   {{"macros1", "m1"}, {"osc2", "fine"}, 0.25f}};
   const auto result = p.addPreset(incoming);
   CHECK(result.ok && result.problems.empty() && result.firstNoteIn.empty() && result.channel == 0);
   CHECK(connected(p, {"osc2", "out"}, {"out2", "l"}));
   CHECK(connected(p, {"osc3", "out"}, {"out2", "r"}));
   CHECK(p.find("osc2")->part.empty() && p.find("out2")->part.empty());
-  CHECK(param(p, "macros5", "page") == 0.f);
+  CHECK(!p.find("macros5"));
+  const auto& osc = *findModule("osc.basic");
+  const auto& fine = osc.params[size_t(osc.paramIndex("fine"))];
+  CHECK(std::abs(param(p, "osc2", "fine") - fine.fromNorm(fine.toNorm(fine.def) + 0.1375f)) < 1e-5f);
+  CHECK(param(p, "osc3", "fine") == fine.max);
+  CHECK(p.mods.size() == 1 && p.mods.front().from.module == "macros1");
   CHECK(p.macros[0] == 0.25f && p.macroNames[0] == "Original");
+}
+
+TEST(preset_merge_keeps_an_overflow_macro_with_output_cables) {
+  Patch p = partPreset();
+  for (int page = 1; page < kMacroPages; ++page)
+    p.modules.push_back({p.uniqueId("macros"), "io.macros", 0, 0, true, {{"page", float(page)}}});
+  Patch incoming = partPreset();
+  incoming.find("macros1")->params["page"] = 1.f;
+  incoming.macros[8] = 1.f;
+  incoming.cables.push_back({{"macros1", "m1"}, {"out1", "r"}});
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok);
+  CHECK(result.problems.size() == 1 && result.problems.front().find("macros5") != std::string::npos);
+  CHECK(param(p, "macros5", "page") == 0.f);
+  CHECK(connected(p, {"macros5", "m1"}, {"out2", "r"}));
+  CHECK(p.mods.size() == 1 && p.mods.front().from.module == "macros1");
+  const auto& osc = *findModule("osc.basic");
+  const auto& fine = osc.params[size_t(osc.paramIndex("fine"))];
+  CHECK(param(p, "osc2", "fine") == fine.fromNorm(fine.toNorm(fine.def) + 0.25f));
 }
 
 TEST(preset_merge_capacity_refusals_and_empty_copy) {
