@@ -115,6 +115,7 @@ void RemoteDevices::readResourceList(uint32_t muid) {
       if (rr.name.empty()) continue;
       const std::string cs = item["canSet"].asString("none");
       rr.canSet = cs == "full" || cs == "partial";
+      rr.canSetPartial = cs == "partial";
       rr.canSubscribe = item["canSubscribe"].asBool(false);
       rr.schema = item["schema"];
       v->resources.push_back(std::move(rr));
@@ -151,7 +152,7 @@ void RemoteDevices::absorb(uint32_t muid, const std::string& resource, const std
   else if (resource == kTuningList && j.isArray()) v->tuningList = std::move(j);
   else if (resource == kScaleList && j.isArray()) {
     v->scaleNames.clear();
-    for (const auto& s : j.items()) v->scaleNames.push_back(s.asString("?"));
+    for (const auto& s : j.items()) v->scaleNames.push_back(s.isObject() ? s["name"].asString("?") : s.asString("?"));
   }
 }
 
@@ -189,8 +190,21 @@ bool RemoteDevices::changeMembers(uint32_t muid, const std::string& resource, co
   }
   if (cached) *cached = body;  // show it now
   ++revision_;
-  const std::string text = body.dump();
-  return initiator_.set(muid, resource, text, [this, muid, resource, member](const ci::PeResult& r) {
+  Json payload = Json::object();
+  if (rr->canSetPartial) {
+    for (const auto& kv : members.members()) {
+      std::string path = "/";
+      for (char c : kv.first) {
+        if (c == '~') path += "~0";
+        else if (c == '/') path += "~1";
+        else path += c;
+      }
+      payload.set(std::move(path), kv.second);
+    }
+  } else {
+    payload = std::move(body);
+  }
+  return initiator_.set(muid, resource, payload.dump(), [this, muid, resource, member](const ci::PeResult& r) {
     RemoteView* w = find(muid);
     if (!w) return;
     ++revision_;
@@ -201,7 +215,7 @@ bool RemoteDevices::changeMembers(uint32_t muid, const std::string& resource, co
     w->status = "The device refused " + member + " (" +
                 (r.status ? std::to_string(r.status) : r.header["message"].asString("no reply")) + ")";
     refresh(muid, resource);
-  });
+  }, rr->canSetPartial);
 }
 
 }  // namespace alembic
