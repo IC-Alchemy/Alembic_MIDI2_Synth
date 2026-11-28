@@ -7,7 +7,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
-`alembic-tests` holds 38 tests in five groups:
+`alembic-tests` holds 123 tests. The main groups:
 
 | File | Covers |
 |---|---|
