@@ -77,6 +77,8 @@ class Instrument : public ci::Delegate {
   void tick();
   bool loadProgram(int index);
   void loadPatch(const Patch& p);
+  // Adds preset `index` to the current patch (Patch::addPreset) and commits it.
+  PresetMerge addPreset(int index);
   int program() const { return program_; }
   uint64_t patchLoadRevision() const { return patchLoadRevision_; }
   // Call after editing engine().edit() (structure) so subscribers hear of it.

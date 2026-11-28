@@ -18,7 +18,7 @@ struct Preset {
   std::filesystem::path file;  // user presets only
 };
 
-// The factory set. Between them they use every module type in the registry.
+// The factory set. Between them they cover the single-preset modules.
 std::vector<Patch> factoryPatches();
 // What sanitize() had to drop from the factory set (should be empty; tests check).
 std::vector<std::string> factoryPatchProblems();

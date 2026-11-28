@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 
 #include "core/patch_layout.h"
@@ -108,33 +109,314 @@ std::string Patch::partOf(const PatchModule& m) const {
   return {};
 }
 
-std::string Patch::addNoteIn(float x, float y) {
-  const auto ids = noteIns();
-  if (ids.size() >= kMaxNoteIns) return {};
-  PatchModule note;
-  note.id = uniqueId("note");
-  note.type = "io.note";
-  note.x = x;
-  note.y = y;
-  const auto& def = *findModule(note.type);
+namespace {
+
+void moveSingleNoteInOffAll(Patch& patch, const std::vector<std::string>& ids) {
+  if (ids.size() != 1) return;
+  const auto& def = *findModule("io.note");
+  auto& note = *patch.find(ids.front());
+  if (note.param(def, def.paramIndex("channel")) == 0.f) note.params["channel"] = 1.f;
+}
+
+void assignNoteChannel(const Patch& patch, const std::vector<std::string>& ids, PatchModule& note) {
+  const auto& def = *findModule("io.note");
   const int channel = def.paramIndex("channel"), group = def.paramIndex("group");
   if (!ids.empty()) {
-    auto& last = *find(ids.back());
-    if (ids.size() == 1 && last.param(def, channel) == 0.f) last.params["channel"] = 1.f;
+    const auto& last = *patch.find(ids.back());
     note.source = last.source;
     const float groupValue = last.param(def, group);
     if (groupValue) note.params["group"] = groupValue;
-    std::array<bool, 17> used{};
-    for (const auto& id : ids) {
-      const auto& other = *find(id);
-      if (other.source == note.source && other.param(def, group) == groupValue)
-        used[size_t(other.param(def, channel))] = true;
-    }
-    const auto free = std::find(used.begin() + 1, used.end(), false);
-    note.params["channel"] = free == used.end() ? 1.f : float(free - used.begin());
+    else note.params.erase("group");
+  }
+  const float groupValue = note.param(def, group);
+  std::array<bool, 17> used{};
+  for (const auto& id : ids) {
+    const auto& other = *patch.find(id);
+    if (other.source == note.source && other.param(def, group) == groupValue)
+      used[size_t(other.param(def, channel))] = true;
+  }
+  const auto free = std::find(used.begin() + 1, used.end(), false);
+  note.params["channel"] = free == used.end() ? 1.f : float(free - used.begin());
+}
+
+using FinalChannels = std::array<bool, Patch::kFinalChannels>;
+
+FinalChannels usedFinalChannels(const Patch& patch, const std::string& finalId) {
+  FinalChannels used{};
+  const auto& def = *findModule("io.final");
+  for (const auto& cable : patch.cables) {
+    if (cable.to.module != finalId) continue;
+    const int input = def.inputIndex(cable.to.port);
+    if (input >= 0 && input < def.dspInputCount()) used[size_t(input / 2)] = true;
+  }
+  return used;
+}
+
+int takeFinalChannel(FinalChannels& used) {
+  const auto free = std::find(used.begin(), used.end(), false);
+  if (free == used.end()) return -1;
+  *free = true;
+  return int(free - used.begin());
+}
+
+bool needsFinalChannel(const Patch& patch, const PatchModule& m) {
+  if (m.type != "io.out") return false;
+  const PortRef left{m.id, "l"};
+  return std::none_of(patch.cables.begin(), patch.cables.end(), [&](const Cable& c) { return c.from == left; });
+}
+
+const PatchModule* firstOutput(const Patch& patch) {
+  for (const auto& m : patch.modules)
+    if (m.type == "io.out") return &m;
+  return nullptr;
+}
+
+struct PatchBounds {
+  float left = std::numeric_limits<float>::infinity();
+  float top = std::numeric_limits<float>::infinity();
+  float right = -std::numeric_limits<float>::infinity();
+  float bottom = -std::numeric_limits<float>::infinity();
+};
+
+PatchBounds boundsOf(const Patch& patch, const PatchModule* excluded = nullptr) {
+  PatchBounds bounds;
+  for (const auto& m : patch.modules) {
+    if (&m == excluded) continue;
+    const auto* def = findModule(m.type);
+    bounds.left = std::min(bounds.left, m.x);
+    bounds.top = std::min(bounds.top, m.y);
+    bounds.right = std::max(bounds.right, m.x + (def ? patchCardWidth(*def) : 0.f));
+    bounds.bottom = std::max(bounds.bottom, m.y + (def ? patchCardHeight(*def) : 0.f));
+  }
+  return bounds;
+}
+
+std::string addFinalModule(Patch& patch) {
+  PatchModule mixer;
+  mixer.id = patch.uniqueId("final");
+  mixer.type = "io.final";
+  mixer.global = true;
+  if (!patch.modules.empty()) {
+    mixer.x = boundsOf(patch).right + 60.f;
+    const auto* output = firstOutput(patch);
+    mixer.y = output ? output->y : patch.modules.front().y;
+  }
+  const auto id = mixer.id;
+  patch.modules.push_back(std::move(mixer));
+  return id;
+}
+
+}  // namespace
+
+std::string Patch::addNoteIn(float x, float y) {
+  const auto ids = noteIns();
+  if (ids.size() >= kMaxNoteIns) return {};
+  const auto id = uniqueId("note");
+  PatchModule note{id, "io.note", x, y, false, {}};
+  if (!ids.empty()) {
+    moveSingleNoteInOffAll(*this, ids);
+    assignNoteChannel(*this, ids, note);
   }
   modules.push_back(std::move(note));
-  return modules.back().id;
+  if (!ids.empty()) ensureFinalOutput();
+  return id;
+}
+
+const PatchModule* Patch::finalOutput() const {
+  for (const auto& m : modules)
+    if (m.type == "io.final") return &m;
+  return nullptr;
+}
+
+PatchModule* Patch::finalOutput() {
+  return const_cast<PatchModule*>(static_cast<const Patch&>(*this).finalOutput());
+}
+
+int Patch::finalChannelOf(const std::string& outputId) const {
+  const auto* final = finalOutput();
+  if (!final) return -1;
+  const PortRef left{outputId, "l"};
+  for (int k = 0; k < kFinalChannels; ++k) {
+    const PortRef input{final->id, "l" + std::to_string(k + 1)};
+    for (const auto& cable : cables)
+      if (cable.from == left && cable.to == input) return k;
+  }
+  return -1;
+}
+
+std::string Patch::ensureFinalOutput() {
+  const auto* existing = finalOutput();
+  const auto id = existing ? existing->id : addFinalModule(*this);
+  auto used = usedFinalChannels(*this, id);
+  for (const auto& m : modules) {
+    if (!needsFinalChannel(*this, m)) continue;
+    const int channel = takeFinalChannel(used);
+    if (channel < 0) break;
+    const auto n = std::to_string(channel + 1);
+    cables.push_back({{m.id, "l"}, {id, "l" + n}});
+    cables.push_back({{m.id, "r"}, {id, "r" + n}});
+  }
+  return id;
+}
+
+PresetMerge Patch::addPreset(const Patch& other) {
+  PresetMerge result;
+  const auto& noteDef = *findModule("io.note");
+  const auto incomingNotes = other.noteIns();
+  const auto* incomingOut = firstOutput(other);
+  if (modules.empty()) {
+    *this = other;
+    result.ok = true;
+    if (!incomingNotes.empty()) {
+      result.firstNoteIn = incomingNotes.front();
+      result.channel = int(find(result.firstNoteIn)->param(noteDef, noteDef.paramIndex("channel")));
+    }
+    if (incomingOut) result.finalChannel = finalChannelOf(incomingOut->id);
+    return result;
+  }
+
+  auto noteIds = noteIns();
+  if (noteIds.size() + incomingNotes.size() > kMaxNoteIns) {
+    result.error = "A patch holds at most 8 Note Ins";
+    return result;
+  }
+
+  // Work on a copy until all imported channels and Outputs have room.
+  Patch merged = *this;
+  moveSingleNoteInOffAll(merged, noteIds);
+  const auto inherit = [&](PatchModule& note, const char* key, float value) {
+    if (note.param(noteDef, noteDef.paramIndex(key)) == 0.f) note.params[key] = value;
+  };
+  if (glide > 0.f) {
+    for (const auto& id : noteIds) inherit(*merged.find(id), "glide", glide);
+    merged.glide = 0.f;
+  }
+
+  const auto& macroDef = *findModule("io.macros");
+  const int pageParam = macroDef.paramIndex("page");
+  std::array<bool, kMacroPages> usedPages{};
+  for (const auto& m : modules)
+    if (m.type == "io.macros") usedPages[size_t(m.param(macroDef, pageParam))] = true;
+
+  const auto* incomingFinal = other.finalOutput();
+  const auto baseBounds = boundsOf(*this);
+  const auto otherBounds = boundsOf(other, incomingFinal);
+  const float dx = baseBounds.left - otherBounds.left;
+  const float dy = baseBounds.bottom + 80.f - otherBounds.top;
+  std::map<std::string, std::string> renamed;
+  for (const auto& src : other.modules) {
+    if (&src == incomingFinal) continue;
+    PatchModule m = src;
+    if (merged.find(m.id)) m.id = merged.uniqueId(m.id.substr(0, m.id.find_last_not_of("0123456789") + 1));
+    renamed[src.id] = m.id;
+    m.x += dx;
+    m.y += dy;
+    if (m.type == "io.note") {
+      inherit(m, "voices", float(other.polyphony));
+      inherit(m, "mode", float(int(other.voiceMode) + 1));
+      inherit(m, "glide", other.glide);
+      inherit(m, "bend", other.bendRange);
+      assignNoteChannel(merged, noteIds, m);
+      noteIds.push_back(m.id);
+    } else if (m.type == "io.macros") {
+      const auto free = std::find(usedPages.begin(), usedPages.end(), false);
+      if (free == usedPages.end()) {
+        m.params["page"] = 0.f;
+      } else {
+        const size_t from = size_t(m.param(macroDef, pageParam)) * 8;
+        const size_t page = size_t(free - usedPages.begin());
+        m.params["page"] = float(page);
+        *free = true;
+        std::copy_n(other.macros.begin() + from, 8, merged.macros.begin() + page * 8);
+        std::copy_n(other.macroNames.begin() + from, 8, merged.macroNames.begin() + page * 8);
+      }
+    }
+    merged.modules.push_back(std::move(m));
+  }
+  const auto firstNoteIn = incomingNotes.empty() ? std::string{} : renamed.at(incomingNotes.front());
+  const auto rewriteId = [&](std::string& id) {
+    const auto it = renamed.find(id);
+    if (it != renamed.end()) id = it->second;
+  };
+  for (size_t i = modules.size(); i < merged.modules.size(); ++i) {
+    auto& m = merged.modules[i];
+    if (m.type == "io.note") continue;
+    if (incomingNotes.empty() || m.part.empty()) m.part = firstNoteIn;
+    else rewriteId(m.part);
+  }
+
+  const auto* existing = merged.finalOutput();
+  const auto finalId = existing ? existing->id : addFinalModule(merged);
+  std::map<std::string, std::string> finalPorts;
+  if (incomingFinal) {
+    // Unmapped references to the removed mixer should be reported by sanitize,
+    // even if the original id is now occupied by another module.
+    renamed[incomingFinal->id] = merged.uniqueId("removedFinal");
+    const auto incomingChannels = usedFinalChannels(other, incomingFinal->id);
+    auto used = usedFinalChannels(merged, finalId);
+    const auto& def = *findModule("io.final");
+    auto& mixer = *merged.find(finalId);
+    for (int k = 0; k < kFinalChannels; ++k) {
+      if (!incomingChannels[size_t(k)]) continue;
+      const int dest = takeFinalChannel(used);
+      if (dest < 0) {
+        result.error = "Final Output has no free channel";
+        return result;
+      }
+      const auto from = std::to_string(k + 1), to = std::to_string(dest + 1);
+      finalPorts["l" + from] = "l" + to;
+      finalPorts["r" + from] = "r" + to;
+      finalPorts["lvl" + from] = "lvl" + to;
+      const auto sourceLevelPort = paramPortKey("lvl" + from);
+      const auto destLevelPort = paramPortKey("lvl" + to);
+      finalPorts[sourceLevelPort] = destLevelPort;
+      const auto amount = incomingFinal->inputAmounts.find(sourceLevelPort);
+      if (amount != incomingFinal->inputAmounts.end()) mixer.inputAmounts[destLevelPort] = amount->second;
+      for (const auto* key : {"lvl", "pan", "mute"})
+        mixer.params[key + to] = incomingFinal->param(def, def.paramIndex(key + from));
+    }
+  }
+  const auto rewriteTarget = [&](PortRef& target) {
+    if (incomingFinal && target.module == incomingFinal->id) {
+      const auto it = finalPorts.find(target.port);
+      if (it != finalPorts.end()) {
+        target = {finalId, it->second};
+        return;
+      }
+    }
+    rewriteId(target.module);
+  };
+  for (auto cable : other.cables) {
+    rewriteId(cable.from.module);
+    rewriteTarget(cable.to);
+    merged.cables.push_back(std::move(cable));
+  }
+  for (auto route : other.mods) {
+    rewriteId(route.from.module);
+    rewriteTarget(route.to);
+    merged.mods.push_back(std::move(route));
+  }
+  merged.ensureFinalOutput();
+
+  merged.name += " + " + other.name;
+  auto problems = merged.sanitize();
+  // Dropping a link to the old mixer may have freed an Output or channel.
+  if (!problems.empty()) merged.ensureFinalOutput();
+  for (const auto& m : merged.modules)
+    if (needsFinalChannel(merged, m)) {
+      result.error = "Final Output has no free channel";
+      return result;
+    }
+
+  merged.enableConnectedAmounts();
+  result.problems = std::move(problems);
+  result.firstNoteIn = firstNoteIn;
+  if (const auto* first = merged.find(firstNoteIn))
+    result.channel = int(first->param(noteDef, noteDef.paramIndex("channel")));
+  if (incomingOut) result.finalChannel = merged.finalChannelOf(renamed.at(incomingOut->id));
+  result.ok = true;
+  *this = std::move(merged);
+  return result;
 }
 
 PatchModule* Patch::find(const std::string& id) {

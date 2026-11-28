@@ -197,7 +197,7 @@ class Engine {
     std::array<bool, 16> chTimbreSet{};
     std::array<int, 16> rpnMsb{}, rpnLsb{}, bankMsb{}, bankLsb{};
     std::array<ClipChannel, 16 * 16> clipChannels{};
-    float bendRange = 2.f, mpeBendRange = 48.f;
+    float glide = 0.f, bendRange = 2.f, mpeBendRange = 48.f;
     uint32_t bendRangeValue = 2u << 25, mpeBendRangeValue = 48u << 25, mpeConfigValue = 0;
     GlobalInfo global;
     float lastPitchVoct = 0, lastVelocity = 0;
@@ -286,7 +286,6 @@ class Engine {
   bool clockFollow_ = true;
   float perNoteBendRange_ = 48.f;
   std::array<float, 128> tune_{};  // note -> semitones (audio thread)
-  float glide_ = 0.f;
   float masterGain_ = 1.f, channelVolume_ = 1.f;
   float gainSmoothed_ = 1.f;
   uint64_t blockIndex_ = 0;
