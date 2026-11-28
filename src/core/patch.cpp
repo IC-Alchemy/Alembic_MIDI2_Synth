@@ -206,6 +206,38 @@ std::string addFinalModule(Patch& patch) {
   return id;
 }
 
+void bakeOverflowMacros(Patch& patch, const Patch& incoming, const ModuleDef& macroDef,
+                        const std::map<std::string, size_t>& macroSlots, std::vector<std::string>& problems) {
+  if (macroSlots.empty()) return;
+  // Sum the contributions before clamping, just as live modulation does.
+  std::map<std::pair<std::string, std::string>, float> offsets;
+  patch.mods.erase(std::remove_if(patch.mods.begin(), patch.mods.end(), [&](const ModRoute& route) {
+    const auto source = macroSlots.find(route.from.module);
+    if (source == macroSlots.end()) return false;
+    const size_t slot = source->second + size_t(macroDef.outputIndex(route.from.port));
+    const float value = incoming.macros[slot];
+    if (std::isfinite(value) && value != 0.f && route.depth != 0.f)
+      offsets[{route.to.module, route.to.port}] += std::clamp(value, 0.f, 1.f) * route.depth;
+    return true;
+  }), patch.mods.end());
+  for (const auto& [target, offset] : offsets) {
+    if (offset == 0.f) continue;
+    auto& module = *patch.find(target.first);
+    const auto& def = *findModule(module.type);
+    const int index = def.paramIndex(target.second);
+    const auto& spec = def.params[size_t(index)];
+    module.params[spec.key] = spec.fromNorm(spec.toNorm(module.param(def, index)) + offset);
+  }
+  patch.modules.erase(std::remove_if(patch.modules.begin(), patch.modules.end(), [&](const PatchModule& m) {
+    if (!macroSlots.count(m.id)) return false;
+    const bool hasCables = std::any_of(patch.cables.begin(), patch.cables.end(), [&](const Cable& c) {
+      return c.from.module == m.id;
+    });
+    if (hasCables) problems.push_back("module " + m.id + ": no free Macros page; output cables still use page A");
+    return !hasCables;
+  }), patch.modules.end());
+}
+
 }  // namespace
 
 std::string Patch::addNoteIn(float x, float y) {
@@ -304,6 +336,7 @@ PresetMerge Patch::addPreset(const Patch& other) {
   const float dx = baseBounds.left - otherBounds.left;
   const float dy = baseBounds.bottom + 80.f - otherBounds.top;
   std::map<std::string, std::string> renamed;
+  std::map<std::string, size_t> overflowMacroSlots;
   for (const auto& src : other.modules) {
     if (&src == incomingFinal) continue;
     PatchModule m = src;
@@ -319,11 +352,12 @@ PresetMerge Patch::addPreset(const Patch& other) {
       assignNoteChannel(merged, noteIds, m);
       noteIds.push_back(m.id);
     } else if (m.type == "io.macros") {
+      const size_t from = size_t(m.param(macroDef, pageParam)) * 8;
       const auto free = std::find(usedPages.begin(), usedPages.end(), false);
       if (free == usedPages.end()) {
+        overflowMacroSlots.emplace(m.id, from);
         m.params["page"] = 0.f;
       } else {
-        const size_t from = size_t(m.param(macroDef, pageParam)) * 8;
         const size_t page = size_t(free - usedPages.begin());
         m.params["page"] = float(page);
         *free = true;
@@ -402,6 +436,7 @@ PresetMerge Patch::addPreset(const Patch& other) {
   auto problems = merged.sanitize();
   // Dropping a link to the old mixer may have freed an Output or channel.
   if (!problems.empty()) merged.ensureFinalOutput();
+  bakeOverflowMacros(merged, other, macroDef, overflowMacroSlots, problems);
   for (const auto& m : merged.modules)
     if (needsFinalChannel(merged, m)) {
       result.error = "Final Output has no free channel";
