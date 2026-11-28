@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <string>
@@ -112,6 +113,8 @@ class Responder {
   // A peer went away (endpoint closed): forget its subscriptions and partials.
   void forgetSource(uint16_t source);
 
+  void tick();
+
   uint32_t muid() const { return muid_; }
   size_t subscriberCount(const std::string& resource) const;
   size_t peerCount() const { return peers_.size(); }
@@ -122,7 +125,6 @@ class Responder {
   struct Peer {
     uint16_t source = 0;
     uint8_t group = 0;
-    uint8_t version = 0x02;
     uint32_t maxSysEx = 512;
   };
   struct Subscription {
@@ -136,6 +138,7 @@ class Responder {
     std::vector<uint8_t> data;
     uint16_t nextChunk = 1;
     uint16_t chunkCount = 0;
+    std::chrono::steady_clock::time_point lastChunk{};
   };
 
   void send(uint16_t source, uint8_t group, const uint8_t* bytes, size_t size, uint8_t subId2, uint32_t peer,

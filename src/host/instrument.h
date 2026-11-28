@@ -23,6 +23,7 @@
 #include "ci/sysex7.h"
 #include "core/engine.h"
 #include "core/intonation.h"
+#include "core/midi_recorder.h"
 #include "host/presets.h"
 #include "host/remote_devices.h"
 
@@ -44,6 +45,15 @@ class Instrument : public ci::Delegate {
   // MIDI-CI devices we drive as an Initiator (the Launchpad page).
   RemoteDevices& devices() { return *devices_; }
   void setCiSend(CiSendFn fn);
+
+  // Host clock in microseconds, on the same base as Ump::timeMicros from the
+  // MIDI backends (Windows: QPC). Defaults to steady_clock. Set before MIDI opens.
+  using ClockFn = std::function<uint64_t()>;
+  void setClock(ClockFn fn);
+  uint64_t clockMicros() const { return clock_(); }
+  // Records what receiveUmp sees (hardware input and the on-screen keyboard).
+  MidiRecorder& recorder() { return recorder_; }
+  std::shared_ptr<MidiClip> stopRecording();
 
   // --- MIDI in, any thread ---
   // Channel voice and system messages go straight to the engine; SysEx7 is
@@ -118,8 +128,9 @@ class Instrument : public ci::Delegate {
     std::vector<uint8_t> payload;
   };
   void load(const Patch& p, int program);
-  void applyProfile(size_t i, bool on);
+  bool applyProfile(size_t i, bool on);
   void notifyChanges(bool force);
+  void drainRecordedControllers();
   void applyIntonation(const intonation::Setting& s);
   void syncIntonation();
 
@@ -129,6 +140,8 @@ class Instrument : public ci::Delegate {
   std::unique_ptr<ci::Responder> ci_;
   std::unique_ptr<RemoteDevices> devices_;
   CiSendFn ciSend_;
+  ClockFn clock_;
+  MidiRecorder recorder_;
   int program_ = -1;
   uint64_t patchLoadRevision_ = 0;
   std::array<bool, kProfileCount> profileState_{false, true, true};

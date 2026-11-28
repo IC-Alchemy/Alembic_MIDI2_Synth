@@ -151,11 +151,11 @@ TEST(ci_discovery_reply) {
   CHECK(ms::ReadTwentyEightBitValue(p.data() + 25) == 4096);
   CHECK(p[30] == 0x7F);  // function block
 
-  // A version 1 initiator gets a version 1 reply (no output path or function block).
+  // The responder keeps format 2 for its MUID, including for format 1 peers.
   rig.out.clear();
   rig.discover(1024, 0x01);
   const auto r1 = rig.ofType(ms::MessageType::DiscoveryReply);
-  CHECK(r1.size() == 1 && r1[0].msg.VersionFormat == 0x01 && r1[0].payload.size() == ms::DiscoveryReplyByteCountVersion11);
+  CHECK(r1.size() == 1 && r1[0].msg.VersionFormat == 0x02 && r1[0].payload.size() == ms::DiscoveryReplyByteCount);
 }
 
 TEST(ci_ignores_other_devices_and_naks_the_unknown) {
@@ -292,11 +292,13 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(info["manufacturerId"][size_t(0)].asInt() == 0x7D);
   CHECK(info["family"].asString() == "Alembic");
 
-  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","offset":2,"limit":3})");
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","resId":"presets","offset":2,"limit":3})");
   const Json progs = Json::parse(r.body);
   CHECK(progs.size() == 3);
   CHECK(r.header["totalCount"].asInt() == rig.inst.presets().size());
   CHECK(progs[size_t(0)]["bankPC"][size_t(2)].asInt() == 2);
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ProgramList","resId":"unknown"})");
+  CHECK(r.header["status"].asInt() == 404);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChCtrlList"})");
   const Json ctrls = Json::parse(r.body);
@@ -305,7 +307,19 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(nrpn == kMacroCount);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
-  CHECK(Json::parse(r.body)[size_t(0)]["programTitle"].asString() == "First Light");
+  const Json regularChannels = Json::parse(r.body);
+  CHECK(regularChannels[size_t(0)]["programTitle"].asString() == "First Light");
+  CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resource"].asString() == "ProgramList");
+  CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resId"].asString() == "presets");
+
+  rig.inst.setProfileFromUi(Instrument::kProfileMpe, true);
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
+  const Json profileChannels = Json::parse(r.body);
+  const Json& zone = profileChannels[size_t(0)];
+  CHECK(zone["channel"].asInt() == 1);
+  CHECK(zone["clusterChannelStart"].asInt() == 2);
+  CHECK(zone["clusterLength"].asInt() == 15);
+  CHECK(zone["clusterType"].asString() == "profile");
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"NoSuchThing"})");
   CHECK(r.header["status"].asInt() == 404);
@@ -448,4 +462,13 @@ TEST(ci_over_ump_sysex7_and_program_change) {
   rig.inst.tick();
   CHECK(rig.inst.program() == 3);
   CHECK(rig.inst.engine().patch().name == rig.inst.presets().at(3).patch.name);
+}
+
+TEST(ci_pe_declines_unadvertised_flow_control_and_encoding) {
+  Rig rig;
+  rig.discover();
+  auto reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"DeviceInfo","flowControl":true})");
+  CHECK(reply.header["status"].asInt() == 406);
+  reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"DeviceInfo","mutualEncoding":"Mcoded7"})");
+  CHECK(reply.header["status"].asInt() == 415);
 }

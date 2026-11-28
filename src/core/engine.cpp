@@ -478,10 +478,15 @@ void Engine::process(float* left, float* right, int frames, MidiClipPlayer* clip
   }
   if (Plan* p = pending_.exchange(nullptr, std::memory_order_acq_rel)) {
     const bool reconfigure = !cur_ || p->lanes != laneCount_ || p->mode != mode_;
+    const bool bendRangeChanged = !cur_ || p->fresh || p->bendRange != cur_->bendRange;
     cur_ = p;
     activeSerial_.store(p->serial, std::memory_order_release);
     glide_ = p->glide;
-    bendRange_ = p->bendRange;
+    if (bendRangeChanged) {
+      bendRange_ = p->bendRange;
+      const auto cents = uint32_t(std::round(bendRange_ * 100.f));
+      bendRangeValue_ = ((cents / 100) << 25) | ((cents % 100) << 18);
+    }
     if (reconfigure) {
       allNotesOff(true);
       laneCount_ = p->lanes;
@@ -491,6 +496,7 @@ void Engine::process(float* left, float* right, int frames, MidiClipPlayer* clip
     }
     if (p->fresh) {
       macros_ = p->macros;
+      for (size_t i = 0; i < macros_.size(); ++i) macroValues_[i] = fromUnit(macros_[i]);
       knobsDirty_ = true;
       tempoView_.store(p->tempo, std::memory_order_relaxed);
     }
@@ -519,8 +525,8 @@ void Engine::process(float* left, float* right, int frames, MidiClipPlayer* clip
 void Engine::processBlock(Plan& plan, float* left, float* right, int frames, MidiClipPlayer* clip) {
   Command c;
   while (commands_.pop(c)) handleCommand(c);
-  Ump u;
-  while (umpIn_.pop(u)) handleUmp(u);
+  RecordedController u;
+  while (umpIn_.pop(u)) handleUmp(u.packet, u.take);
   if (clip) clip->processBlock(*this, frames);
   if (knobsDirty_) syncKnobBank();
 
@@ -917,11 +923,13 @@ void Engine::handleCommand(const Command& c) {
     case CommandType::SetMacro:
       if (c.index >= 0 && c.index < kMacroCount) {
         macros_[size_t(c.index)] = std::clamp(c.value, 0.f, 1.f);
+        macroValues_[size_t(c.index)] = fromUnit(macros_[size_t(c.index)]);
         knobsDirty_ = true;
       }
       break;
     case CommandType::SetMacroPage:
       page_ = std::clamp(c.index, 0, kMacroPages - 1);
+      pageControlValue_ = uint32_t(page_) << 30;
       knobs_.setBank(size_t(page_));
       macroPage_.store(page_, std::memory_order_relaxed);
       break;
@@ -942,6 +950,7 @@ void Engine::handleCommand(const Command& c) {
       break;
     case CommandType::SetMpe:
       mpeOn_ = c.index != 0;
+      mpeConfigValue_ = mpeOn_ ? 15u << 25 : 0;
       mpeView_.store(mpeOn_, std::memory_order_relaxed);
       break;
     case CommandType::SetTempo:
@@ -950,9 +959,12 @@ void Engine::handleCommand(const Command& c) {
     case CommandType::SetGlide:
       glide_ = std::clamp(c.value, 0.f, 10.f);
       break;
-    case CommandType::SetBendRange:
+    case CommandType::SetBendRange: {
       bendRange_ = std::clamp(c.value, 0.f, 96.f);
+      const auto cents = uint32_t(std::round(bendRange_ * 100.f));
+      bendRangeValue_ = ((cents / 100) << 25) | ((cents % 100) << 18);
       break;
+    }
     case CommandType::SetMacroCcs:
       macroCcs_ = c.index != 0;
       macroCcsView_.store(macroCcs_, std::memory_order_relaxed);
@@ -990,7 +1002,7 @@ void Engine::syncKnobBank() {
 
 // --- MIDI ---------------------------------------------------------------------------------
 
-void Engine::handleUmp(const Ump& p) {
+void Engine::handleUmp(const Ump& p, uint32_t take) {
   const uint8_t mt = umpMt(p);
   const bool clip = p.source == kSourceMidiClip;
   if (clip && mt != 0x2 && mt != 0x4) return;
@@ -1100,11 +1112,25 @@ void Engine::handleUmp(const Ump& p) {
       break;
     }
     case kOpControlChange: controlChange(address, b2 & 0x7F, unit32(v), v); break;
-    case kOpRegCtrl: registeredController(address, b2 & 0x7F, b3 & 0x7F, v); break;
-    case kOpAsgCtrl:
-    case kOpRelAsgCtrl:
-      if (!clip) assignableController(ch, b2 & 0x7F, b3 & 0x7F, v, op == kOpRelAsgCtrl);
+    case kOpRegCtrl:
+    case kOpRelRegCtrl: {
+      if (clip && op == kOpRelRegCtrl) break;
+      uint32_t value = v;
+      const bool relative = op == kOpRelRegCtrl;
+      if (registeredController(address, b2 & 0x7F, b3 & 0x7F, value, relative) || !relative)
+        recordController(p, b2 & 0x7F, b3 & 0x7F, value, take);
       break;
+    }
+    case kOpAsgCtrl:
+    case kOpRelAsgCtrl: {
+      const bool relative = op == kOpRelAsgCtrl;
+      if (clip && (relative || (b2 & 0x7F) != 1)) break;
+      int bank = b2 & 0x7F, index = b3 & 0x7F;
+      uint32_t value = v;
+      if (assignableController(bank, index, value, relative) || !relative)
+        recordController(p, bank, index, value, take);
+      break;
+    }
     case kOpProgramChange: {
       if (clip) break;
       EngineEvent e;
@@ -1478,15 +1504,19 @@ void Engine::controlChange(MidiAddress address, int cc, float v01, uint32_t raw3
       const size_t k = size_t(cc - 16);
       knobs_.processKnob(k, v01);
       const bool picked = knobs_.pickedUp(k);
-      if (picked) macros_[size_t(page_) * 8 + k] = knobs_.currentValue(k);
+      if (picked) {
+        macros_[size_t(page_) * 8 + k] = knobs_.currentValue(k);
+        macroValues_[size_t(page_) * 8 + k] = raw32;
+      }
       macroView_[size_t(page_) * 8 + k].store(macros_[size_t(page_) * 8 + k], std::memory_order_relaxed);
       macroPicked_[size_t(page_) * 8 + k].store(picked, std::memory_order_relaxed);
       break;
     }
     case 24: {  // macro page
       if (!macroCcs_) break;
+      pageControlValue_ = raw32;
       // CC 24 picks the page: 0-31 page 1, 32-63 page 2, 64-95 page 3, 96-127 page 4.
-      const int page = std::clamp(int(v01 * float(kMacroPages)), 0, kMacroPages - 1);
+      const int page = int(raw32 >> 30);
       if (page != page_) {
         page_ = page;
         knobs_.setBank(size_t(page_));
@@ -1503,7 +1533,7 @@ void Engine::controlChange(MidiAddress address, int cc, float v01, uint32_t raw3
       break;
     case 6: {
       // MIDI 1.0 data entry MSB for the selected RPN, expressed as a MIDI 2.0 value.
-      const uint32_t v = (raw32 >> 25) << 25;
+      uint32_t v = (raw32 >> 25) << 25;
       if (rpnMsb_[size_t(ch)] != 127)
         registeredController(address, rpnMsb_[size_t(ch)], rpnLsb_[size_t(ch)], v);
       break;
@@ -1523,34 +1553,67 @@ void Engine::controlChange(MidiAddress address, int cc, float v01, uint32_t raw3
   if (slot == 0) global_.sustain = sustain_ ? 1.f : 0.f;
 }
 
-void Engine::registeredController(MidiAddress address, int bank, int index, uint32_t v) {
-  const int ch = address.channel;
+bool Engine::registeredController(MidiAddress address, int bank, int index, uint32_t& v, bool relative) {
   if (bank == 0 && index == 0) {  // pitch bend sensitivity: semitones (7 bits) + cents (7 bits)
-    const float range = float(v >> 25) + float((v >> 18) & 0x7F) / 100.f;
-    if (address.isClip()) clipChannels_[address.clipSlot()].bendRange = range;
-    else if (mpeOn_ && ch != 0) mpeBendRange_ = range;
-    else bendRange_ = range;
-  } else if (!address.isClip() && bank == 0 && index == 6) {  // MPE Configuration Message (lower zone master = channel 1)
-    if (ch == 0) {
-      const int members = int(v >> 25);
-      mpeOn_ = members > 0;
+    uint32_t* raw = &bendRangeValue_;
+    float* range = &bendRange_;
+    if (address.isClip()) {
+      ClipChannel& channel = clipChannels_[address.clipSlot()];
+      raw = &channel.bendRangeValue;
+      range = &channel.bendRange;
+    } else if (mpeOn_ && address.channel != 0) {
+      raw = &mpeBendRangeValue_;
+      range = &mpeBendRange_;
+    }
+    *raw = v = relative ? applyRelativeController(*raw, v) : v;
+    *range = float(v >> 25) + float((v >> 18) & 0x7F) / 100.f;
+    return true;
+  }
+  if (!address.isClip() && address.channel == 0 && bank == 0 && index == 6) {
+    mpeConfigValue_ = v = relative ? applyRelativeController(mpeConfigValue_, v) : v;
+    const bool enabled = (v >> 25) != 0;
+    if (!relative || enabled != mpeOn_) {
+      if (enabled != mpeOn_) events_.push(EngineEvent{EventType::MpeConfiguration, 0, enabled ? 1 : 0});
+      mpeOn_ = enabled;
       mpeView_.store(mpeOn_, std::memory_order_relaxed);
       chBend_.fill(0);
       chPressure_.fill(0);
     }
+    return true;
   }
+  return false;
 }
 
-void Engine::assignableController(int, int bank, int index, uint32_t v, bool relative) {
-  if (bank == 0 && index < 8 && !relative) {  // hardware knobs: current macro page, soft takeover
-    controlChange({}, 16 + index, unit32(v), v);
-  } else if (bank == 0 && index == 8 && !relative) {
-    controlChange({}, 24, unit32(v), v);
-  } else if (bank == 1 && index < kMacroCount) {  // macros directly
-    float& m = macros_[size_t(index)];
-    m = relative ? std::clamp(m + float(int32_t(v)) / 2147483648.f, 0.f, 1.f) : unit32(v);
-    knobsDirty_ = true;
+bool Engine::assignableController(int& bank, int& index, uint32_t& value, bool relative) {
+  if (bank == 0 && index == 8 && macroCcs_) {
+    if (relative) value = applyRelativeController(pageControlValue_, value);
+    controlChange({}, 24, unit32(value), value);
+    return true;
   }
+  if (bank == 0 && index < 8 && macroCcs_) {
+    if (!relative) {
+      controlChange({}, 16 + index, unit32(value), value);
+      return true;
+    }
+    // A detented encoder adjusts the selected macro from its actual value.
+    bank = 1;
+    index += page_ * 8;
+  }
+  if (bank != 1 || index >= kMacroCount) return false;
+  uint32_t& raw = macroValues_[size_t(index)];
+  raw = value = relative ? applyRelativeController(raw, value) : value;
+  macros_[size_t(index)] = unit32(raw);
+  knobsDirty_ = true;
+  return true;
+}
+
+void Engine::recordController(const Ump& p, int bank, int index, uint32_t value, uint32_t take) {
+  if (!take) return;
+  const bool registered = umpStatus(p) == kOpRegCtrl || umpStatus(p) == kOpRelRegCtrl;
+  Ump absolute = p;
+  absolute.w[0] = m2Head(umpGroup(p), registered ? kOpRegCtrl : kOpAsgCtrl, umpChannel(p), uint8_t(bank), uint8_t(index));
+  absolute.w[1] = value;
+  recordedControllers_.push(RecordedController{absolute, take});
 }
 
 }  // namespace alembic
