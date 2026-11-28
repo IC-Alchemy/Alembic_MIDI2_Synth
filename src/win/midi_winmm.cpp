@@ -256,6 +256,20 @@ class WinmmBackend final : public Backend {
     return out;
   }
 
+  std::vector<MidiEndpoint> opened() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<MidiEndpoint> out;
+    for (const auto& p : ports_) {
+      MidiEndpoint e;
+      e.id = L"winmm:" + std::to_wstring(p->deviceIndex);
+      e.name = p->name;
+      e.transport = L"WinMM";
+      e.source = p->source;
+      out.push_back(std::move(e));
+    }
+    return out;
+  }
+
   bool open(const std::wstring& id, std::wstring* error) override {
     closeAll();
     std::lock_guard<std::mutex> lock(mutex_);

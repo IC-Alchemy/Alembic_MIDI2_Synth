@@ -1,5 +1,7 @@
 #include "win/midi_io.h"
 
+#include "win/win_common.h"  // windows.h first
+
 #include <cstdlib>
 
 #include "win/midi_backend.h"
@@ -57,6 +59,13 @@ bool MidiIo::open(const std::wstring& id, std::wstring* error) {
 
 void MidiIo::closeAll() {
   if (impl_->backend) impl_->backend->closeAll();
+}
+
+std::vector<std::pair<std::string, uint16_t>> MidiIo::openSources() {
+  std::vector<std::pair<std::string, uint16_t>> out;
+  if (!impl_->backend) return out;
+  for (const auto& e : impl_->backend->opened()) out.emplace_back(narrow(e.name), e.source);
+  return out;
 }
 
 std::wstring MidiIo::sourceName(uint16_t source) const {

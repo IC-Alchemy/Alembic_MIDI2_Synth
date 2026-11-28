@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/ump.h"
@@ -49,6 +50,8 @@ class MidiIo {
   // "" opens every input. Closes what was open first.
   bool open(const std::wstring& id, std::wstring* error);
   void closeAll();
+  // The inputs open now as Instrument::setInputSources wants them: UTF-8 name, Ump::source.
+  std::vector<std::pair<std::string, uint16_t>> openSources();
   std::wstring sourceName(uint16_t source) const;
 
   // Sends one MIDI-CI payload (7E .. without F0/F7) back to the endpoint that

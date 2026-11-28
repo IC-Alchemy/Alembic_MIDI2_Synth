@@ -65,6 +65,13 @@ class Instrument : public ci::Delegate {
   void forgetSource(uint16_t source);
 
   // --- control thread ---
+  // The MIDI inputs now open: display name (UTF-8) and Ump::source. Each Note In
+  // that names a source listens only to that input; one not listed is silent.
+  void setInputSources(const std::vector<std::pair<std::string, uint16_t>>& connected) {
+    engine_.setInputSources(connected);
+  }
+  // True when that Note In names a source that is not connected (the UI warns).
+  bool noteInSourceMissing(const std::string& noteInId) const { return engine_.noteInSourceMissing(noteInId); }
   // Drains MIDI-CI, engine events (program change) and plan garbage; sends
   // subscription updates. Call every 10-50 ms.
   void tick();

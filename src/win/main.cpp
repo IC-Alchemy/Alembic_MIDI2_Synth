@@ -236,6 +236,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   // ---- MIDI ----
   MidiIo midi;
   bool midiOk = false;
+  // Note Ins that name an input resolve against the ones open now (after every open).
+  auto publishInputs = [&] { inst.setInputSources(midi.openSources()); };
   if (!noMidi) {
     MidiIo::Sink sink;
     sink.ump = [&](const Ump& u) { inst.receiveUmp(u); };
@@ -248,6 +250,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         settings.midiId.clear();
         midi.open(L"", &err);
       }
+      publishInputs();
       // MIDI-CI replies go back out the endpoint the inquiry came from. tick()
       // runs on the window's thread, which is the thread sendSysEx expects.
       inst.setCiSend([&](uint16_t source, uint8_t group, const uint8_t* payload, size_t size) {
@@ -279,6 +282,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   sv.switchMidi = [&](const std::wstring& id, std::wstring* error) {
     for (const auto& e : midi.endpoints()) inst.forgetSource(e.source);
     const bool ok = midi.open(id, error);
+    publishInputs();
     settings.midiId = id;
     settings.save(settingsFile);
     return ok;
@@ -293,7 +297,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
   audio.stop();
   audio.close();
-  if (midiOk) midi.closeAll();
+  if (midiOk) {
+    midi.closeAll();
+    publishInputs();
+  }
   if (!screenshot) {
     const int prog = inst.program();
     if (prog >= 0 && prog < inst.presets().size()) settings.preset = inst.presets().at(prog).patch.name;

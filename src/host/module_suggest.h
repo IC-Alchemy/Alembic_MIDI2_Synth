@@ -64,7 +64,7 @@ struct ModuleSuggestion {
 
 // `type`/`port`: the module type and port key the wire was dragged from.
 // `fromOutput`: true if that port is an output (so suggestions are modules with a compatible input).
-// `patch`: optional; when given, singleton types already in it (e.g. Note In, Output) are left out.
+// `patch`: optional; when given, singleton types already in it and Note In at its limit are left out.
 // Returns every compatible module type exactly once, best first. Never includes types with no
 // compatible port. Deterministic order (ties broken by category order, then name).
 std::vector<ModuleSuggestion> suggestModules(const std::string& type, const std::string& port,

@@ -129,6 +129,20 @@ class WmsBackend final : public Backend {
     });
   }
 
+  std::vector<MidiEndpoint> opened() override {
+    return mta_.run([&] {
+      std::vector<MidiEndpoint> out;
+      for (const auto& c : conns_) {
+        MidiEndpoint e;
+        e.id = c.id;
+        e.source = c.source;
+        if (!sources_->name(c.source, &e.name)) e.name = c.id;
+        out.push_back(std::move(e));
+      }
+      return out;
+    });
+  }
+
   bool open(const std::wstring& id, std::wstring* error) override {
     return mta_.run([&]() -> bool {
       closeOnMta();

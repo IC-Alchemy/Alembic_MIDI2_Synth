@@ -95,6 +95,9 @@ Color kindColor(PortKind k) {
 
 bool knobParam(const ParamSpec& s) { return s.curve != Curve::Enum && s.curve != Curve::Toggle; }
 
+// Note In's focused controls lead with its MIDI input (drawn by the host).
+bool hasSourceChoice(const ModuleDef& d) { return d.type == "io.note"; }
+
 constexpr float kFocusInsetX = 9.f, kFocusInsetY = 8.f, kFocusRail = 8.f;
 constexpr float kFocusHeader = 21.f, kFocusKnobW = 76.f, kFocusKnobH = 77.f;
 constexpr float kFocusChoiceW = 146.f, kFocusChoiceH = 25.f, kFocusGap = 6.f;
@@ -109,7 +112,7 @@ struct FocusedControlsLayout {
 
 FocusedControlsLayout focusedLayout(const ModuleDef& d, float width) {
   const float available = std::max(0.f, width - 2 * kFocusInsetX - kFocusRail);
-  int knobs = 0, choices = 0;
+  int knobs = 0, choices = hasSourceChoice(d) ? 1 : 0;
   for (const auto& s : d.params) (knobParam(s) ? knobs : choices) += 1;
   const int knobCols = std::clamp(int(available / kFocusKnobW), 1, std::clamp(knobs, 1, 5));
   const int choiceCols = std::clamp(int((available + kFocusGap) / (kFocusChoiceW + kFocusGap)), 1,
@@ -381,15 +384,31 @@ std::wstring FrontPanel::sourceLabel(const std::string& key) const {
   return W(key);
 }
 
-PortRef FrontPanel::resolve(const std::string& key, bool forGlobal) {
+bool FrontPanel::sourceIs(const PortRef& from, const std::string& key, const std::string& module) const {
+  if (keyOf(from) != key) return false;
+  if (key.rfind("note:", 0) != 0 && key.rfind("ctl:", 0) != 0) return true;
+  const Patch& p = inst.engine().patch();
+  const PatchModule* a = p.find(from.module);
+  const PatchModule* b = p.find(module);
+  return a && b && p.partOf(*a) == p.partOf(*b);
+}
+
+PortRef FrontPanel::resolve(const std::string& key, bool forGlobal, const std::string& part) {
   Patch& p = engine().edit();
-  auto ensure = [&](const std::string& type, const std::string& stem, float page) -> std::string {
+  // Helpers made for the first part keep an empty `part`, as in a patch with one Note In.
+  const std::vector<std::string> ins = p.noteIns();
+  const std::string tag = ins.empty() || part == ins.front() ? std::string() : part;
+  // `perPart`: only one of `part` will do (its Note In, or its own Last Note / Controls).
+  auto ensure = [&](const std::string& type, const std::string& stem, float page, bool perPart) -> std::string {
     const ModuleDef* d = findModule(type);
     for (const auto& m : p.modules)
-      if (m.type == type && (page < 0 || (d && std::lround(m.param(*d, 0)) == std::lround(page)))) return m.id;
+      if (m.type == type && (page < 0 || (d && std::lround(m.param(*d, 0)) == std::lround(page))) &&
+          (!perPart || p.partOf(m) == part))
+        return m.id;
     PatchModule m;
     m.id = p.uniqueId(stem);
     m.type = type;
+    if (perPart && type != "io.note") m.part = tag;
     float minX = 0, y = 0;
     for (const auto& o : p.modules) minX = std::min(minX, o.x);
     for (const auto& o : p.modules)
@@ -403,12 +422,13 @@ PortRef FrontPanel::resolve(const std::string& key, bool forGlobal) {
   if (key.rfind("note:", 0) == 0) {
     const std::string port = key.substr(5);
     const bool last = forGlobal && (port == "pitch" || port == "gate" || port == "vel" || port == "press");
-    return {last ? ensure("io.lastnote", "lastnote", -1) : ensure("io.note", "note", -1), port};
+    return {last ? ensure("io.lastnote", "lastnote", -1, true) : ensure("io.note", "note", -1, true), port};
   }
-  if (key.rfind("ctl:", 0) == 0) return {ensure("io.controls", "controls", -1), key.substr(4)};
+  if (key.rfind("ctl:", 0) == 0) return {ensure("io.controls", "controls", -1, true), key.substr(4)};
   if (key.rfind("macro:", 0) == 0) {
+    // Macros are shared by every part.
     const int k = std::clamp(std::atoi(key.c_str() + 6), 0, kMacroCount - 1);
-    return {ensure("io.macros", "macros", float(k / 8)), "m" + std::to_string(k % 8 + 1)};
+    return {ensure("io.macros", "macros", float(k / 8), false), "m" + std::to_string(k % 8 + 1)};
   }
   if (key.rfind("out:", 0) == 0) {
     const std::string rest = key.substr(4);
@@ -420,12 +440,17 @@ PortRef FrontPanel::resolve(const std::string& key, bool forGlobal) {
 
 float FrontPanel::sourceValue(const std::string& key) const {
   const Patch& p = inst.engine().patch();
-  for (const auto& m : p.modules) {
-    const ModuleDef* d = findModule(m.type);
-    if (!d) continue;
-    for (int o = 0; o < int(d->outputs.size()); ++o)
-      if (keyOf({m.id, d->outputs[size_t(o)].key}) == key) return inst.engine().outputMean(m.id, o);
-  }
+  // A note or controller source shows the first part's value when several parts have one.
+  const bool perPart = key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0;
+  const std::vector<std::string> ins = perPart ? p.noteIns() : std::vector<std::string>{};
+  for (int pass = ins.empty() ? 1 : 0; pass < 2; ++pass)
+    for (const auto& m : p.modules) {
+      if (pass == 0 && p.partOf(m) != ins.front()) continue;
+      const ModuleDef* d = findModule(m.type);
+      if (!d) continue;
+      for (int o = 0; o < int(d->outputs.size()); ++o)
+        if (keyOf({m.id, d->outputs[size_t(o)].key}) == key) return inst.engine().outputMean(m.id, o);
+    }
   if (key.rfind("macro:", 0) == 0) return inst.engine().macro(std::atoi(key.c_str() + 6));
   return std::numeric_limits<float>::quiet_NaN();
 }
@@ -434,8 +459,12 @@ int FrontPanel::addRoute(const std::string& key, const std::string& module, cons
   Patch& p = engine().edit();
   const PatchModule* dst = p.find(module);
   if (!dst) return -1;
+  const ModuleDef* dd = findModule(dst->type);
+  const int pi = dd ? dd->paramIndex(param) : -1;
+  if (pi < 0 || !dd->params[size_t(pi)].modulatable) return -1;  // sanitize() would drop it
   const bool global = p.rateOf(*dst) == Rate::Global;
-  const PortRef from = resolve(key, global);
+  const std::string part = p.partOf(*dst);  // before resolve(): it may add modules under dst
+  const PortRef from = resolve(key, global, part);
   if (from.module.empty()) return -1;
   for (size_t i = 0; i < p.mods.size(); ++i)
     if (p.mods[i].from == from && p.mods[i].to.module == module && p.mods[i].to.port == param) return int(i);
@@ -474,7 +503,7 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
     if (r.to.module != mid || r.to.port != spec.key) continue;
     const float gain = routeGain(p, r);
     includeDepth(r.depth * gain);
-    if (!armed_.empty() && keyOf(r.from) == armed_) {
+    if (!armed_.empty() && sourceIs(r.from, armed_, mid)) {
       armedRoute = int(i);
       armedGain = gain;
     }
@@ -488,7 +517,7 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   float norm = spec.toNorm(value);
   const Rect hitR{cx - rad - 6, cy - rad - 6, 2 * rad + 12, 2 * rad + 12};
 
-  if (!armed_.empty()) {
+  if (!armed_.empty() && spec.modulatable) {
     // Assign mode: a click adds a route from the armed source, a drag sets its depth.
     const bool hov = ui.hit(wid, hitR);
     if (ui.pressedOn(wid)) {
@@ -545,9 +574,9 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   if (ui.isHot(wid)) {
     std::wstring tip = W(spec.name) + L": " + W(spec.format(value));
     if (routes) tip += L"  ·  " + std::to_wstring(routes) + (routes == 1 ? L" route" : L" routes");
-    tip += L"  ·  right-click to modulate";
+    if (spec.modulatable) tip += L"  ·  right-click to modulate";
     ui.tooltip(tip);
-    if (ui.in.rpressed) knobMenu(m, d, index, Rect{cx - rad, cy + rad, 2 * rad, 2});
+    if (ui.in.rpressed && spec.modulatable) knobMenu(m, d, index, Rect{cx - rad, cy + rad, 2 * rad, 2});
   }
 }
 
@@ -628,6 +657,12 @@ void FrontPanel::knobMenu(const PatchModule& m, const ModuleDef& d, int index, c
     lfo.x = dst ? dst->x : 0;
     lfo.y = dst ? dst->y - 110 : 0;
     lfo.global = dst && e.rateOf(*dst) == Rate::Global;
+    if (dst) {
+      // Same part as what it modulates (left empty for the first part).
+      const std::string part = e.partOf(*dst);
+      const std::vector<std::string> ins = e.noteIns();
+      if (!ins.empty() && part != ins.front()) lfo.part = part;
+    }
     const ModuleDef* ld = findModule("mod.lfo");
     e.modules.push_back(lfo);
     if (ld && !ld->outputs.empty()) {
@@ -838,6 +873,11 @@ void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, R
     const float knobX = body.cx() - knobW * float(layout.knobCols) * 0.5f;
     const float choiceW = (body.w - kFocusGap * float(layout.choiceCols - 1)) / float(layout.choiceCols);
     int knob = 0, choice = 0;
+    if (hasSourceChoice(d)) {
+      const Rect cell{body.x, y + layout.knobsH, choiceW, kFocusChoiceH};
+      if (host.noteInSource) host.noteInSource(m, cell);
+      ++choice;
+    }
     for (size_t i = 0; i < d.params.size(); ++i) {
       if (knobParam(d.params[i])) {
         const Rect cell{knobX + knobW * float(knob % layout.knobCols),
