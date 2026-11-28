@@ -43,6 +43,13 @@ Static, WinMM-only `Alembic.exe`, `alembic-tests.exe` and `alembic-render.exe`.
 
 ### Core, renderer and tests on Linux or macOS
 
+On Linux, one script does all of it, fetching rpDSP if the submodule is missing:
+
+    scripts/build-linux.sh            # Release build, then the tests
+    scripts/build-linux.sh --help     # --debug, --asan, --tsan, --win (MinGW), --native, --clean...
+
+Or by hand:
+
     cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build && ctest --test-dir build
     build/alembic-render --preset "Glass Formants" -o glass.wav
