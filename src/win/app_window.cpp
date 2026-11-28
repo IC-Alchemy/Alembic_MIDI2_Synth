@@ -171,18 +171,8 @@ float focusControlsBottom(const ModuleDef& d) {
 }
 
 D2D1_POINT_2F jackPosition(const ModuleDef& d, size_t index, bool input, float extraHeight = 0.f) {
-  const auto& ports = input ? d.inputs : d.outputs;
-  const bool audio = ports[index].kind == PortKind::Audio;
-  const auto sameEdge = [audio](const PortSpec& port) { return (port.kind == PortKind::Audio) == audio; };
-  const float slot = float(std::count_if(ports.begin(), ports.begin() + index, sameEdge));
-  const float width = patchCardWidth(d);
-  if (audio) {
-    const float y = (hasSignalPorts(d.inputs) ? kPatchCardModBandHeight : 0.f) + kPatchCardHeaderHeight;
-    return pt(input ? 0.f : width, y + (slot + 0.5f) * kPatchCardAudioRowHeight);
-  }
-  const float count = float(std::count_if(ports.begin(), ports.end(), sameEdge));
-  return pt(width * 0.5f + (slot - (count - 1.f) * 0.5f) * kPatchCardPortPitch,
-            input ? 0.f : patchCardHeight(d) + extraHeight);
+  const PatchJackOffset o = patchJackOffset(d, index, input, extraHeight);
+  return pt(o.x, o.y);
 }
 
 // Both handles point away from their modules, so a cable follows the edge its socket sits on.
@@ -196,7 +186,7 @@ struct CableCurve {
 };
 
 CableCurve cableCurve(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F an, D2D1_POINT_2F bn) {
-  const float bend = std::clamp(std::hypot(b.x - a.x, b.y - a.y) * 0.5f, 40.f, 220.f);
+  const float bend = patchCableBend(b.x - a.x, b.y - a.y);
   return {a, pt(a.x + bend * an.x, a.y + bend * an.y), pt(b.x + bend * bn.x, b.y + bend * bn.y), b};
 }
 
@@ -1467,14 +1457,58 @@ struct AppWindow::Impl {
       drawCard(*focus, true);
     }
 
+    // Hovering a card (or one of its sockets) brings its cables forward and dims the rest,
+    // the way focus does, so one module's wiring can be read out of a busy patch.
+    std::string hoverModule;
+    if (!focus && hot && drag == Drag::None && !panning && !chooser.open) {
+      if (const Jack* j = jackAt(ui.in.mx, ui.in.my, false)) hoverModule = j->module;
+      else if (const Jack* k = jackAt(ui.in.mx, ui.in.my, true)) hoverModule = k->module;
+      else if (const PatchModule* m = cardAt(ui.in.mx, ui.in.my)) hoverModule = m->id;
+    }
+    const auto isRelated = [&](const std::string& from, const std::string& to) {
+      if (focus) return from == focus->id || to == focus->id;
+      return hoverModule.empty() || from == hoverModule || to == hoverModule;
+    };
+    const bool dimming = focus || !hoverModule.empty();
+    // Draw order: dimmed first, then longest to shortest, so short local cables stay on
+    // top of long runs and highlighted ones are on top of everything.
+    struct Order {
+      size_t index;
+      bool front;
+      float length;
+    };
+    auto drawOrder = [&](size_t count, auto ends) {
+      std::vector<Order> order;
+      order.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        const auto [a, b, front] = ends(i);
+        if (!a || !b) continue;
+        order.push_back({i, front, std::hypot(b->pos.x - a->pos.x, b->pos.y - a->pos.y)});
+      }
+      std::stable_sort(order.begin(), order.end(), [](const Order& x, const Order& y) {
+        return x.front != y.front ? !x.front : x.length > y.length;
+      });
+      return order;
+    };
+    struct Ends {
+      const Jack* a;
+      const Jack* b;
+      bool front;
+    };
+
     // Older modulation routes end at the same parameter socket as a regular CV cable.
-    for (const auto& mr : p.mods) {
-      const Jack* a = findJack(mr.from.module, mr.from.port, false);
-      const Jack* b = findJack(mr.to.module, paramPortKey(mr.to.port), true);
-      if (!a || !b) continue;
+    const auto routeEnds = [&](size_t i) {
+      const ModRoute& mr = p.mods[i];
       const bool sel = mr.to.module == selected || mr.from.module == selected;
-      const bool related = !focus || mr.from.module == focus->id || mr.to.module == focus->id;
-      const Color color = alpha(th::mod, related ? (sel ? 0.9f : 0.55f) : 0.2f);
+      return Ends{findJack(mr.from.module, mr.from.port, false), findJack(mr.to.module, paramPortKey(mr.to.port), true),
+                  sel || (dimming && isRelated(mr.from.module, mr.to.module))};
+    };
+    for (const Order& o : drawOrder(p.mods.size(), routeEnds)) {
+      const ModRoute& mr = p.mods[o.index];
+      const auto [a, b, front] = routeEnds(o.index);
+      const bool sel = mr.to.module == selected || mr.from.module == selected;
+      const bool related = isRelated(mr.from.module, mr.to.module);
+      const Color color = alpha(th::mod, related ? (sel || (dimming && related) ? 0.9f : 0.55f) : 0.2f);
       drawCable(cableCurve(a->pos, b->pos, a->normal(), b->normal()), color, sel ? 2.f : 1.5f, gfx.dashed());
       const float x = b->pos.x, y = b->pos.y;
       gfx.line(x - 3.5f, y - 10.f, x, y - 6.f, color, 1.5f);
@@ -1483,16 +1517,19 @@ struct AppWindow::Impl {
 
     // Cables are above the card bodies and below their sockets and Amount controls.
     const float flowPhase = float(std::fmod(ui.time * 0.8, 1.0));
-    for (size_t i = 0; i < p.cables.size(); ++i) {
-      if (int(i) == detachedCable && dragMoved) continue;
+    const auto cableEnds = [&](size_t i) {
       const Cable& c = p.cables[i];
-      const Jack* a = findJack(c.from.module, c.from.port, false);
-      const Jack* b = findJack(c.to.module, c.to.port, true);
-      if (!a || !b) continue;
+      if (int(i) == detachedCable && dragMoved) return Ends{nullptr, nullptr, false};
+      return Ends{findJack(c.from.module, c.from.port, false), findJack(c.to.module, c.to.port, true),
+                  int(i) == selectedCable || (dimming && isRelated(c.from.module, c.to.module))};
+    };
+    for (const Order& o : drawOrder(p.cables.size(), cableEnds)) {
+      const Cable& c = p.cables[o.index];
+      const auto [a, b, front] = cableEnds(o.index);
       const CableCurve curve = cableCurve(a->pos, b->pos, a->normal(), b->normal());
       const Color col = kindColor(a->kind());
-      const bool sel = int(i) == selectedCable;
-      const bool related = !focus || c.from.module == focus->id || c.to.module == focus->id;
+      const bool sel = int(o.index) == selectedCable;
+      const bool related = isRelated(c.from.module, c.to.module);
       drawCable(curve, alpha(th::bg, 0.8f), sel ? 6.f : 4.5f);
       drawCable(curve, sel ? th::text : alpha(col, related ? 0.9f : 0.25f), sel ? 3.f : 2.f);
       if (related && a->kind() == PortKind::Audio && engine().activeVoices() > 0)
