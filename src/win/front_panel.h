@@ -36,6 +36,10 @@ struct RemoteView;
 
 namespace alembic::win {
 
+// A parameter's value as the UI shows it: spec.format(), except a Note In's Voices, Glide and
+// Bend range read "Patch" at 0 (they follow the patch-wide setting).
+std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value);
+
 struct FrontHost {
   std::function<void(std::wstring, double)> say;     // toast
   std::function<void()> deferCommit;                 // commit the edit once the mouse is released

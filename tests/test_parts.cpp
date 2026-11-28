@@ -53,7 +53,7 @@ TEST(parts_old_patch_defaults_and_round_trip) {
   const auto* note = p.find("old-note");
   CHECK(note && note->source.empty());
   if (!note) return;
-  for (const auto* key : {"channel", "group", "voices", "mode"}) {
+  for (const auto* key : {"channel", "group", "voices", "mode", "glide", "bend"}) {
     CHECK(def.paramIndex(key) >= 0);
     CHECK(note->param(def, def.paramIndex(key)) == 0.f);
     CHECK(def.inputIndex(paramPortKey(key)) == -1);
@@ -162,6 +162,7 @@ TEST(parts_source_group_ui_and_clip_routing) {
   addModule(p, "out", "io.out");
   p.wireNoteInputs("osc");
   cable(p, "osc", "out", "out", "l");
+  p.ensureFinalOutput();
   Engine e;
   e.loadPatch(p);
   Block block;

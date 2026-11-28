@@ -160,6 +160,7 @@ TEST(suggest_leaves_out_singletons_in_patch) {
   Patch p;
   p.modules.push_back({"note", "io.note"});
   p.modules.push_back({"out", "io.out"});
+  p.modules.push_back({"final", "io.final", 0, 0, true, {}});
   auto has = [](const std::vector<ModuleSuggestion>& s, const char* t) {
     for (const auto& g : s)
       if (g.def->type == t) return true;
@@ -168,7 +169,9 @@ TEST(suggest_leaves_out_singletons_in_patch) {
   // Without a patch, Output and Note In are offered.
   CHECK(has(suggestModules("fx.room", "l", true), "io.out"));
   CHECK(has(suggestModules("env.adsr", "gate", false), "io.note"));
-  CHECK(!has(suggestModules("fx.room", "l", true, &p), "io.out"));
+  CHECK(has(suggestModules("fx.room", "l", true, &p), "io.out"));
+  CHECK(has(suggestModules("fx.room", "l", true), "io.final"));
+  CHECK(!has(suggestModules("fx.room", "l", true, &p), "io.final"));
   CHECK(has(suggestModules("env.adsr", "gate", false, &p), "io.note"));
   for (int i = 1; i < Patch::kMaxNoteIns; ++i) CHECK(!p.addNoteIn(0, 0).empty());
   CHECK(!has(suggestModules("env.adsr", "gate", false, &p), "io.note"));

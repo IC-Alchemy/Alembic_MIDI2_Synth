@@ -4,7 +4,8 @@
 //   Alembic.exe                       normal start (last devices and preset)
 //   Alembic.exe --no-audio --no-midi  editor only (the window renders the engine)
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
-//               [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
+//               [--preset "Glass Formants"] [--add-preset "Hyper Stack"]... [--select vcf]
+//               [--tab module|patch|ci] [--chord]
 //               [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
 //   Alembic.exe --clip performance.midi2
 //   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in the Clip Player)
@@ -130,6 +131,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   UiTestOptions test;
   bool noAudio = false, noMidi = false;
   std::string presetArg;
+  std::vector<std::string> addPresetArgs;  // merged into the loaded preset, in order (top bar "+")
   std::wstring clipPath;
   {
     int argc = 0;
@@ -149,6 +151,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         }
       } else if (a == L"--preset" && more) {
         presetArg = narrow(argv[++i]);
+      } else if (a == L"--add-preset" && more) {
+        addPresetArgs.push_back(narrow(argv[++i]));
       } else if (a == L"--clip" && more) {
         clipPath = argv[++i];
       } else if (!a.empty() && a.front() != L'-' && isMidiFileArg(a)) {
@@ -227,6 +231,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   if (!wantPreset.empty()) {
     const int at = inst.presets().find(wantPreset);
     if (at >= 0) inst.loadProgram(at);
+  }
+  for (const auto& name : addPresetArgs) {
+    const int at = inst.presets().find(name);
+    if (at >= 0) inst.addPreset(at);
   }
 
   // ---- intonation (a linked Launchpad's own setting replaces it when it appears) ----
