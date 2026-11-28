@@ -127,12 +127,12 @@ resource's schema.
 
 ## The window
 
-Pages (`src/win/front_panel.*`) sit over one engine and one patch: Play, FX
-and Mod show module cards with a knob per parameter; Expression and Mod list
-sources (the note's velocity, pressure, timbre...; performance controls;
-modulators; macros) and their destinations; Launchpad and MIDI-CI edit other
-devices. The node canvas is one page among them (Patch). Every edit, from any
-page, is an edit of the same `Patch`, so the canvas always shows the truth.
+Five views share one engine and one patch. Play puts the MIDI file transport
+above sound, expression, modulation and effects controls. Its routing editor
+shows performance and modulation sources alongside their destinations.
+Intonation sets up tuning, and Launchpad and MIDI-CI manage connected devices.
+Patch shows the editable module graph. Every control that edits the synth
+writes to the same `Patch` that the graph displays.
 
 ## Decisions worth knowing
 

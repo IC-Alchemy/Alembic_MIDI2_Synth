@@ -90,28 +90,25 @@ Sanitizers and interop: [tests/README.md](tests/README.md).
 
 ## Playing it
 
-Pages across the top, F2–F10:
+Five views across the top
 
-| Page | |
-|---|---|
-| Play | A card per sound module: knobs, meters, the newest voice's envelope stage |
-| Expression | Velocity, pressure, timbre, per-note mod, release velocity or random to any parameter |
-| Mod | Modulators with scopes, all routes, 32 macros |
-| FX | Global effects, dynamics, master |
-| Intonation | Tuning, tonic, A4 (415–466 Hz), scales, a pitch circle, Link to Launchpad |
-| Launchpad | A Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI |
-| MIDI-CI | Responder state, discovered devices, live message log |
-| Patch | The node canvas |
-| Clip Player | Play or record `.mid` / `.midi2` on staff, piano roll, pitch wheel and expression plot |
+| View | Shortcut | Controls |
+|---|---|---|
+| Play | F2 | MIDI transport, sound controls with a part filter, expression mapping, modulation, effects and output |
+| Intonation | F6 | Tuning, tonic, A4 (415–466 Hz), scales, pitch circle and Launchpad link |
+| Launchpad | F7 | A Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI |
+| MIDI-CI | F8 | Responder state, discovered devices and live message log |
+| Patch | F9 | Module and cable editing on the node canvas |
 
-- Modulation: a purple ring on a knob means something's moving it. Right-click to add or remove a source. Or pick a source, hit Assign by clicking knobs, click targets and drag for depth. Esc when done.
+- In Play, F3 opens Expression, F4 opens Modulation and F5 opens Effects. F10 takes you to the Play transport. Use **Modulators** to adjust rate, shape and other controls, and **Routes** to edit what each source moves.
+- A purple ring shows a knob's modulation. Right-click to add or remove a source. To assign one source to several knobs, select it, choose **Assign to knobs**, then click each target or drag to set depth. Press Esc to finish.
 - Patching: click a module in the sidebar; it lands pre-wired. Audio runs left to right, control top to bottom. Drag out to in, right-click a cable to delete. Note In feeds poly voices, Last Note feeds global modules like sequencers.
 - Canvas: right-drag pans, wheel zooms, Fit frames it all. Tidy lays it out by signal flow and keeps crossed cables to a minimum, one band per part. Hover a module and its cables light up while the rest fade.
-- Keyboard: the on-screen keys send MIDI 2.0. Click height is velocity, vertical drag is pressure, sideways drag bends that note. `A W S E D F T G Y H U J K` is an octave, `Z` and `X` shift.
+- Use **On-screen keys** to play with the mouse. Click height is velocity, vertical drag is pressure, and sideways drag bends the note. `A W S E D F T G Y H U J K` plays an octave even with the keys hidden. `Z` and `X` shift octaves.
 - Presets: dropdown or Program Change. Ctrl+S saves `<name>.alembic.json` to `%APPDATA%\Alembic\Presets`.
-- Clips: Ctrl+O opens `.mid`, `.midi`, `.midi2` (SMF 0 and 1). Space plays, drag the timeline to seek. Program Change and SysEx in files are skipped.
+- Ctrl+O opens `.mid`, `.midi`, `.midi2` (SMF 0 and 1). In Play, press Space to play or pause and drag the scrubber to seek. Program Change and SysEx in files are skipped.
 - Recording: Ctrl+R from any page, again to stop. Takes land in `%APPDATA%\Alembic\Recordings` as `Take <date> <time>.midi2`. Save As `.mid` drops per-note bend and per-note controllers.
-- Macros: four banks of eight. With the macro profile on, CC 16–23 drive the bank and CC 24 steps it. Knobs pick up rather than jump.
+- **View bank** selects which eight macros to show. **MIDI knobs** selects the bank driven by CC 16–23 with the macro profile enabled. Choose **Follow** to view the active MIDI bank. CC 24 advances that bank, and knobs use pickup.
 - Launchpad: select it in the MIDI menu. Alembic sends Discovery and fills the page when the firmware answers. Find devices re-scans.
 - Tuning: 12-tone tunings keep key names. Others map consecutive keys to consecutive degrees from MIDI note 60 + tonic. MIDI 2.0 notes with explicit pitch keep it. Turning on the Launchpad link pushes our settings; after that it syncs both ways.
 - Devices: top bar, remembered in `%APPDATA%\Alembic\settings.json`.
@@ -121,9 +118,9 @@ Command-line flags:
     Alembic.exe --no-audio --no-midi      runs the editor standalone (renders audio internally)
     Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
                 [--preset "Glass Formants"] [--select vcf] [--tab module|patch|ci] [--chord]
-                [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
+                [--page play|intonation|launchpad|ci|patch|expression|mod|fx]
     Alembic.exe --clip performance.midi2
-    Alembic.exe song.mid                  opens a .mid, .midi or .midi2 in the Clip Player
+    Alembic.exe song.mid                  opens a .mid, .midi or .midi2 in Play
 
 `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
 

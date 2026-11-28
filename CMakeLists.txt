@@ -230,7 +230,6 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
   add_executable(Alembic WIN32
     src/win/main.cpp
     src/win/app_window.cpp
-    src/win/clip_visuals.cpp
     src/win/front_panel.cpp
     src/win/ui.cpp
     src/win/gfx.cpp

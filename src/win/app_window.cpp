@@ -29,7 +29,6 @@
 #include "host/instrument.h"
 #include "host/module_suggest.h"
 #include "win/audio_out.h"
-#include "win/clip_visuals.h"
 #include "win/front_panel.h"
 #include "win/gfx.h"
 #include "win/midi_io.h"
@@ -45,7 +44,8 @@ constexpr wchar_t kClassName[] = L"Alembic_MainWindow";
 constexpr float kDesignW = 1600.f, kDesignH = 960.f;
 constexpr float kMinW = 1280.f, kMinH = 760.f;
 
-constexpr float kTopH = 54.f, kStripH = 38.f, kBottomH = 170.f, kPaletteW = 196.f, kInspectorW = 360.f;
+constexpr float kTopH = 54.f, kStripH = 38.f, kMacroH = 76.f, kKeyboardH = 94.f;
+constexpr float kPaletteW = 196.f, kInspectorW = 360.f;
 constexpr float kJackR = 5.5f;
 constexpr float kMinCanvasZoom = 0.1f, kInitialCanvasZoom = 0.8f;
 constexpr float kFocusInsetX = 12.f, kFocusInsetY = 8.f;
@@ -375,6 +375,7 @@ struct AppWindow::Impl {
   std::vector<std::string> sourcePopupNames;
 
   // Keyboard.
+  bool showKeyboard = false;
   int kbBase = 48;
   std::array<int, 256> pcNote{};
   int mouseNote = -1;
@@ -398,8 +399,6 @@ struct AppWindow::Impl {
   std::wstring clipName, clipError;
   bool pickClipRequested = false;
   bool saveClipRequested = false;
-  // The take as it grows, for the Clip page while recording.
-  MidiClip liveTake;
 
   // Every page but Patch.
   std::unique_ptr<FrontPanel> front;
@@ -709,9 +708,7 @@ struct AppWindow::Impl {
     Rect all{0, 0, Wd, Hd};
     Rect top = cutTop(all, kTopH);
     Rect strip = cutTop(all, kStripH);
-    const bool clipPage = front->page() == FrontPanel::Clip;
-    Rect bottom;
-    if (!clipPage) bottom = cutBottom(all, kBottomH);
+    Rect bottom = cutBottom(all, kMacroH + (showKeyboard ? kKeyboardH : 0.f));
     chooserPreInput();
     if (front->page() == FrontPanel::PatchPage) {
       Rect left = cutLeft(all, kPaletteW);
@@ -731,10 +728,10 @@ struct AppWindow::Impl {
     } else {
       if (drag != Drag::None) drag = Drag::None;
       panButton = PanButton::None;
-      if (clipPage) drawClipPage(all);
-      else front->drawPage(all);
+      if (front->page() == FrontPanel::Play) drawClipTransport(all);
+      front->drawPage(all);
     }
-    if (!clipPage) drawBottom(bottom);
+    drawBottom(bottom);
     front->drawPageStrip(strip);
     drawTopBar(top);  // last: its drop-downs open over everything
     drawToast(all);
@@ -745,16 +742,14 @@ struct AppWindow::Impl {
   void startRecording() {
     if (recording()) return;
     sv.clip->stop();
-    liveTake = MidiClip{};
     inst.recorder().start();
     say(L"Recording. Ctrl+R stops.");
   }
 
-  // Stops, saves the take to the Recordings folder and loads it into the Clip Player.
+  // Stop, save the take to the Recordings folder and load it into the transport.
   void stopRecording() {
     if (!recording()) return;
     auto take = inst.stopRecording();
-    liveTake = MidiClip{};
     if (!take) {
       say(L"Nothing was recorded");
       return;
@@ -792,7 +787,7 @@ struct AppWindow::Impl {
 
   void loadClip(const std::filesystem::path& path) {
     stopRecording();
-    front->setPage(FrontPanel::Clip);
+    front->setPage(FrontPanel::Play);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto end = in.tellg();
     if (end < 0) {
@@ -829,7 +824,7 @@ struct AppWindow::Impl {
 
   void openClip() {
     stopRecording();
-    front->setPage(FrontPanel::Clip);
+    front->setPage(FrontPanel::Play);
     ComPtr<IFileOpenDialog> dialog;
     const auto failed = [this] { clipError = L"Couldn’t open the MIDI file picker."; };
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
@@ -901,72 +896,78 @@ struct AppWindow::Impl {
     else say(L"Saved " + clipName);
   }
 
-  void drawClipPage(Rect bounds) {
-    gfx.fill(bounds, th::bg);
-    Rect body = bounds.inset(14, 12);
-    Rect header = cutTop(body, 68, 10);
-    gfx.fillRound(header, 6, th::panel);
-    gfx.strokeRound(header, 6, th::border);
-    Rect controls = header.inset(10, 10);
-    Rect buttons = cutTop(controls, 26, 5);
-    if (ui.button(id("clip-open"), cutLeft(buttons, 74, 5), L"Open…", true)) pickClipRequested = true;
+  void drawClipTransport(Rect& bounds) {
+    const bool narrow = bounds.w < 950;
+    cutTop(bounds, 6);
+    const Rect panel = cutTop(bounds, narrow ? 84.f : 52.f, 8).inset(12, 0);
+    ui.panelBox(panel);
+    Rect row = panel.inset(12, 10);
+    Rect fileRow = narrow ? cutTop(row, 30, 6) : row;
+
     const bool rec = recording();
-    if (ui.chip(id("clip-rec"), cutLeft(buttons, 92, 5), rec ? L"Stop rec" : L"Record", rec, th::bad))
+    const MidiClip* clip = rec ? nullptr : sv.clip->clip();
+    const std::wstring_view status = rec ? L"Recording…" : clip ? std::wstring_view(clipName) : L"No file loaded";
+    if (ui.button(id("clip-save"), cutRight(fileRow, 82, 6), L"Save As…", false, clip != nullptr))
+      saveClipRequested = true;
+    if (clip && ui.isHot(id("clip-save"))) ui.tooltip(L"Save the loaded file as MIDI 2.0 or Standard MIDI");
+    if (ui.chip(id("clip-rec"), cutRight(fileRow, 112, 12), rec ? L"Stop recording" : L"Record", rec, th::bad))
       toggleRecording();
-    if (ui.isHot(id("clip-rec"))) ui.tooltip(L"Record what you play (Ctrl+R)");
+    if (ui.isHot(id("clip-rec")))
+      ui.tooltip(rec ? L"Stop and save the recording (Ctrl+R)" : L"Record what you play (Ctrl+R)");
 
-    if (rec) inst.recorder().snapshot(liveTake, inst.clockMicros());
-    const MidiClip* clip = rec ? &liveTake : sv.clip->clip();
-    const bool loaded = !rec && clip != nullptr;
+    constexpr float openWidth = 78, infoGap = 10;
+    const float infoWidth = narrow ? fileRow.w - openWidth - infoGap : std::min(row.w * 0.21f, 290.f);
+    Rect info = cutLeft(fileRow, infoWidth, infoGap);
+    gfx.text(L"MIDI FILE", cutTop(info, 14), Font::Header, th::copper);
+    gfx.text(status, info, Font::Bold, rec ? th::bad : clip ? th::text : th::dim);
+    const uint64_t fileInfo = id("clip-filename");
+    if (clip && ui.hit(fileInfo, info)) ui.tooltip(clipName);
+
+    if (ui.button(id("clip-open"), cutLeft(fileRow, openWidth, narrow ? 0.f : 14.f), L"Open…", !clip && !rec))
+      pickClipRequested = true;
+    if (ui.isHot(id("clip-open"))) ui.tooltip(L"Open a .mid, .midi or .midi2 file (Ctrl+O)");
+    if (!narrow) row = fileRow;
+
     const bool playing = sv.clip->playing();
-    if (ui.button(id("clip-play"), cutLeft(buttons, 70, 5), playing ? L"Pause" : L"Play", false, loaded))
+    if (ui.button(id("clip-play"), cutLeft(row, 65, 5), playing ? L"Pause" : L"Play", playing, clip != nullptr))
       sv.clip->toggle();
-    if (ui.button(id("clip-stop"), cutLeft(buttons, 52, 5), L"Stop", false, loaded)) sv.clip->stop();
-    if (ui.button(id("clip-save"), cutLeft(buttons, 84, 12), L"Save As…", false, loaded)) saveClipRequested = true;
-    gfx.text(rec ? std::wstring(L"Recording…") : clip ? clipName : std::wstring(L"MIDI File"), buttons, Font::Bold,
-             rec ? th::bad : th::text);
+    if (clip && ui.isHot(id("clip-play"))) ui.tooltip(L"Play or pause the MIDI file (Space)");
+    if (ui.button(id("clip-stop"), cutLeft(row, 52, 12), L"Stop", false, clip != nullptr)) sv.clip->stop();
+    if (clip && ui.isHot(id("clip-stop"))) ui.tooltip(L"Stop playback and return to the start");
 
-    double position = rec ? inst.recorder().elapsed(inst.clockMicros()) : sv.clip->position();
+    const Rect time = cutRight(row, 124, 8);
     if (rec) {
-      Rect caption = cutRight(controls, 122, 8);
-      const Rect line{controls.x, controls.cy() - 2, controls.w, 4};
-      gfx.fillRound(line, 2, alpha(th::bad, 0.35f));
-      gfx.text(clipTime(position), caption, Font::MonoSmall, th::bad, HA::R);
+      const double position = inst.recorder().elapsed(inst.clockMicros());
+      gfx.text(L"Recording time starts with your first MIDI input", row, Font::Small, th::dim);
+      gfx.text(clipTime(position), time, Font::Mono, th::bad, HA::R);
     } else if (clip) {
-      Rect caption = cutRight(controls, 122, 8);
+      double position = std::clamp(sv.clip->position(), 0.0, clip->duration);
+      const Rect line{row.x + 5, row.cy() - 2, row.w - 10, 4};
       const uint64_t seek = id("clip-seek");
-      const bool hot = ui.hit(seek, controls);
-      if (clip->duration > 0) {
-        if (hot) ui.cursor = IDC_HAND;
+      const bool seekable = clip->duration > 0 && line.w > 0;
+      const bool hot = seekable && ui.hit(seek, row);
+      if (seekable) {
+        if (hot) {
+          ui.cursor = IDC_HAND;
+          ui.tooltip(L"Click or drag to jump to a position in the file");
+        }
         ui.pressedOn(seek);
         if (ui.isActive(seek) && (ui.in.down || ui.in.released)) {
-          position = clip->duration * double(std::clamp((ui.in.mx - controls.x) / controls.w, 0.f, 1.f));
+          ui.cursor = IDC_SIZEWE;
+          position = clip->duration * std::clamp((ui.in.mx - line.x) / line.w, 0.f, 1.f);
           if (ui.in.released) sv.clip->seek(position);
         }
       }
-      const float w = clip->duration > 0 ? controls.w * float(position / clip->duration) : 0.f;
-      const Rect line{controls.x, controls.cy() - 2, controls.w, 4};
       gfx.fillRound(line, 2, th::border);
+      const float w = seekable ? line.w * float(position / clip->duration) : 0.f;
       if (w > 0) gfx.fillRound({line.x, line.y, w, line.h}, 2, th::copper);
-      gfx.fillCircle(line.x + w, controls.cy(), hot ? 5.f : 4.f, th::copper);
-      gfx.text(clipTime(position) + L" / " + clipTime(clip->duration), caption, Font::MonoSmall, th::dim, HA::R);
-    } else {
-      gfx.text(L"Ctrl+O opens a .mid or .midi2 file  ·  Ctrl+R records what you play", controls, Font::Small, th::dim);
+      if (seekable) gfx.fillCircle(line.x + w, row.cy(), hot ? 5.f : 4.f, th::copper);
+      gfx.text(clipTime(position) + L" / " + clipTime(clip->duration), time, Font::Mono, th::dim, HA::R);
     }
-    if (!clipError.empty()) {
-      Rect error = cutTop(body, 28, 8);
-      gfx.fillRound(error, 4, alpha(th::bad, 0.10f));
-      gfx.text(clipError, error.inset(10, 0), Font::Normal, th::bad);
-    }
-    if (clip) {
-      drawClipVisuals(ui, body, *clip, position);
-    } else {
-      gfx.fillRound(body, 6, th::panel);
-      gfx.strokeRound(body, 6, th::border);
-      gfx.text(L"Open a MIDI file or record one", {body.x, body.cy() - 29, body.w, 30}, Font::Big, th::text, HA::C);
-      gfx.text(L"Ctrl+O opens .mid or .midi2  ·  Ctrl+R records what you play",
-               {body.x, body.cy() + 3, body.w, 23}, Font::Normal, th::dim, HA::C);
-    }
+    if (clipError.empty()) return;
+    const Rect error = cutTop(bounds, 24, 6).inset(12, 0);
+    gfx.fillRound(error, 4, alpha(th::bad, 0.10f));
+    gfx.text(clipError, error.inset(10, 0), Font::Normal, th::bad);
   }
 
   // ---------------------------------------------------------------- top bar
@@ -1029,10 +1030,10 @@ struct AppWindow::Impl {
       say(L"All notes off, every module reset");
     }
     if (ui.isHot(id("panic"))) ui.tooltip(L"All notes off and reset every module");
-    if (recording() && front->page() != FrontPanel::Clip) {
-      const std::wstring label = L"REC " + recTime(inst.recorder().elapsed(inst.clockMicros()));
-      if (ui.chip(id("rec-chip"), cutRight(row, 74, 8), label, true, th::bad)) front->setPage(FrontPanel::Clip);
-      if (ui.isHot(id("rec-chip"))) ui.tooltip(L"Recording (Ctrl+R stops). Click to watch the take.");
+    if (recording() && front->page() != FrontPanel::Play) {
+      const std::wstring recLabel = L"REC " + recTime(inst.recorder().elapsed(inst.clockMicros()));
+      if (ui.chip(id("rec-chip"), cutRight(row, 74, 8), recLabel, true, th::bad)) front->setPage(FrontPanel::Play);
+      if (ui.isHot(id("rec-chip"))) ui.tooltip(L"Recording (Ctrl+R stops). Click to open the Play transport.");
     }
     if (showMeter) drawStereoMeter(cutRight(row, 90, 12));
     static const wchar_t* profileNames[] = {L"MPE", L"Knobs", L"Clock"};
@@ -2982,9 +2983,18 @@ struct AppWindow::Impl {
   void drawBottom(Rect r) {
     gfx.fill(r, th::panel);
     gfx.line(r.x, r.y + 0.5f, r.r(), r.y + 0.5f, th::border);
-    Rect macros = cutTop(r, 76).inset(14, 6);
+    Rect macros = cutTop(r, kMacroH).inset(14, 6);
+    Rect controls = cutRight(macros, 116, 14);
+    const Rect toggle{controls.x, controls.cy() - 14, controls.w, 28};
+    const uint64_t keysId = id("keyboard-visibility");
+    const bool wasVisible = showKeyboard;
+    if (ui.button(keysId, toggle, wasVisible ? L"Hide keys" : L"On-screen keys")) {
+      showKeyboard = !wasVisible;
+      if (!showKeyboard) releaseMouseNote();
+    }
+    if (ui.isHot(keysId)) ui.tooltip(L"Play with the mouse, or use A W S E D F T G Y H U J K and Z / X for octave.");
     front->drawMacros(macros);
-    drawKeyboard(r.inset(14, 4));
+    if (wasVisible && showKeyboard) drawKeyboard(r.inset(14, 4));
   }
 
   void drawKeyboard(Rect r) {
@@ -3044,14 +3054,10 @@ struct AppWindow::Impl {
       inst.receiveUmp(m2PerNoteBend(0, uint8_t(mouseNote), fromBipolar(semis / 48.f)));
       ui.cursor = IDC_SIZEALL;
     }
-    if (mouseNote >= 0 && (!ui.in.down || ui.in.released)) {
-      inst.receiveUmp(m2PerNoteBend(0, uint8_t(mouseNote), fromBipolar(0)));
-      inst.receiveUmp(m2NoteOff(0, uint8_t(mouseNote)));
-      mouseNote = -1;
-    }
+    if (!ui.in.down || ui.in.released) releaseMouseNote();
 
     for (const auto& [n, kr] : keys) {
-      const bool held = engine().noteHeld(n);
+      const bool held = n == mouseNote || std::find(pcNote.begin(), pcNote.end(), n) != pcNote.end();
       const bool black = isBlackKey(n);
       Color c = black ? rgb(0x1B1F27) : rgb(0xC9CED8);
       if (held) c = black ? th::copper : mix(c, th::copper, 0.7f);
@@ -3092,16 +3098,20 @@ struct AppWindow::Impl {
     inst.receiveUmp(on ? m2NoteOn(0, uint8_t(note), uint16_t(0.75f * 65535)) : m2NoteOff(0, uint8_t(note)));
   }
 
+  void releaseMouseNote() {
+    if (mouseNote < 0) return;
+    inst.receiveUmp(m2PerNoteBend(0, uint8_t(mouseNote), fromBipolar(0)));
+    keyboardNote(mouseNote, false);
+    mouseNote = -1;
+  }
+
   void releaseAllKeys() {
     for (int& n : pcNote)
       if (n >= 0) {
         keyboardNote(n, false);
         n = -1;
       }
-    if (mouseNote >= 0) {
-      keyboardNote(mouseNote, false);
-      mouseNote = -1;
-    }
+    releaseMouseNote();
   }
 
   bool keyDown(WPARAM wp, LPARAM lp) {
@@ -3115,10 +3125,7 @@ struct AppWindow::Impl {
       return true;
     }
     if (chooserKey(wp)) return true;
-    if (wp >= VK_F2 && wp < VK_F2 + FrontPanel::PageCount) {
-      front->setPage(int(wp - VK_F2));
-      return true;
-    }
+    if (front->handlePageShortcut(wp)) return true;
     if (wp == VK_ESCAPE) {
       if (ui.dismissPopup()) return true;
       if (front->escape()) return true;
@@ -3159,7 +3166,7 @@ struct AppWindow::Impl {
       if (!(lp & (1 << 30))) toggleRecording();
       return true;
     }
-    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE && !recording()) {
+    if (!ctrl && front->page() == FrontPanel::Play && wp == VK_SPACE && !recording()) {
       if (!(lp & (1 << 30))) sv.clip->toggle();
       return true;
     }
@@ -3444,10 +3451,8 @@ bool AppWindow::create(HINSTANCE instance, int showCommand, const UiTestOptions&
   if (d.testMode) {
     // Lay the canvas out for the capture size, select what was asked and play a chord so meters move.
     d.canvasRect = Rect{kPaletteW, kTopH + kStripH, float(test.width) - kPaletteW - kInspectorW,
-                        float(test.height) - kTopH - kStripH - kBottomH};
-    if (test.page >= 0)
-      d.front->setPage(test.page);
-    else if (!test.select.empty())
+                        float(test.height) - kTopH - kStripH - kMacroH};
+    if (!d.front->setPageFromName(test.page) && !test.select.empty())
       d.front->setPage(FrontPanel::PatchPage);  // --select shows the module on the canvas
     d.fitView();
     d.tab = std::clamp(test.tab, 0, 2);

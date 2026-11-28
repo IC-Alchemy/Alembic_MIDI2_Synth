@@ -6,9 +6,9 @@
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 //               [--preset "Glass Formants"] [--add-preset "Hyper Stack"]... [--select vcf]
 //               [--tab module|patch|ci] [--chord]
-//               [--page play|expression|mod|fx|intonation|launchpad|ci|patch|clip]
+//               [--page play|intonation|launchpad|ci|patch|expression|mod|fx]
 //   Alembic.exe --clip performance.midi2
-//   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in the Clip Player)
+//   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in Play)
 //
 // Settings (devices, preset, intonation) live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
@@ -28,7 +28,6 @@
 #include "host/instrument.h"
 #include "win/app_window.h"
 #include "win/audio_out.h"
-#include "win/front_panel.h"
 #include "win/midi_io.h"
 
 using namespace alembic;
@@ -163,7 +162,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         const std::wstring t = argv[++i];
         test.tab = t == L"patch" ? 1 : (t == L"ci" ? 2 : 0);
       } else if (a == L"--page" && more) {
-        test.page = FrontPanel::pageFromName(argv[++i]);
+        test.page = argv[++i];
       } else if (a == L"--chord") {
         test.playChord = true;
       } else if (a == L"--no-audio") {

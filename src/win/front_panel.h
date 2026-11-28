@@ -1,13 +1,11 @@
 #pragma once
 // The front panel pages and the controls shared with focused Patch cards.
 //
-//   Play        the voice: one card per sound module, a knob per parameter
-//   Expression  what the notes do: velocity, pressure, timbre... to any parameter
-//   Mod         modulators with live scopes, and every modulation route
-//   FX          effects, dynamics and the output
+//   Play        sound, expression, modulation and effects controls for performing
 //   Intonation  the tuning, tonic, A4 and scale, shared with a linked Launchpad
 //   Launchpad   a Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI
 //   MIDI-CI     Alembic's responder, other MIDI-CI devices, and the traffic
+//   Patch       the module graph (drawn by AppWindow)
 //
 // Knobs show modulation as a ring: the faint arc is the range the routes can
 // reach, the bright arc and dot are where the parameter is right now (the
@@ -21,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/json.h"
@@ -52,14 +51,14 @@ struct FrontHost {
 
 class FrontPanel {
  public:
-  enum Page { Play, Expression, Mod, Fx, Intonation, Launchpad, Ci, PatchPage, Clip, PageCount };
-  static const wchar_t* pageName(int page);
-  static int pageFromName(const std::wstring& name);  // -1 if unknown
+  enum Page { Play, Intonation, Launchpad, Ci, PatchPage, PageCount };
 
   FrontPanel(ui::Ui& ui, Instrument& inst, FrontHost host);
 
   int page() const { return page_; }
   void setPage(int p);
+  bool setPageFromName(const std::wstring& name);
+  bool handlePageShortcut(WPARAM key);
 
   // Per frame, before any page: runs context-menu picks and samples the scopes.
   void beginFrame();
@@ -98,6 +97,8 @@ class FrontPanel {
   float sourceValue(const std::string& key) const;
   int addRoute(const std::string& key, const std::string& module, const std::string& param, float depth);
   void removeRoutesFrom(const std::string& key);
+  void armAssignment(const std::string& key);
+  void showRoutes(const std::string& key);
 
   // Widgets.
   void paramKnob(const PatchModule& m, const ModuleDef& d, int index, float cx, float cy, float rad);
@@ -112,12 +113,13 @@ class FrontPanel {
   void drawScope(const std::string& module, ui::Rect r, ui::Color c);
   void drawOutputs(const PatchModule& m, const ModuleDef& d, ui::Rect r);
   void drawCards(ui::Rect r, const std::function<bool(const PatchModule&, const ModuleDef&)>& want, bool scopes,
-                 const wchar_t* empty);
+                 const wchar_t* empty, float& scroll, std::string_view first = {});
 
   // Pages.
+  void drawPlay(ui::Rect r);
+  void drawSound(ui::Rect r);
   void drawRouting(ui::Rect r, bool expressionOnly);
-  void drawExpression(ui::Rect r);
-  void drawMod(ui::Rect r);
+  void drawNoteReadout(ui::Rect r);
   void drawIntonation(ui::Rect r);
   void drawLaunchpad(ui::Rect r);
   void drawCi(ui::Rect r);
@@ -125,7 +127,6 @@ class FrontPanel {
   void memberRow(ui::Rect& body, const RemoteView& v, const std::string& res, const std::string& member,
                  const Json& prop, const Json& value, float labelW);
 
-  void scrollArea(ui::Rect r, float contentH);
   void section(ui::Rect& body, std::wstring_view title);
 
   ui::Ui& ui;
@@ -133,11 +134,25 @@ class FrontPanel {
   Instrument& inst;
   FrontHost host;
 
+  enum PlaySection { Sound, Expression, Modulation, Effects, PlaySectionCount };
+  void openPlaySection(PlaySection section);
+
+  struct RoutePanel {
+    std::string source;
+    float sourceScroll = 0, destinationScroll = 0;
+    bool revealSource = false;
+  };
+
   int page_ = Play;
-  std::array<float, PageCount> scroll_{};
-  std::array<float, PageCount> contentH_{};
+  PlaySection playSection_ = Sound;
+  bool showModRoutes_ = false;
+  int macroDisplayPage_ = -1;  // -1 follows the hardware bank
+  uint64_t patchRevision_ = 0;
+  std::string soundPart_;      // empty shows all parts
+  std::array<float, PlaySectionCount> cardScroll_{};
+  float masterScroll_ = 0;
+  RoutePanel expressionRoutes_{"note:vel"}, modulationRoutes_;
   std::string armed_;           // source key for Assign
-  std::string routeSource_ = "note:vel";  // selected source on Expression / Mod
   std::string assignDrag_;      // module/param being depth-dragged while armed
   int assignRoute_ = -1;
   bool assignMoved_ = false;
