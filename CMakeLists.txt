@@ -79,6 +79,7 @@ add_library(alembic_core STATIC
   src/host/module_suggest.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
+  src/host/presets_multi.cpp
   src/host/presets_pico2seq.cpp
   src/host/remote_devices.cpp
 )

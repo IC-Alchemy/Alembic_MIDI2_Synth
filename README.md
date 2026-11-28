@@ -23,11 +23,13 @@ A polyphonic modular synthesizer for Windows where **every [rpDSP](https://githu
 | Renderer | `src/cli` | `alembic-render`: renders a preset or patch file to a WAV offline on any OS |
 | Tests | `tests` | 44 unit tests, a thread test for sanitizers, MIDI2Sound and Launchpad interop |
 
-73 factory presets ship in the app, split into three groups:
+90 factory presets ship in the app. The renderer uses zero-based indexes.
 
-- **The originals (1–12):** Together, these cover every module type (verified by a unit test).
+- **The originals (0–12):** The original single-part patches.
 - **Pico2Seq (13–41):** The 29 Pico2Seq factory voices in their original order, rebuilt from its voice chain (source, VCA, overdrive, ladder or SVF with its filter envelope, high-pass). The sequencer lanes each voice repurposes (T60, Detune, Index, Focus, etc.) are mapped to macros here.
 - **The library (42–73):** Keys, basses, leads, pads, physical models, drums, and sequences, plus eight experimental patches: Feedback Cathedral (self-regulating comb and amp-feedback bloom), Lorenz Choir (one attractor conducting every voice), Generative Garden (plays itself in 3 against 4), Spectral Smear, Clockwork Resonators, Symbiote (two oscillators cross-modulating), Doppelganger (a pitch tracker listens to the output and a ghost voice sings a fifth above what it hears), and Orrery (a closed ring of FM operators in golden-ratio orbits).
+- **Combos (74–81):** Six two-part splits on MIDI channels 1 and 2, plus Choir Bells and Silk Harmonica, which layer both parts on channel 1.
+- **Ensembles (82–89):** Eight parts on MIDI channels 1–8, each with its own voice allocation and Final Output mixer channel.
 
 In the Pico2Seq and library presets, a macro's default position reflects the sound as written; most start mid-travel so the knob can modulate in both directions.
 
@@ -59,6 +61,10 @@ This produces statically linked, WinMM-only builds of `Alembic.exe`, `alembic-te
     cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build && ctest --test-dir build
     build/alembic-render --preset "Glass Formants" -o glass.wav
+    build/alembic-render --preset "Full Band" --channels 1-8 --summary
+
+The renderer plays MIDI channel 1 by default. Use `--channels` with a single channel,
+a comma-separated list, or a range from 1 to 16 to audition a preset's parts.
 
 See [tests/README.md](tests/README.md) for sanitizer builds and the MIDI2Sound interop test.
 
