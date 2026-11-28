@@ -78,7 +78,7 @@ class Initiator {
   // Property Exchange. False if the device is unknown. `done` runs on the
   // control thread from receive() or tick().
   bool get(uint32_t muid, const std::string& resource, DoneFn done);
-  bool set(uint32_t muid, const std::string& resource, const std::string& jsonBody, DoneFn done);
+  bool set(uint32_t muid, const std::string& resource, const std::string& jsonBody, DoneFn done, bool partial = false);
   bool subscribe(uint32_t muid, const std::string& resource, DoneFn done);
   bool unsubscribe(uint32_t muid, const std::string& resource);
   bool subscribed(uint32_t muid, const std::string& resource) const;
@@ -89,6 +89,7 @@ class Initiator {
                const uint8_t* payload, size_t size);
   // A MUID was invalidated (Invalidate MUID from anyone).
   void invalidate(uint32_t muid);
+  void reset();
   // An endpoint went away.
   void forgetSource(uint16_t source);
 
@@ -108,9 +109,10 @@ class Initiator {
     DoneFn done;
     uint8_t requestId = 0;
     bool sent = false;
-    Clock::time_point sentAt{};
+    Clock::time_point deadline{};
     // reply reassembly
     std::string replyHeader, replyBody;
+    uint16_t chunkCount = 0;
     uint16_t nextChunk = 1;
   };
   struct Incoming {  // an update (subscription inquiry) arriving in chunks

@@ -24,9 +24,6 @@ uint32_t heldKeyOf(uint8_t mt, uint8_t group, uint8_t channel, uint8_t pitch) {
   return (uint32_t(mt) << 20) | (uint32_t(group) << 16) | (uint32_t(channel) << 8) | pitch;
 }
 
-// Controllers whose repeated values are dropped. Relative controllers (MT 0x4
-// opcodes 4 and 5) are deltas, so they are never dropped. Note On/Off, program
-// change and per-note management are never dropped either.
 // Controllers whose messages are actions, not values: data entry (a repeat can
 // target a different RPN/NRPN), increment/decrement, (N)RPN selection and
 // channel mode messages. Never suppressed as duplicates.
@@ -108,6 +105,8 @@ void MidiRecorder::start() {
   rebuilt_ = false;
   lastRebuildMicros_ = 0;
   full_.store(false, std::memory_order_release);
+  uint32_t next = takeId_.load(std::memory_order_relaxed) + 1;
+  takeId_.store(next ? next : 1, std::memory_order_relaxed);
   recording_.store(true, std::memory_order_release);
 }
 
@@ -164,6 +163,8 @@ double MidiRecorder::elapsedLocked(uint64_t nowMicros) const {
 void MidiRecorder::capture(const Ump& p, uint64_t micros) {
   const uint8_t mt = umpMt(p);
   if (mt != 0x2 && mt != 0x4) return;
+  // The engine supplies the resolved absolute controller for live deltas.
+  if (mt == 0x4 && (umpStatus(p) == kOpRelRegCtrl || umpStatus(p) == kOpRelAsgCtrl)) return;
 
   std::lock_guard<std::mutex> lock(mutex_);
   if (!recording_.load(std::memory_order_acquire) || full_.load(std::memory_order_acquire)) return;
