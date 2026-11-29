@@ -1,7 +1,5 @@
 # Alembic
 
-A polyphonic modular synthesizer for Windows where **every [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch**, played over MIDI 2.0 and configurable over MIDI-CI.
-
 Alembic is a polyphonic modular synth for Windows. Each [rpDSP](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch. You play it over MIDI 2.0 and configure it over MIDI-CI. The name is the old distillation still; the UI is dark glass with copper trim.
 
 - Per-note MIDI 2.0: pitch bend, pressure, timbre and registered per-note controllers go straight to their voice. MIDI 1.0 and MPE get up-converted to the same model.
