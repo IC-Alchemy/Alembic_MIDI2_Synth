@@ -12,34 +12,11 @@ Alembic is a polyphonic modular synth for Windows. Each [rpDSP](https://github.c
 
 The engine, patch compiler and 70 module types live in `src/core`, MIDI-CI in `src/ci`, the instrument and presets in `src/host`, the Windows app in `src/win`, and `alembic-render` (preset or patch to WAV, offline, any OS) in `src/cli`. Everything but `src/win` builds on Linux. The layers and the reasoning behind them are in [docs/design.md](docs/design.md).
 
-106 factory presets ship in the app. The renderer uses zero-based indexes.
 
-- **The originals (0–12):** The original single-part patches.
-- **Pico2Seq (13–41):** The 29 Pico2Seq factory voices in their original order, rebuilt from its voice chain (source, VCA, overdrive, ladder or SVF with its filter envelope, high-pass). The sequencer lanes each voice repurposes (T60, Detune, Index, Focus, etc.) are mapped to macros here.
-- **The library (42–73):** Keys, basses, leads, pads, physical models, drums, and sequences, plus eight experimental patches: Feedback Cathedral (self-regulating comb and amp-feedback bloom), Lorenz Choir (one attractor conducting every voice), Generative Garden (plays itself in 3 against 4), Spectral Smear, Clockwork Resonators, Symbiote (two oscillators cross-modulating), Doppelganger (a pitch tracker listens to the output and a ghost voice sings a fifth above what it hears), and Orrery (a closed ring of FM operators in golden-ratio orbits).
-- **Combos (74–81):** Six two-part splits on MIDI channels 1 and 2, plus Choir Bells and Silk Harmonica, which layer both parts on channel 1.
-- **Ensembles (82–89):** Eight parts on MIDI channels 1–8, each with its own voice allocation and Final Output mixer channel.
-- **Pressure Pads (90–97)** gives eight-voice pads that swell independently above 25% per-note pressure. Reverb and delay can carry a note into the next chord after you ease off.
-- **Future Bass (98–105)** gives eight monophonic post-dubstep basses with a centered sine or triangle sub, tempo-locked mids, and smoothed aftertouch.
+If you are using our Launchpad MIDI2 firmware, there is a page to customize the feel.    Alembic sends these settings to the firmware over MIDI-CI.  
 
-For the Launchpad Pro MIDI 2.0, select the device on the **Launchpad** page and set **Pressure** to **Poly** and **Pressure threshold** to **Instant**. Alembic sends these settings to the firmware over MIDI-CI. The preset dropdown lists the Pressure Pads at **091–098**. Start with a light chord and lean into one pad at a time. For **Antenna Choir**, **Copper Rain**, and **Paper Satellites**, your strongest held pad also raises the shared delay feedback and wet level.
+ Try setting the after touch to instant then try presets **091–098**. Start with a light chord and lean into one pad at a time. For **Antenna Choir**, **Copper Rain**, and **Paper Satellites**, your strongest held pad also raises the shared delay feedback and wet level.
 
-In the Pico2Seq and library presets, a macro's default position reflects the sound as written; most start mid-travel so the knob can modulate in both directions.
-
-### Playing Future Bass
-
-Select **099–106** in the preset dropdown. Start around F1–C2 (MIDI 29–36) and hold a note across a full bar to hear the changes. Strike at different velocities, then lean into the held note for a second timbre change. The patterns follow transport at 140 BPM by default. Start on the downbeat for the written Antimatter Jaw phrase. Overlap notes for short pitch slides and retriggered articulation.
-
-| Preset | Clocked midrange | Strike velocity | Aftertouch |
-|---|---|---|---|
-| **Antimatter Jaw** | Two quarter-note womps, four sixteenths, then a closing womp | Vowel position | Wavefold drive |
-| **Slipstream Maw** | Quarter-note FM growl and eighth-note-triplet formant | Through-zero FM index | Upper formant frequency |
-| **Pressure Lock** | Quarter-note triplet wah with sync stabs on a sixteenth-note grid | Ladder resonance | Wah depth |
-| **Lattice Shards** | Sample-and-held reverse-sync sweep with sixteenth-note accents | Diode-ring carrier bleed | Comb feedback |
-| **Tidal Engine** | Eighth-note spectral crossfades under a half-note harmonic scan | DSF partial spacing | Frequency-shift offset |
-| **Debris Choir** | Five-step eighth-note response against a quarter-note-triplet formant | Low formant grain decay | Crossfade into the upper formant |
-| **Event Horizon** | Half-note filter sweeps around 32nd-note phase-modulation bursts | Modulator pulse width | Oscillator feedback |
-| **Null Piston** | Three to eleven hits per bar on a sixteenth-note grid | Pattern density | Resonator spacing and decay |
 
 ## Building
 
