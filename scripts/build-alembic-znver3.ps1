@@ -1,3 +1,9 @@
+# Builds Alembic on Windows with clang-cl, tuned for AMD Zen 3 (-march=znver3),
+# against the rpDSPx86 checkout that build-rpdsp-znver3.ps1 leaves in build-ryzen\.
+# The result is fast on Zen 3 and newer but may not start on other CPUs, so don't
+# hand these binaries out. For a portable build, follow the README.
+# Needs Visual Studio 2022 with the x64 C++ tools and the clang-cl component.
+
 $ErrorActionPreference = 'Stop'
 
 function Invoke-Checked {
@@ -10,7 +16,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root 'build-ryzen'
 $dspSource = Join-Path $build 'rpDSPx86'
 if (-not (Test-Path -LiteralPath (Join-Path $dspSource 'src\rpdsp\knob_bank.h'))) {
-    throw 'rpDSPx86 was not found. Run scripts\build-rpdsp.ps1 first.'
+    throw 'rpDSPx86 was not found. Run scripts\build-rpdsp-znver3.ps1 first.'
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

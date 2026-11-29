@@ -1,3 +1,7 @@
+# Clones and builds rpDSPx86 with clang-cl for AMD Zen 3 into build-ryzen\, runs its
+# tests and the DarkReverb benchmark. Run this before build-alembic-znver3.ps1.
+# Needs Visual Studio 2022 with the x64 C++ tools and the clang-cl component.
+
 $ErrorActionPreference = 'Stop'
 
 function Invoke-Checked {
