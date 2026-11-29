@@ -1,0 +1,58 @@
+name: Release
+
+# Push a tag like v0.1.0 and this builds Alembic for Windows and opens a
+# *draft* GitHub Release with a zip attached. Nothing is published until you
+# review the draft and press "Publish release".
+#
+# The zip comes from the MinGW cross-build, which is WinMM-only (no Windows
+# MIDI Services). Say so in the release notes, or replace the zip with a
+# build made against the Windows MIDI Services SDK before publishing.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-mingw-w64-x86-64-posix
+
+      - name: Test on Linux
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+      - name: Build for Windows
+        run: |
+          cmake -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DALEMBIC_BUILD_TESTS=OFF \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake
+          cmake --build build-win
+
+      - name: Package
+        run: |
+          name="Alembic-${GITHUB_REF_NAME}-windows-x64"
+          mkdir "$name"
+          cp build-win/Alembic.exe build-win/alembic-render.exe "$name/"
+          cp LICENSE README.md CHANGELOG.md THIRD_PARTY_NOTICES.md "$name/"
+          zip -r "$name.zip" "$name"
+          sha256sum "$name.zip" > SHA256SUMS.txt
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*|v0.*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $prerelease \
+            --title "Alembic $GITHUB_REF_NAME" --generate-notes \
+            "Alembic-${GITHUB_REF_NAME}-windows-x64.zip" SHA256SUMS.txt
