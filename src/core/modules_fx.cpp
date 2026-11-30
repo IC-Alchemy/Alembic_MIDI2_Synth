@@ -193,36 +193,75 @@ struct OutputDsp final : ModuleDsp {
 // --- io.final: stereo mixer and sound card output ------------------------------------
 struct FinalOut final : ModuleDsp {
   static constexpr int channels = Patch::kFinalChannels;
+  // Parameter layout: lvl1..8, pan1..8, mute1..8, vol, clip, then the bus
+  // compressor on the summed mix: comp, thresh, ratio, atk, rel, makeup.
+  static constexpr int kVol = 3 * channels, kClip = kVol + 1, kComp = kVol + 2;
   StereoMeter meter;
   std::array<StereoPeakMeter, channels> mixerMeters{};
+  // Every gain glides across the block, so a fader, balance or mute change
+  // (stepped once per 32-sample block) lands without a click.
+  std::array<GainRamp, channels> rampL{}, rampR{};
+  GainRamp master, compMix;
+  rpdsp::Compressor comp;
+  float compSet[5] = {1e9f, 0, 0, 0, 0};  // last threshold/ratio/attack/release/makeup sent
 
-  void prepare(float) override {}
+  void prepare(float sr) override {
+    comp.prepare(sr);
+    comp.setKneeWidthDb(6.f);
+    reset();
+  }
+  void reset() override {
+    for (auto& ramp : rampL) ramp.reset();
+    for (auto& ramp : rampR) ramp.reset();
+    master.reset();
+    compMix.reset();
+    comp.reset();
+  }
   void process(ProcessArgs& a) override {
     // Mix into local buffers: an input cabled from this module's own output reads
     // the output buffer, so nothing may be written there before all inputs are read.
     float l[kBlock] = {}, r[kBlock] = {};
     for (int k = 0; k < channels; ++k) {
-      if (a.p[k] <= -60.f || a.p[2 * channels + k] > 0.5f) continue;
-      if (!a.connected[2 * k] && !a.connected[2 * k + 1]) continue;
-      const float gain = rpdsp::dbToGain(a.p[k]);
+      if (!a.connected[2 * k] && !a.connected[2 * k + 1]) {
+        rampL[size_t(k)].reset();
+        rampR[size_t(k)].reset();
+        continue;
+      }
+      const bool off = a.p[k] <= -60.f || a.p[2 * channels + k] > 0.5f;
+      const float gain = off ? 0.f : rpdsp::dbToGain(a.p[k]);
       const float pan = a.p[channels + k];
-      const float gainL = gain * std::min(1.f, 1.f - pan);
-      const float gainR = gain * std::min(1.f, 1.f + pan);
+      const float targetL = gain * std::min(1.f, 1.f - pan);
+      const float targetR = gain * std::min(1.f, 1.f + pan);
+      auto& rl = rampL[size_t(k)];
+      auto& rr = rampR[size_t(k)];
+      if (off && (rl.silentAt(0.f) || !rl.primed) && (rr.silentAt(0.f) || !rr.primed)) {
+        rl.hold(0.f);  // stays silent: skip the channel, and fade in from 0 when it comes back
+        rr.hold(0.f);
+        continue;
+      }
+      float gainL, gainR;
+      const float stepL = rl.begin(targetL, a.frames, gainL);
+      const float stepR = rr.begin(targetR, a.frames, gainR);
       const float* inL = a.in[2 * k];
       const float* inR = a.connected[2 * k + 1] ? a.in[2 * k + 1] : inL;
       auto& channelMeter = mixerMeters[size_t(k)];
       for (int n = 0; n < a.frames; ++n) {
         const float left = inL[n] * gainL, right = inR[n] * gainR;
+        gainL += stepL;
+        gainR += stepR;
         l[n] += left;
         r[n] += right;
         channelMeter.process(left, right);
       }
     }
-    const float gain = rpdsp::dbToGain(a.p[3 * channels]);
-    const bool clip = a.p[3 * channels + 1] > 0.5f;
+    compress(a, l, r);
+    float gain;
+    const float step = master.begin(rpdsp::dbToGain(a.p[kVol]), a.frames, gain);
+    const bool clip = a.p[kClip] > 0.5f;
     for (int n = 0; n < a.frames; ++n) {
       l[n] *= gain;
       r[n] *= gain;
+      gain += step;
       if (clip) {
         l[n] = rpdsp::softClip(l[n]);
         r[n] = rpdsp::softClip(r[n]);
@@ -233,6 +272,39 @@ struct FinalOut final : ModuleDsp {
     }
     if (meter.publish())
       for (auto& channelMeter : mixerMeters) channelMeter.publish();
+  }
+
+  // Linked-stereo bus compressor on the summed mix, before the master volume.
+  // Switching it fades between the dry and compressed mix across one block.
+  // Off and faded out, it costs one compare per block.
+  void compress(ProcessArgs& a, float* l, float* r) {
+    const bool on = a.p[kComp] > 0.5f;
+    if (!on && compMix.silentAt(0.f)) return;
+    if (!on && !compMix.primed) {
+      compMix.hold(0.f);
+      return;
+    }
+    if (on && compMix.silentAt(0.f)) comp.reset();  // coming back on: no stale gain reduction
+    const float* p = a.p + kComp + 1;
+    if (p[0] != compSet[0]) comp.setThresholdDb(compSet[0] = p[0]);
+    if (p[1] != compSet[1]) comp.setRatio(compSet[1] = p[1]);
+    if (p[2] != compSet[2] || p[3] != compSet[3]) comp.setAttackRelease(compSet[2] = p[2], compSet[3] = p[3]);
+    if (p[4] != compSet[4]) comp.setMakeupGainDb(compSet[4] = p[4]);
+    float mix;
+    const float step = compMix.begin(on ? 1.f : 0.f, a.frames, mix);
+    if (step == 0.f) {  // fully on
+      comp.processStereo(l, r, size_t(a.frames));
+      return;
+    }
+    float wl[kBlock], wr[kBlock];
+    std::copy(l, l + a.frames, wl);
+    std::copy(r, r + a.frames, wr);
+    comp.processStereo(wl, wr, size_t(a.frames));
+    for (int n = 0; n < a.frames; ++n) {
+      l[n] += (wl[n] - l[n]) * mix;
+      r[n] += (wr[n] - r[n]) * mix;
+      mix += step;
+    }
   }
   float readout(int i) const override {
     if (i < 0 || i >= 4 + channels) return 0.f;
@@ -671,9 +743,16 @@ void registerEffects(std::vector<ModuleDef>& r) {
       params.push_back(PT(("mute" + std::to_string(k)).c_str(), (std::to_string(k) + " Mute").c_str()));
     params.push_back(P("vol", "Volume", -60, 12, 0, Curve::Linear, "dB"));
     params.push_back(PT("clip", "Soft clip", true));
+    // Bus compressor on the summed mix (gentle glue by default).
+    params.push_back(PT("comp", "Compressor", true));
+    params.push_back(P("thresh", "Comp threshold", -40, 0, -12, Curve::Linear, "dB"));
+    params.push_back(P("ratio", "Comp ratio", 1, 20, 2, Curve::Exp));
+    params.push_back(P("atk", "Comp attack", 0.1f, 200, 15, Curve::Exp, "ms"));
+    params.push_back(P("rel", "Comp release", 5, 2000, 180, Curve::Exp, "ms"));
+    params.push_back(P("makeup", "Comp makeup", 0, 24, 0, Curve::Linear, "dB"));
     for (size_t i = FinalOut::channels; i < params.size(); ++i) params[i].modulatable = false;
-    auto d = def<FinalOut>("io.final", "Final Output", IO, "RmsPeakMeter, softClip, dbToGain",
-                           "Mixes eight stereo channels with level, balance and mute into the sound card.",
+    auto d = def<FinalOut>("io.final", "Final Output", IO, "RmsPeakMeter, Compressor, softClip, dbToGain",
+                           "Mixes eight stereo channels with level, balance and mute, then a bus compressor, into the sound card.",
                            Rate::Global, std::move(inputs), stereoOut(), std::move(params));
     d.singleton = true;
     d.readouts = 4 + FinalOut::channels;

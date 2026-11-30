@@ -2637,6 +2637,12 @@ struct AppWindow::Impl {
     std::wstring text;
     if (s.key.rfind("pan", 0) == 0)
       text = std::fabs(shown) < 0.005f ? std::wstring(L"C") : fmt(shown < 0 ? L"L %.0f" : L"R %.0f", std::fabs(shown) * 100);
+    else if (s.key == "ratio")
+      text = fmt(L"%.1f:1", shown);
+    else if (s.unit == "ms")
+      text = fmt(shown < 10 ? L"%.1f ms" : L"%.0f ms", shown);
+    else if (s.key == "thresh" || s.key == "makeup")
+      text = fmt(L"%.1f dB", shown);
     else
       text = levelText(s, shown);
     if (ui.slider(id(mid + "/" + s.key, 20), r, norm, s.toNorm(s.def), label, text, th::glass, modDepth))
@@ -2681,6 +2687,18 @@ struct AppWindow::Impl {
     }
     gfx.text(L"Cable an Output’s L and R into a channel’s inputs (“3 L”, “3 R”) to mix it in", cutTop(body, 18),
              Font::Tiny, th::faint);
+
+    section(body, L"BUS COMPRESSOR");
+    Rect compRow = cutTop(body, 26, 6);
+    mixerToggle(d, mid, d.paramIndex("comp"), cutRight(compRow, 96, 6), L"Compressor", th::glass);
+    mixerSlider(d, mid, d.paramIndex("thresh"), compRow, L"Threshold");
+    compRow = cutTop(body, 26, 6);
+    const float half = (compRow.w - 6) / 2;
+    mixerSlider(d, mid, d.paramIndex("ratio"), cutLeft(compRow, half, 6), L"Ratio");
+    mixerSlider(d, mid, d.paramIndex("makeup"), compRow, L"Makeup");
+    compRow = cutTop(body, 26, 6);
+    mixerSlider(d, mid, d.paramIndex("atk"), cutLeft(compRow, half, 6), L"Attack");
+    mixerSlider(d, mid, d.paramIndex("rel"), compRow, L"Release");
 
     section(body, L"OUTPUT TRIM");
     Rect row = cutTop(body, 26, 6);

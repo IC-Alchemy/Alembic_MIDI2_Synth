@@ -61,7 +61,7 @@ TEST(final_output_registry) {
   if (!d) return;
   CHECK(kMaxPorts == 16 && kMaxParams == 32);
   CHECK(d->dspInputCount() == 16 && d->inputs.size() == 24 && d->outputs.size() == 2);
-  CHECK(d->params.size() == 26 && d->readouts == 12);
+  CHECK(d->params.size() == 32 && d->readouts == 12);
   for (int k = 0; k < 8; ++k) {
     const auto n = std::to_string(k + 1);
     CHECK(d->inputIndex("l" + n) == 2 * k && d->inputIndex("r" + n) == 2 * k + 1);
@@ -71,6 +71,8 @@ TEST(final_output_registry) {
     CHECK(d->paramIndex("pan" + n) == k + 8 && d->paramIndex("mute" + n) == k + 16);
   }
   CHECK(d->paramIndex("vol") == 24 && d->paramIndex("clip") == 25);
+  CHECK(d->paramIndex("comp") == 26 && d->paramIndex("makeup") == 31);
+  CHECK(d->params[26].def == 1.f);  // the bus compressor is on by default
 }
 
 TEST(final_output_dsp_and_meters) {
@@ -104,6 +106,7 @@ TEST(final_output_dsp_and_meters) {
   params[18] = 1.f;
   params[24] = 6.f;
   params[25] = 0.f;
+  params[26] = 0.f;  // mixing maths: bus compressor off (tested below)
   const float ch1 = 0.4f * rpdsp::dbToGain(-6.f);
   const float vol = rpdsp::dbToGain(6.f);
   const float left = (0.5f * ch1 + 0.1f) * vol;
@@ -129,9 +132,96 @@ TEST(final_output_dsp_and_meters) {
 
   params[25] = 1.f;
   params[24] = 12.f;
+  dsp->process(a);  // the volume change glides across this block
   dsp->process(a);
   CHECK(std::abs(l[0] - rpdsp::softClip((0.5f * ch1 + 0.1f) * rpdsp::dbToGain(12.f))) < 1e-6f);
   CHECK(std::abs(r[0] - rpdsp::softClip(ch1 * rpdsp::dbToGain(12.f))) < 1e-6f);
+}
+
+// Runs io.final alone on a constant stereo feed into channel 1.
+struct FinalRig {
+  const ModuleDef* d = findModule("io.final");
+  std::unique_ptr<ModuleDsp> dsp = d->make();
+  std::array<float, kMaxParams> params{};
+  std::array<std::array<float, kBlock>, kMaxPorts> in{};
+  std::array<float, kBlock> l{}, r{};
+  ProcessArgs a;
+  explicit FinalRig(float level) {
+    dsp->prepare(48000);
+    for (size_t i = 0; i < d->params.size(); ++i) params[i] = d->params[i].def;
+    params[size_t(d->paramIndex("clip"))] = 0.f;
+    a.frames = kBlock;
+    a.p = params.data();
+    for (int k = 0; k < kMaxPorts; ++k) a.in[k] = in[size_t(k)].data();
+    a.out[0] = l.data();
+    a.out[1] = r.data();
+    in[0].fill(level);
+    in[1].fill(level);
+    a.connected[0] = a.connected[1] = true;
+  }
+  void set(const char* key, float v) { params[size_t(d->paramIndex(key))] = v; }
+  // Largest sample-to-sample jump over `blocks` blocks (and the last sample).
+  float run(int blocks, float* last = nullptr) {
+    float prev = l[kBlock - 1], jump = 0;
+    for (int b = 0; b < blocks; ++b) {
+      dsp->process(a);
+      for (float x : l) {
+        jump = std::max(jump, std::abs(x - prev));
+        prev = x;
+      }
+    }
+    if (last) *last = prev;
+    return jump;
+  }
+};
+
+TEST(final_output_bus_compressor_tames_a_loud_mix) {
+  FinalRig on(0.9f), off(0.9f);
+  off.set("comp", 0.f);
+  float loud = 0, tamed = 0;
+  off.run(200, &loud);
+  on.run(200, &tamed);
+  CHECK(std::abs(loud - 0.9f) < 1e-6f);
+  // -0.9 dBFS into -12 dB threshold, 2:1, 6 dB knee: about 5.5 dB of reduction.
+  const float grDb = 20.f * std::log10(loud / tamed);
+  CHECK(grDb > 4.5f && grDb < 6.5f);
+
+  FinalRig quiet(0.05f);  // -26 dBFS: far under the knee, untouched
+  float q = 0;
+  quiet.run(200, &q);
+  CHECK(std::abs(q - 0.05f) < 1e-4f);
+
+  // Makeup gain adds on top.
+  on.set("makeup", 6.f);
+  float lifted = 0;
+  on.run(200, &lifted);
+  CHECK(std::abs(20.f * std::log10(lifted / tamed) - 6.f) < 0.05f);
+}
+
+TEST(final_output_switches_and_faders_glide_without_steps) {
+  FinalRig rig(0.9f);
+  rig.run(200);
+  // Bypassing the compressor fades to the dry mix over one block, not a 5 dB step.
+  rig.set("comp", 0.f);
+  float last = 0;
+  CHECK(rig.run(1, &last) < 0.02f);
+  CHECK(std::abs(last - 0.9f) < 1e-6f);
+  rig.set("comp", 1.f);
+  CHECK(rig.run(1) < 0.02f);
+  rig.run(200);
+  // Mute and unmute a channel: a ramp to silence and back, ending exactly there.
+  rig.set("comp", 0.f);
+  rig.run(2);
+  rig.set("mute1", 1.f);
+  CHECK(rig.run(1, &last) < 0.03f);
+  CHECK(last == 0.f);
+  rig.set("mute1", 0.f);
+  CHECK(rig.run(1, &last) < 0.03f);
+  CHECK(std::abs(last - 0.9f) < 1e-6f);
+  // A fader jump of 12 dB is spread across the block too.
+  rig.set("lvl1", -12.f);
+  CHECK(rig.run(1, &last) < 0.03f);
+  CHECK(std::abs(last - 0.9f * rpdsp::dbToGain(-12.f)) < 1e-6f);
 }
 
 TEST(final_output_engine_master_selection) {
@@ -152,7 +242,7 @@ TEST(final_output_engine_master_selection) {
   p.modules.push_back({"out2", "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}});
   p.cables.push_back({{"c2", "out"}, {"out2", "l"}});
   check(0.125f);
-  p.modules.push_back({"final", "io.final", 0, 0, true, {{"clip", 0.f}, {"pan8", 1.f}}});
+  p.modules.push_back({"final", "io.final", 0, 0, true, {{"clip", 0.f}, {"pan8", 1.f}, {"comp", 0.f}}});
   p.cables.push_back({{"out2", "l"}, {"final", "l8"}});
   p.cables.push_back({{"out1", "l"}, {"final", "param:lvl8"}});
   p.enableConnectedAmounts();
@@ -228,6 +318,7 @@ TEST(master_fader_pan_and_mute_control_the_bus_across_patches) {
 
   e.setMasterMuted(true);
   p.ensureFinalOutput();
+  p.finalOutput()->params["comp"] = 0.f;  // fader maths only: bus compressor off
   p.enableConnectedAmounts();
   e.loadPatch(p);
   for (int i = 0; i < 150; ++i) block.run(e);
