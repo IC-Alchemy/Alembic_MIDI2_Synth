@@ -1,5 +1,8 @@
 # Alembic
 
+[![CI](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml/badge.svg)](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
 A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https://github.com/IC-Alchemy/rpdsp) block is a module you can patch, 70 in all.
 
 - Per-note MIDI 2.0. Pitch bend, pressure, timbre and per-note controllers go straight to their voice. MIDI 1.0 and MPE are up-converted to the same model.
@@ -12,6 +15,10 @@ A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https
 Tested on Linux and MinGW cross-builds: unit tests, sanitizers, MIDI-CI with MIDI2Sound and the Launchpad firmware, and offline renders of every preset.
 
 Not yet tested on real Windows: the GUI, WASAPI, the native MIDI backends and MIDI-CI with physical hardware. Treat those as unproven.
+
+## Download
+
+Windows builds will be on the [Releases](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/releases) page. Until the first one, every successful [CI run](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml) on `main` keeps a WinMM-only `Alembic.exe` as an artifact. Build it yourself for native Windows MIDI Services.
 
 ## Build
 
@@ -78,6 +85,10 @@ Source layout: engine, patch compiler and modules in `src/core`, MIDI-CI in `src
 - **Tunings and scales:** `src/third_party/pico2seq`, our Pico2Seq tuning library, MIT.
 - **Launchpad Pro** is a Novation device. Our firmware for it is independent and built on Novation's BSD-licensed open firmware. Neither Alembic nor the firmware is made or endorsed by Novation.
 
+## Contributing
+
+Reports from real Windows machines with real MIDI hardware help most. Use the [issue forms](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/issues/new/choose), and take questions and patches you want to share to [Discussions](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/discussions). [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing and pull requests, [CHANGELOG.md](CHANGELOG.md) lists what changed, and security problems go through [SECURITY.md](SECURITY.md).
+
 ## License
 
-GPL v3.0, the same as rpDSP. See `LICENSE`. The third-party files above keep their own compatible licenses.
+GPL v3.0, the same as rpDSP. See `LICENSE`. The third-party files above keep their own compatible licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

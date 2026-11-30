@@ -1,0 +1,38 @@
+name: Bug report
+description: Alembic crashes, sounds wrong, or doesn't behave the way the README says.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Alembic version
+      description: The Release you downloaded, or the commit you built and how (MSVC, MinGW, clang-cl).
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host
+      description: Windows version, audio device, MIDI devices, and whether Windows MIDI Services is installed.
+      placeholder: Windows 11 24H2, Windows MIDI Services 1.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: Steps to reproduce, including the preset. Attach the patch JSON if it's your own (Ctrl+S saves one).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: capture
+    attributes:
+      label: Log or capture
+      description: The MIDI-CI page (F8) log, or a MIDI monitor capture, if it's a MIDI problem.
+      render: text
