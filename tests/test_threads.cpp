@@ -64,8 +64,9 @@ TEST(threads_audio_midi_and_control_together) {
   while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1500)) {
     inst.tick();
     if (i % 40 == 0) inst.loadProgram((i / 40) % inst.presets().size());
-    const Patch& p = inst.engine().patch();
-    for (const auto& m : p.modules) {
+    // A copy: a Note In change commits and rebuilds the engine's module list.
+    const auto modules = inst.engine().patch().modules;
+    for (const auto& m : modules) {
       const ModuleDef* d = findModule(m.type);
       if (!d) continue;
       for (int r = 0; r < d->readouts; ++r) (void)inst.engine().readout(m.id, r);

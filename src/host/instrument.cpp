@@ -355,7 +355,11 @@ void Instrument::commitEdit() {
   notifyChanges(true);
 }
 
-bool Instrument::setParam(const std::string& moduleId, const std::string& key, float value) {
+bool Instrument::setParam(const std::string& moduleIdRef, const std::string& key, float value) {
+  // Callers often pass a module's own id (m.id) from the patch. A Note In change
+  // commits, which rebuilds the patch's module list and frees that string, so
+  // keep a copy for the lookup after it.
+  const std::string moduleId = moduleIdRef;
   if (!engine_.setParam(moduleId, key, value)) return false;
   const auto* module = engine_.patch().find(moduleId);
   if (key == "channel" && module && module->type == "io.note") channelDirty_ = true;
