@@ -95,6 +95,53 @@ struct Edge {
   }
 };
 
+// A gain that moves from last block's value to this block's across the block.
+// Parameters (and mod routes into them) change once per 32-sample block, so a
+// level, pan or mix jump would otherwise land as a step in the audio: a click.
+// begin() gives the value at the block's first sample and the per-sample step;
+// the step is 0 when nothing moved, so still blocks pay for one compare. The
+// first block after reset() starts at the target (a voice that was silent has
+// nothing to ramp from).
+struct GainRamp {
+  float cur = 0;
+  bool primed = false;
+  void reset() { primed = false; }
+  // Returns the step; `start` is the gain for sample 0 (the ramp ends on the
+  // target at the last sample).
+  // Pin the gain without a ramp (a channel that is skipped while silent).
+  void hold(float v) {
+    cur = v;
+    primed = true;
+  }
+  bool silentAt(float target) const { return primed && cur == 0.f && target == 0.f; }
+  float begin(float target, int frames, float& start) {
+    if (!primed) {
+      cur = target;
+      primed = true;
+    }
+    const float step = (target - cur) / float(frames);
+    start = cur + step;
+    cur = target;
+    return step;
+  }
+};
+
+// Velocity scale for an envelope (1 - amt + amt * velocity), eased over ~2 ms
+// while the envelope is up. A note struck again on a voice that is still
+// sounding (a repeated note, a stolen voice, a legato change) brings a new
+// velocity mid-envelope; scaled straight away that is a step in level. From
+// silence it snaps, so a fresh note's level is exact from its first sample.
+struct EasedVelocity {
+  float g = -1, k = 0.01f;
+  void prepare(float sampleRate) { k = 1.f - std::exp(-1.f / (0.002f * sampleRate)); }
+  void reset() { g = -1; }
+  float next(float target, float envLevel) {
+    if (g < 0 || envLevel <= 1e-4f) g = target;
+    else g += (target - g) * k;
+    return g;
+  }
+};
+
 // Fast 2^x for pitch maths (accurate to ~1e-4 relative, plenty for oscillators
 // driven per sample). Falls back to std::exp2 out of range.
 inline float exp2Fast(float x) {

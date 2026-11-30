@@ -64,21 +64,32 @@ struct LastNote final : ModuleDsp {
 
 // --- io.voice: per-voice level and pan, summed into the global L/R ------------------
 struct VoiceOut final : ModuleDsp {
+  // Level and pan change once per block, and a note struck again on a voice
+  // that is still sounding brings its own spread position and per-note volume;
+  // both sides ease across the block instead of stepping.
+  GainRamp left, right;
   void prepare(float) override {}
+  void reset() override {
+    left.reset();
+    right.reset();
+  }
   void process(ProcessArgs& a) override {
     const LaneInfo* l = a.lane;
     const float vol = l ? l->perNoteVolume : 1.f;
     const float notePan = l ? l->perNotePan : 0.f;
     const float spread = l ? l->random * a.p[2] : 0.f;
     const float pan = std::clamp(a.p[1] + notePan + spread + blockMean(a.in[1], a.frames), -1.f, 1.f);
-    const float gl = rpdsp::equalPowerPanLeft(pan);
-    const float gr = rpdsp::equalPowerPanRight(pan);
+    const float level = a.p[0] * vol;
+    float gl, gr;
+    const float stepL = left.begin(level * rpdsp::equalPowerPanLeft(pan), a.frames, gl);
+    const float stepR = right.begin(level * rpdsp::equalPowerPanRight(pan), a.frames, gr);
     const bool cv = a.connected[2];
     for (int n = 0; n < a.frames; ++n) {
-      const float g = a.p[0] * vol * (cv ? std::clamp(a.in[2][n], 0.f, 2.f) : 1.f);
-      const float x = a.in[0][n] * g;
+      const float x = a.in[0][n] * (cv ? std::clamp(a.in[2][n], 0.f, 2.f) : 1.f);
       a.out[0][n] = x * gl;
       a.out[1][n] = x * gr;
+      gl += stepL;
+      gr += stepR;
     }
   }
 };
@@ -147,15 +158,23 @@ struct StereoMeter {
 struct OutputDsp final : ModuleDsp {
   StereoMeter meter;
   StereoPeakMeter mixerMeter;
+  GainRamp rampL, rampR;  // volume, balance and mute glide across the block
   void prepare(float) override {}
+  void reset() override {
+    rampL.reset();
+    rampR.reset();
+  }
   void process(ProcessArgs& a) override {
     const float gain = a.p[0] <= -60.f || a.p[3] > 0.5f ? 0.f : rpdsp::dbToGain(a.p[0]);
     const bool clip = a.p[1] > 0.5f;
-    const float gainL = gain * std::min(1.f, 1.f - a.p[2]);
-    const float gainR = gain * std::min(1.f, 1.f + a.p[2]);
+    float gainL, gainR;
+    const float stepL = rampL.begin(gain * std::min(1.f, 1.f - a.p[2]), a.frames, gainL);
+    const float stepR = rampR.begin(gain * std::min(1.f, 1.f + a.p[2]), a.frames, gainR);
     const float* r = rightIn(a);
     for (int n = 0; n < a.frames; ++n) {
       float l = a.in[0][n] * gainL, rr = r[n] * gainR;
+      gainL += stepL;
+      gainR += stepR;
       mixerMeter.process(l, rr);
       if (clip) {
         l = rpdsp::softClip(l);

@@ -33,39 +33,78 @@ inline float velScale(const ProcessArgs& a, int n, float amt) {
 }
 
 // --- env.adsr: ADSR (linear segments) ------------------------------------------
+// rpdsp::ADSR starts every attack from zero. Struck again while it is still up
+// (a repeated note, which reuses its voice, or a stolen voice) that drops the
+// level to zero in one sample: the click at note onsets. Here a retriggered
+// attack runs from wherever the output was to full, and a release that starts
+// part-way through such an attack starts from the output too, so the level
+// never jumps. From silence it is exactly rpdsp::ADSR.
 struct LinearAdsr final : ModuleDsp {
   rpdsp::ADSR env;
   Edge gate;
+  EasedVelocity vel;
+  float last = 0, from = 0, releaseScale = 1;
   void prepare(float sr) override {
     env.prepare(sr);
-    env.reset();
+    vel.prepare(sr);
+    reset();
   }
-  void reset() override { env.reset(); }
+  void reset() override {
+    env.reset();
+    gate = {};
+    vel.reset();
+    last = from = 0;
+    releaseScale = 1;
+  }
   void process(ProcessArgs& a) override {
+    using Stage = rpdsp::ADSR::Stage;
     env.set(a.p[0], a.p[1], a.p[2], a.p[3]);
     for (int n = 0; n < a.frames; ++n) {
       const int e = gate.step(a.in[0][n]);
-      if (e > 0) env.noteOn();
-      else if (e < 0) env.noteOff();
-      const float v = env.process() * velScale(a, n, a.p[4]);
-      a.out[0][n] = v;
-      a.out[1][n] = 1.f - v;
+      if (e > 0) {
+        from = last;
+        env.noteOn();
+      } else if (e < 0) {
+        const float raw = env.value();
+        env.noteOff();
+        releaseScale = raw > 1e-6f ? last / raw : 0.f;
+      }
+      const float v = env.process();
+      const float vs = vel.next(velScale(a, n, a.p[4]), last);
+      float out;
+      switch (env.stage()) {
+        case Stage::kAttack: out = from + (vs - from) * v; break;
+        case Stage::kRelease: out = v * releaseScale; break;
+        case Stage::kIdle: out = 0.f; break;
+        default: out = v * vs; break;
+      }
+      last = out;
+      a.out[0][n] = out;
+      a.out[1][n] = 1.f - out;
     }
   }
 };
 
 // --- env.analog: AnalogAdsr (RC curves, gate-driven) -------------------------------
+// The RC envelopes below retrigger from their current level already; only the
+// velocity scale needs easing on a re-struck voice.
 struct AnalogEnv final : ModuleDsp {
   rpdsp::AnalogAdsr env;
+  EasedVelocity vel;
   void prepare(float sr) override {
     env.prepare(sr);
-    env.reset();
+    vel.prepare(sr);
+    reset();
   }
-  void reset() override { env.reset(); }
+  void reset() override {
+    env.reset();
+    vel.reset();
+  }
   void process(ProcessArgs& a) override {
     env.set(a.p[0], a.p[1], a.p[2], a.p[3]);
     for (int n = 0; n < a.frames; ++n) {
-      const float v = env.process(a.in[0][n] > 0.5f) * velScale(a, n, a.p[4]);
+      const float e = env.process(a.in[0][n] > 0.5f);
+      const float v = e * vel.next(velScale(a, n, a.p[4]), e);
       a.out[0][n] = v;
       a.out[1][n] = 1.f - v;
     }
@@ -76,18 +115,24 @@ struct AnalogEnv final : ModuleDsp {
 struct RcEnv final : ModuleDsp {
   float st[3] = {};
   float sr = 48000;
+  EasedVelocity vel;
   void prepare(float s) override {
     sr = s;
+    vel.prepare(s);
     reset();
   }
-  void reset() override { st[0] = st[1] = st[2] = 0; }
+  void reset() override {
+    st[0] = st[1] = st[2] = 0;
+    vel.reset();
+  }
   void process(ProcessArgs& a) override {
     // The recipe's attack aims at 130 %, so its rate is set for ~1/3 of the time constant.
     const float atk = rateForSeconds(a.p[0] * 0.35f, sr);
     const float dec = rateForSeconds(a.p[1] * 0.25f, sr);
     const float rel = rateForSeconds(a.p[3] * 0.25f, sr);
     for (int n = 0; n < a.frames; ++n) {
-      const float v = rpdsp::adsr_analog(a.in[0][n], atk, dec, a.p[2], rel, st) * velScale(a, n, a.p[4]);
+      const float e = rpdsp::adsr_analog(a.in[0][n], atk, dec, a.p[2], rel, st);
+      const float v = e * vel.next(velScale(a, n, a.p[4]), e);
       a.out[0][n] = v;
       a.out[1][n] = 1.f - v;
     }
@@ -98,17 +143,23 @@ struct RcEnv final : ModuleDsp {
 struct LoopAd final : ModuleDsp {
   float st[3] = {};
   float sr = 48000;
+  EasedVelocity vel;
   void prepare(float s) override {
     sr = s;
+    vel.prepare(s);
     reset();
   }
-  void reset() override { st[0] = st[1] = st[2] = 0; }
+  void reset() override {
+    st[0] = st[1] = st[2] = 0;
+    vel.reset();
+  }
   void process(ProcessArgs& a) override {
     const float atk = rateForSeconds(a.p[0] * 0.35f, sr);
     const float dec = rateForSeconds(a.p[1] * 0.25f, sr);
     const float loop = a.p[2];
     for (int n = 0; n < a.frames; ++n) {
-      const float v = rpdsp::env_loopad(a.in[0][n], atk, dec, loop, st) * velScale(a, n, a.p[3]);
+      const float e = rpdsp::env_loopad(a.in[0][n], atk, dec, loop, st);
+      const float v = e * vel.next(velScale(a, n, a.p[3]), e);
       a.out[0][n] = v;
       a.out[1][n] = 1.f - v;
     }
@@ -284,24 +335,47 @@ struct Wander final : ModuleDsp {
 
 // --- util.vca ---------------------------------------------------------------------------------
 struct Vca final : ModuleDsp {
+  GainRamp level;
   void prepare(float) override {}
+  void reset() override { level.reset(); }
   void process(ProcessArgs& a) override {
     const bool cv = a.connected[1];
     const float curve = a.p[1];
+    float lv;
+    const float step = level.begin(a.p[0], a.frames, lv);
     for (int n = 0; n < a.frames; ++n) {
       float g = cv ? std::clamp(a.in[1][n], 0.f, 2.f) : 1.f;
       if (curve > 0.5f) g = g * g;
-      a.out[0][n] = a.in[0][n] * g * a.p[0];
+      a.out[0][n] = a.in[0][n] * g * lv;
+      lv += step;
     }
   }
 };
 
 // --- util.mix ------------------------------------------------------------------------------------
 struct Mixer final : ModuleDsp {
+  std::array<GainRamp, 4> gains;
   void prepare(float) override {}
+  void reset() override {
+    for (auto& g : gains) g.reset();
+  }
   void process(ProcessArgs& a) override {
-    for (int n = 0; n < a.frames; ++n)
-      a.out[0][n] = (a.in[0][n] * a.p[0] + a.in[1][n] * a.p[1] + a.in[2][n] * a.p[2] + a.in[3][n] * a.p[3]) * a.p[4];
+    // The four levels times the master, each eased across the block.
+    float g[4], step[4];
+    bool moving = false;
+    for (int k = 0; k < 4; ++k) {
+      step[k] = gains[size_t(k)].begin(a.p[k] * a.p[4], a.frames, g[k]);
+      moving = moving || step[k] != 0.f;
+    }
+    if (!moving) {
+      for (int n = 0; n < a.frames; ++n)
+        a.out[0][n] = a.in[0][n] * g[0] + a.in[1][n] * g[1] + a.in[2][n] * g[2] + a.in[3][n] * g[3];
+      return;
+    }
+    for (int n = 0; n < a.frames; ++n) {
+      a.out[0][n] = a.in[0][n] * g[0] + a.in[1][n] * g[1] + a.in[2][n] * g[2] + a.in[3][n] * g[3];
+      for (int k = 0; k < 4; ++k) g[k] += step[k];
+    }
   }
 };
 
