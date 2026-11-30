@@ -231,6 +231,8 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     src/win/main.cpp
     src/win/app_window.cpp
     src/win/front_panel.cpp
+    src/win/mixer.cpp
+    src/win/presets_page.cpp
     src/win/ui.cpp
     src/win/gfx.cpp
     src/win/audio_out.cpp

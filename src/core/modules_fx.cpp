@@ -144,15 +144,19 @@ struct StereoMeter {
 };
 
 // --- io.out: a preset's metered stereo output -----------------------------------------
-struct MasterOut final : ModuleDsp {
+struct OutputDsp final : ModuleDsp {
   StereoMeter meter;
+  StereoPeakMeter mixerMeter;
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
-    const float gain = rpdsp::dbToGain(a.p[0]);
+    const float gain = a.p[0] <= -60.f || a.p[3] > 0.5f ? 0.f : rpdsp::dbToGain(a.p[0]);
     const bool clip = a.p[1] > 0.5f;
+    const float gainL = gain * std::min(1.f, 1.f - a.p[2]);
+    const float gainR = gain * std::min(1.f, 1.f + a.p[2]);
     const float* r = rightIn(a);
     for (int n = 0; n < a.frames; ++n) {
-      float l = a.in[0][n] * gain, rr = r[n] * gain;
+      float l = a.in[0][n] * gainL, rr = r[n] * gainR;
+      mixerMeter.process(l, rr);
       if (clip) {
         l = rpdsp::softClip(l);
         rr = rpdsp::softClip(rr);
@@ -161,17 +165,17 @@ struct MasterOut final : ModuleDsp {
       a.out[1][n] = rr;
       meter.process(l, rr);
     }
-    meter.publish();
+    if (meter.publish()) mixerMeter.publish();
   }
   float readout(int i) const override { return meter.readout(i); }
+  StereoPeaks mixerPeaks(int channel) const override { return channel == 0 ? mixerMeter.peaks() : StereoPeaks{}; }
 };
 
 // --- io.final: stereo mixer and sound card output ------------------------------------
 struct FinalOut final : ModuleDsp {
   static constexpr int channels = Patch::kFinalChannels;
   StereoMeter meter;
-  std::array<float, channels> peaks{};
-  std::array<std::atomic<float>, channels> channelReadouts{};
+  std::array<StereoPeakMeter, channels> mixerMeters{};
 
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
@@ -187,14 +191,13 @@ struct FinalOut final : ModuleDsp {
       const float gainR = gain * std::min(1.f, 1.f + pan);
       const float* inL = a.in[2 * k];
       const float* inR = a.connected[2 * k + 1] ? a.in[2 * k + 1] : inL;
-      float peak = peaks[size_t(k)];
+      auto& channelMeter = mixerMeters[size_t(k)];
       for (int n = 0; n < a.frames; ++n) {
         const float left = inL[n] * gainL, right = inR[n] * gainR;
         l[n] += left;
         r[n] += right;
-        peak = std::max(peak, std::max(std::abs(left), std::abs(right)));
+        channelMeter.process(left, right);
       }
-      peaks[size_t(k)] = peak;
     }
     const float gain = rpdsp::dbToGain(a.p[3 * channels]);
     const bool clip = a.p[3 * channels + 1] > 0.5f;
@@ -209,16 +212,17 @@ struct FinalOut final : ModuleDsp {
       a.out[0][n] = l[n];
       a.out[1][n] = r[n];
     }
-    if (meter.publish()) {
-      for (int k = 0; k < channels; ++k)
-        channelReadouts[size_t(k)].store(peaks[size_t(k)], std::memory_order_relaxed);
-      peaks.fill(0.f);
-    }
+    if (meter.publish())
+      for (auto& channelMeter : mixerMeters) channelMeter.publish();
   }
   float readout(int i) const override {
     if (i < 0 || i >= 4 + channels) return 0.f;
     if (i < 4) return meter.readout(i);
-    return channelReadouts[size_t(i - 4)].load(std::memory_order_relaxed);
+    const auto peaks = mixerPeaks(i - 4);
+    return std::max(peaks.left, peaks.right);
+  }
+  StereoPeaks mixerPeaks(int channel) const override {
+    return channel >= 0 && channel < channels ? mixerMeters[size_t(channel)].peaks() : StereoPeaks{};
   }
 };
 
@@ -618,10 +622,13 @@ void registerEffects(std::vector<ModuleDef>& r) {
                            Out("m7", "M7", PortKind::Cv), Out("m8", "M8", PortKind::Cv)},
                           {PE("page", "Page", {"A (1-8)", "B (9-16)", "C (17-24)", "D (25-32)"}, 0)}));
   {
-    auto d = def<MasterOut>("io.out", "Output", IO, "RmsPeakMeter, softClip, dbToGain",
-                            "Metered stereo output. Feeds the sound card when the patch has no Final Output.",
+    auto d = def<OutputDsp>("io.out", "Output", IO, "RmsPeakMeter, softClip, dbToGain",
+                            "Stereo output with level, balance, mute, and metering.",
                             Rate::Global, stereoIn(), stereoOut(),
-                            {P("vol", "Volume", -60, 12, -3, Curve::Linear, "dB"), PT("clip", "Soft clip", true)});
+                            {P("vol", "Volume", -60, 12, -3, Curve::Linear, "dB"), PT("clip", "Soft clip", true),
+                             P("pan", "Pan", -1, 1, 0), PT("mute", "Mute")});
+    d.params[2].modulatable = false;
+    d.params[3].modulatable = false;
     d.readouts = 4;
     r.push_back(d);
   }

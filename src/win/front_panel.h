@@ -2,15 +2,16 @@
 // The front panel pages and the controls shared with focused Patch cards.
 //
 //   Play        sound, expression, modulation and effects controls for performing
+//   Presets     the preset catalog and each part's MIDI routing
 //   Intonation  the tuning, tonic, A4 and scale, shared with a linked Launchpad
 //   Launchpad   a Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI
 //   MIDI-CI     Alembic's responder, other MIDI-CI devices, and the traffic
 //   Patch       the module graph (drawn by AppWindow)
+//   Clip Player MIDI file transport (drawn by AppWindow)
 //
 // Knobs show modulation as a ring: the faint arc is the range the routes can
 // reach, the bright arc and dot are where the parameter is right now (the
-// focus voice). Right-click any knob to modulate it from a source; or pick a
-// source, press Assign and click knobs (drag on one sets the depth).
+// focus voice). In Play, select a source and touch a knob to assign it.
 //
 // Control thread only: it reads the engine's live views and edits the patch.
 
@@ -35,8 +36,7 @@ struct RemoteView;
 
 namespace alembic::win {
 
-// A parameter's value as the UI shows it: spec.format(), except a Note In's Voices, Glide and
-// Bend range read "Patch" at 0 (they follow the patch-wide setting).
+// Parameter readouts shared by the front panel and Patch inspector.
 std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value);
 
 struct FrontHost {
@@ -47,11 +47,13 @@ struct FrontHost {
   std::function<std::wstring(uint16_t)> sourceName;  // endpoint name for a Ump source
   // A Note In's Source selector (its MIDI input), drawn in `r` of its focused controls.
   std::function<void(const PatchModule&, ui::Rect)> noteInSource;
+  std::function<bool(int)> addPreset;
+  std::function<void()> savePreset;
 };
 
 class FrontPanel {
  public:
-  enum Page { Play, Intonation, Launchpad, Ci, PatchPage, PageCount };
+  enum Page { Play, Presets, Intonation, Launchpad, Ci, PatchPage, Clip, PageCount };
 
   FrontPanel(ui::Ui& ui, Instrument& inst, FrontHost host);
 
@@ -63,7 +65,7 @@ class FrontPanel {
   // Per frame, before any page: runs context-menu picks and samples the scopes.
   void beginFrame();
   void drawPageStrip(ui::Rect r);
-  void drawPage(ui::Rect r);  // every page but Patch
+  void drawPage(ui::Rect r);  // pages drawn by FrontPanel
   void drawMacros(ui::Rect r);
   float focusedControlsHeight(const ModuleDef& d, float width) const;
   void drawFocusedControls(const PatchModule& m, const ModuleDef& d, ui::Rect view, ui::Rect clip, float& scroll);
@@ -78,9 +80,14 @@ class FrontPanel {
     std::string key;  // "note:vel", "ctl:mod", "macro:12", "out:lfo1/out"
     std::wstring group, label;
   };
+  struct PlayLink {
+    PortRef from, to;
+    bool cable = false;
+    float depth = 0.f, effective = 0.f;
+  };
 
   Engine& engine();
-  const Patch& patch();
+  const Patch& patch() const;
 
   // Sources and routes.
   std::vector<Src> sources() const;
@@ -94,32 +101,52 @@ class FrontPanel {
   // engine().edit()). Note and controller sources come from that part.
   PortRef resolve(const std::string& key, bool forGlobal, const std::string& part);
   // The source's live value (0..1-ish), or NaN if it isn't in the patch.
-  float sourceValue(const std::string& key) const;
-  int addRoute(const std::string& key, const std::string& module, const std::string& param, float depth);
+  float sourceValue(const std::string& key, const std::string& part) const;
+  int addRoute(const std::string& key, const std::string& module, const std::string& param, float depth,
+               const std::string* sourcePart = nullptr);
   void removeRoutesFrom(const std::string& key);
   void armAssignment(const std::string& key);
   void showRoutes(const std::string& key);
 
   // Widgets.
   void paramKnob(const PatchModule& m, const ModuleDef& d, int index, float cx, float cy, float rad);
-  void drawKnobCell(const PatchModule& m, const ModuleDef& d, int index, ui::Rect cell, float centerY, float rad,
-                    bool focused = false);
+  void drawFocusedKnobCell(const PatchModule& m, const ModuleDef& d, int index, ui::Rect cell);
+  void drawEnvelopeKnobLabel(const ModuleDef& d, const ParamSpec& spec, ui::Rect cell, uint64_t wid, float value);
   void paramChoice(const PatchModule& m, const ModuleDef& d, int index, ui::Rect r, bool showToggleValue = false);
   void knobMenu(const PatchModule& m, const ModuleDef& d, int index, const ui::Rect& anchor);
-  float cardWidth(const ModuleDef& d) const;
-  float cardHeight(const PatchModule& m, const ModuleDef& d, bool scope) const;
-  void drawCard(const PatchModule& m, const ModuleDef& d, ui::Rect r, bool scope);
-  void drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, ui::Rect r);
+  void drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, ui::Rect r, bool play);
   void drawScope(const std::string& module, ui::Rect r, ui::Color c);
   void drawOutputs(const PatchModule& m, const ModuleDef& d, ui::Rect r);
-  void drawCards(ui::Rect r, const std::function<bool(const PatchModule&, const ModuleDef&)>& want, bool scopes,
-                 const wchar_t* empty, float& scroll, std::string_view first = {});
+  float drawMixerLevel(const PatchModule& m, const ModuleDef& d, int index, ui::Rect travel, ui::Color color);
 
-  // Pages.
+  // Play. Sources and route edits stay on the same surface as the knobs.
   void drawPlay(ui::Rect r);
-  void drawSound(ui::Rect r);
-  void drawRouting(ui::Rect r, bool expressionOnly);
-  void drawNoteReadout(ui::Rect r);
+  void drawPlayCards(ui::Rect r, bool effects, float& scroll);
+  float playCardHeight(const PatchModule& m, const ModuleDef& d, float width);
+  void drawPlayCard(const PatchModule& m, const ModuleDef& d, ui::Rect r);
+  void drawPlaySources(ui::Rect r);
+  void drawMixer(ui::Rect r, const std::vector<PatchMixerChannel>& channels);
+  void drawMixerStrip(ui::Rect r, const PatchMixerChannel* channel);
+  void drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int index, ui::Rect cell);
+  bool dragPlayRoute(uint64_t wid, ui::Rect hit, const PortRef& target, const ParamSpec& spec,
+                     std::vector<PlayLink>& links);
+  float playRouteDetailsHeight(const PatchModule& m) const;
+  void drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, ui::Rect r);
+  bool isPlayModule(const PatchModule& m, const ModuleDef& d, bool effects) const;
+  void selectPlayPart(const std::string& part);
+  std::wstring playPartLabel(const std::string& part) const;
+  std::wstring playTargetScope(const PatchModule& m, std::string_view parameter = {}) const;
+  void drawPlayAssignment(ui::Rect r);
+  bool playSourceMatches(const PortRef& from, const std::string& key) const;
+  std::wstring playSourceLabel(const PortRef& from) const;
+  std::vector<PlayLink> playLinks(const PortRef& target) const;
+  std::vector<PlayLink> playDestinations(const std::string& key) const;
+  void removePlayLink(const PlayLink& link);
+  void addPlayLfo();
+  void revealPlayTarget(const PortRef& target);
+
+  // Other views.
+  void drawPresets(ui::Rect r);
   void drawIntonation(ui::Rect r);
   void drawLaunchpad(ui::Rect r);
   void drawCi(ui::Rect r);
@@ -134,24 +161,26 @@ class FrontPanel {
   Instrument& inst;
   FrontHost host;
 
-  enum PlaySection { Sound, Expression, Modulation, Effects, PlaySectionCount };
-  void openPlaySection(PlaySection section);
-
-  struct RoutePanel {
-    std::string source;
-    float sourceScroll = 0, destinationScroll = 0;
-    bool revealSource = false;
-  };
-
   int page_ = Play;
-  PlaySection playSection_ = Sound;
-  bool showModRoutes_ = false;
+  int presetCategory_ = 0;  // 0 is the full catalog
+  int presetPreview_ = -1; // -1 shows the current patch and enables routing edits
+  float presetsCatalogScroll_ = 0, presetsDetailScroll_ = 0;
   int macroDisplayPage_ = -1;  // -1 follows the hardware bank
   uint64_t patchRevision_ = 0;
-  std::string soundPart_;      // empty shows all parts
-  std::array<float, PlaySectionCount> cardScroll_{};
-  float masterScroll_ = 0;
-  RoutePanel expressionRoutes_{"note:vel"}, modulationRoutes_;
+  std::string playPart_;
+  float playSourcesScroll_ = 0, playSoundScroll_ = 0, playFxScroll_ = 0;
+  float mixerScroll_ = 0.f;
+  struct MixerMeterView {
+    StereoPeaks peak;
+    std::array<double, 2> clipUntil{};
+    double seen = 0;
+  };
+  std::map<uint64_t, MixerMeterView> mixerMeters_;
+  std::array<bool, 3> playShowAllSources_{};
+  std::string playRevealModule_, playRevealSource_, playSourceDetails_;
+  PortRef playDetails_, playEditSource_, playDragSource_, playDragTarget_;
+  float playDragDepth_ = 0;
+
   std::string armed_;           // source key for Assign
   std::string assignDrag_;      // module/param being depth-dragged while armed
   int assignRoute_ = -1;
@@ -169,6 +198,12 @@ class FrontPanel {
     int seen = 0;
   };
   std::map<std::string, History> history_;
+
+  struct EnvelopePreview {
+    std::array<float, 4> stages;
+    double lastDrawn;
+  };
+  std::map<std::string, EnvelopePreview> envelopePreviews_;
 
   // Devices.
   uint32_t deviceMuid_ = 0;     // Launchpad page selection (0 = first Launchpad)

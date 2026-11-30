@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "core/stereo_peaks.h"
+
 namespace alembic {
 
 inline constexpr int kBlock = 32;
@@ -125,6 +127,8 @@ class ModuleDsp {
   virtual void process(ProcessArgs& a) = 0;
   // Optional readout for the UI (meters, tuner). Written on the audio thread, read anywhere.
   virtual float readout(int /*index*/) const { return 0; }
+  // Stereo peak after the channel controls, before any output soft clipping.
+  virtual StereoPeaks mixerPeaks(int /*channel*/) const { return {}; }
 };
 
 struct ModuleDef {

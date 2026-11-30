@@ -19,15 +19,23 @@ namespace {
 
 constexpr float kPi = 3.14159265f;
 constexpr float kA0 = kPi * 0.75f, kA1 = kPi * 2.25f;  // knob sweep
-constexpr float kCell = 66.f, kCellH = 74.f, kKnobR = 17.f;
-constexpr float kCardHead = 30.f, kCardGap = 12.f, kPlotH = 56.f;
+constexpr float kPlayCardHead = 38.f, kPlayCardPad = 10.f, kPlayCardGap = 8.f;
+constexpr float kPlayKnobW = 66.f, kPlayKnobH = 83.f;
+constexpr float kPlayChoiceW = 140.f, kPlayChoiceH = 24.f, kPlayChoiceGap = 5.f;
+constexpr float kPlayPlotH = 42.f;
+constexpr float kEnvelopePlayPlotH = 110.f, kEnvelopeFocusPlotH = 124.f;
+constexpr float kEnvelopeKnobW = 50.f, kEnvelopeKnobH = 50.f;
+constexpr float kEnvelopeKnobRadius = 13.f, kEnvelopeKnobY = 19.f;
 
-constexpr const wchar_t* kPageNames[] = {L"Play", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch"};
-constexpr const wchar_t* kPageHints[] = {L"Performance controls and MIDI transport (F2)",
+constexpr const wchar_t* kPageNames[] = {L"Play", L"Presets", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch",
+                                       L"Clip Player"};
+constexpr const wchar_t* kPageHints[] = {L"Performance controls (F2)",
+                                       L"Browse presets and edit MIDI routing (F11)",
                                        L"Tuning, scales and pitch intervals (F6)",
                                        L"Scale and pad settings over MIDI-CI (F7)",
                                        L"MIDI-CI responder, devices and traffic (F8)",
-                                       L"Edit modules and connections on the canvas (F9)"};
+                                       L"Edit modules and connections on the canvas (F9)",
+                                       L"Open, play and record MIDI files (F10)"};
 
 std::wstring W(const std::string& s) { return widen(s); }
 
@@ -72,22 +80,11 @@ std::wstring memberHint(const std::string& member) {
 
 const wchar_t* kNoteNames[] = {L"C", L"C#", L"D", L"D#", L"E", L"F", L"F#", L"G", L"G#", L"A", L"A#", L"B"};
 
-bool isEnvelope(const ModuleDef& d) { return d.category == "Envelopes" && d.type != "env.follow"; }
+bool isEnvelope(const ModuleDef& d) { return d.category == "Envelopes"; }
 
-// The keys of an envelope's stages, if it has them.
-struct EnvKeys {
-  int a = -1, d = -1, s = -1, r = -1;
-};
-EnvKeys envKeys(const ModuleDef& d) {
-  EnvKeys k;
-  for (size_t i = 0; i < d.params.size(); ++i) {
-    const std::string& key = d.params[i].key;
-    if (k.a < 0 && (key == "a" || key.rfind("att", 0) == 0)) k.a = int(i);
-    if (k.d < 0 && (key == "d" || key.rfind("dec", 0) == 0)) k.d = int(i);
-    if (k.s < 0 && (key == "s" || key.rfind("sus", 0) == 0)) k.s = int(i);
-    if (k.r < 0 && (key == "r" || key.rfind("rel", 0) == 0)) k.r = int(i);
-  }
-  return k;
+uint64_t paramKnobId(const PatchModule& m, const ParamSpec& spec, bool play) {
+  const std::string key = m.id + "/" + spec.key;
+  return play ? id("play-knob", hs(key)) : id(key, 7);
 }
 
 Color kindColor(PortKind k) {
@@ -108,27 +105,29 @@ bool hasSourceChoice(const ModuleDef& d) { return d.type == "io.note"; }
 constexpr float kFocusInsetX = 9.f, kFocusInsetY = 8.f, kFocusRail = 8.f;
 constexpr float kFocusHeader = 21.f, kFocusKnobW = 76.f, kFocusKnobH = 77.f;
 constexpr float kFocusChoiceW = 146.f, kFocusChoiceH = 25.f, kFocusGap = 6.f;
-constexpr float kFocusPlotH = 44.f;
 
 struct FocusedControlsLayout {
   int knobCols, choiceCols;
-  float knobsH, choicesH, plotH;
+  float knobRowH, knobsH, choicesH, plotH;
 
-  float contentHeight() const { return knobsH + choicesH + plotH; }
+  float plotSpace() const { return plotH > 0 ? plotH + kFocusGap : 0.f; }
+  float contentHeight() const { return plotSpace() + knobsH + choicesH; }
 };
 
 FocusedControlsLayout focusedLayout(const ModuleDef& d, float width) {
   const float available = std::max(0.f, width - 2 * kFocusInsetX - kFocusRail);
+  const bool envelope = isEnvelope(d);
+  const float knobW = envelope ? kEnvelopeKnobW : kFocusKnobW;
+  const float knobRowH = envelope ? kEnvelopeKnobH : kFocusKnobH;
   int knobs = 0, choices = hasSourceChoice(d) ? 1 : 0;
   for (const auto& s : d.params) (knobParam(s) ? knobs : choices) += 1;
-  const int knobCols = std::clamp(int(available / kFocusKnobW), 1, std::clamp(knobs, 1, 5));
+  const int knobCols = std::clamp(int(available / knobW), 1, std::clamp(knobs, 1, 5));
   const int choiceCols = std::clamp(int((available + kFocusGap) / (kFocusChoiceW + kFocusGap)), 1,
                                     std::clamp(choices, 1, 3));
   const int choiceRows = (choices + choiceCols - 1) / choiceCols;
-  const float knobsH = float((knobs + knobCols - 1) / knobCols) * kFocusKnobH + (knobs && choices ? kFocusGap : 0.f);
+  const float knobsH = float((knobs + knobCols - 1) / knobCols) * knobRowH + (knobs && choices ? kFocusGap : 0.f);
   const float choicesH = float(choiceRows) * (kFocusChoiceH + kFocusGap);
-  const float plotH = isEnvelope(d) ? kFocusPlotH + kFocusGap : 0.f;
-  return {knobCols, choiceCols, knobsH, choicesH, plotH};
+  return {knobCols, choiceCols, knobRowH, knobsH, choicesH, envelope ? kEnvelopeFocusPlotH : 0.f};
 }
 
 const PortSpec* endpointSpec(const ModuleDef* d, const std::string& key, bool input) {
@@ -153,7 +152,7 @@ float routeGain(const Patch& p, const ModRoute& route) {
 }
 
 bool isModulator(const ModuleDef& d) {
-  return d.category == "Modulation" || d.category == "Sequencing" || d.type == "env.follow";
+  return d.category == "Modulation" || d.category == "Sequencing";
 }
 
 bool isEffect(const ModuleDef& d) {
@@ -163,6 +162,14 @@ bool isEffect(const ModuleDef& d) {
 
 bool isExpressionSource(const std::string& key) {
   return key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0;
+}
+
+Color sourceColor(const std::string& key) {
+  if (key == "note:press") return th::mod;
+  if (key == "note:vel") return th::ok;
+  if (key == "ctl:mod") return th::glass;
+  constexpr Color colors[] = {th::mod, th::glass, th::ok, th::copper, th::ci, th::warn};
+  return colors[hs(key) % std::size(colors)];
 }
 
 void scrollArea(Ui& ui, Rect r, float contentH, float& scroll) {
@@ -197,17 +204,21 @@ std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value) {
   if (d.type == "io.note" && (spec.key == "voices" || spec.key == "glide" || spec.key == "bend") &&
       spec.clampValue(value) <= 0.f)
     return L"Patch";
+  if (isEnvelope(d)) {
+    if (spec.unit == "s")
+      return value < 1.f ? fmt(L"%.4g ms", double(value) * 1000.0) : fmt(L"%.4g s", value);
+    if (spec.unit == "ms") return fmt(L"%.4g ms", value);
+  }
   return W(spec.format(value));
 }
 
 // ------------------------------------------------------------------ pages
 bool FrontPanel::setPageFromName(const std::wstring& name) {
-  if (_wcsicmp(name.c_str(), L"expression") == 0) openPlaySection(Expression);
-  else if (_wcsicmp(name.c_str(), L"mod") == 0 || _wcsicmp(name.c_str(), L"modulation") == 0)
-    openPlaySection(Modulation);
-  else if (_wcsicmp(name.c_str(), L"fx") == 0 || _wcsicmp(name.c_str(), L"effects") == 0) openPlaySection(Effects);
-  else if (_wcsicmp(name.c_str(), L"clip") == 0 || _wcsicmp(name.c_str(), L"clip player") == 0) openPlaySection(Sound);
+  if (_wcsicmp(name.c_str(), L"clip") == 0) setPage(Clip);
   else if (_wcsicmp(name.c_str(), L"ci") == 0) setPage(Ci);
+  else if (_wcsicmp(name.c_str(), L"expression") == 0 || _wcsicmp(name.c_str(), L"mod") == 0 ||
+           _wcsicmp(name.c_str(), L"modulation") == 0 || _wcsicmp(name.c_str(), L"fx") == 0 ||
+           _wcsicmp(name.c_str(), L"effects") == 0) setPage(Play);
   else {
     for (int p = 0; p < PageCount; ++p) {
       if (_wcsicmp(name.c_str(), kPageNames[p]) != 0) continue;
@@ -221,14 +232,13 @@ bool FrontPanel::setPageFromName(const std::wstring& name) {
 
 bool FrontPanel::handlePageShortcut(WPARAM key) {
   switch (key) {
-    case VK_F2: case VK_F10: openPlaySection(Sound); break;
-    case VK_F3: openPlaySection(Expression); break;
-    case VK_F4: openPlaySection(Modulation); break;
-    case VK_F5: openPlaySection(Effects); break;
+    case VK_F2: case VK_F3: case VK_F4: case VK_F5: setPage(Play); break;
     case VK_F6: setPage(Intonation); break;
     case VK_F7: setPage(Launchpad); break;
     case VK_F8: setPage(Ci); break;
     case VK_F9: setPage(PatchPage); break;
+    case VK_F10: setPage(Clip); break;
+    case VK_F11: setPage(Presets); break;
     default: return false;
   }
   return true;
@@ -237,40 +247,37 @@ bool FrontPanel::handlePageShortcut(WPARAM key) {
 FrontPanel::FrontPanel(Ui& u, Instrument& i, FrontHost h) : ui(u), gfx(u.g()), inst(i), host(std::move(h)) {}
 
 Engine& FrontPanel::engine() { return inst.engine(); }
-const Patch& FrontPanel::patch() { return inst.engine().patch(); }
+const Patch& FrontPanel::patch() const { return inst.engine().patch(); }
 
 void FrontPanel::setPage(int p) {
-  if (p < 0 || p >= PageCount) return;
+  if (p < 0 || p >= PageCount || page_ == p) return;
+  ui.dismissPopup();
+  if (page_ == Play || p == Play) escape();
+  if (p == Presets) {
+    presetPreview_ = -1;
+    presetsDetailScroll_ = 0.f;
+  }
   page_ = p;
 }
 
-void FrontPanel::openPlaySection(PlaySection section) {
-  page_ = Play;
-  playSection_ = section;
-}
-
 void FrontPanel::armAssignment(const std::string& key) {
+  if (page_ != PatchPage) setPage(Play);
+  playEditSource_ = {};
   armed_ = key;
-  if (page_ != PatchPage && (page_ != Play || playSection_ == Expression ||
-                             (playSection_ == Modulation && showModRoutes_)))
-    openPlaySection(Sound);
-  host.say(L"Click a knob to assign " + sourceLabel(key) + L". Drag for depth or press Esc to finish.", 5);
+  playRevealSource_ = key;
 }
 
 void FrontPanel::showRoutes(const std::string& key) {
-  const bool expression = isExpressionSource(key);
-  RoutePanel& routes = expression ? expressionRoutes_ : modulationRoutes_;
-  routes.source = key;
-  routes.destinationScroll = 0;
-  routes.revealSource = true;
-  if (!expression) showModRoutes_ = true;
-  openPlaySection(expression ? Expression : Modulation);
+  setPage(Play);
+  playSourceDetails_ = playRevealSource_ = key;
 }
 
 bool FrontPanel::escape() {
-  if (armed_.empty()) return false;
+  const bool active = !armed_.empty() || !playEditSource_.module.empty();
   armed_.clear();
-  return true;
+  playEditSource_ = playDragSource_ = playDragTarget_ = {};
+  assignRoute_ = -1;
+  return active;
 }
 
 void FrontPanel::beginFrame() {
@@ -278,13 +285,18 @@ void FrontPanel::beginFrame() {
   if (revision != patchRevision_) {
     patchRevision_ = revision;
     ui.dismissPopup();  // Part and destination choices belong to the previous patch.
-    soundPart_.clear();
-    cardScroll_.fill(0);
-    masterScroll_ = 0;
-    expressionRoutes_.destinationScroll = modulationRoutes_.destinationScroll = 0;
+    if (presetPreview_ < 0) presetsDetailScroll_ = 0.f;
+    mixerScroll_ = 0.f;
+    mixerMeters_.clear();
+    selectPlayPart({});
+    playRevealSource_.clear();
+    playRevealModule_.clear();
     history_.clear();
-    assignRoute_ = -1;
-    if (armed_.rfind("out:", 0) == 0) armed_.clear();
+    envelopePreviews_.clear();
+  }
+  for (auto it = envelopePreviews_.begin(); it != envelopePreviews_.end();) {
+    // A graph that has scrolled away should reopen at the current values.
+    it = ui.time - it->second.lastDrawn > 0.25 ? envelopePreviews_.erase(it) : std::next(it);
   }
   if (menuOwner_) {
     const int r = ui.menuResult(menuOwner_);
@@ -338,8 +350,7 @@ void FrontPanel::drawPageStrip(Rect r) {
     if (ui.clickedOn(wid)) setPage(p);
     if (hov) ui.tooltip(kPageHints[p]);
   }
-  // Assignment stays available when moving between control groups and Patch.
-  if (!armed_.empty()) {
+  if (page_ == PatchPage && !armed_.empty()) {
     Rect a = cutRight(row, std::min(460.f, row.w));
     gfx.fillRound(a, 4, alpha(th::mod, 0.18f));
     gfx.strokeRound(a, 4, th::mod);
@@ -347,7 +358,7 @@ void FrontPanel::drawPageStrip(Rect r) {
     const Rect done = cutRight(a, 54, 8);
     gfx.text(L"Assigning " + sourceLabel(armed_) + L"  ·  Click a knob or drag for depth", a.inset(6, 0), Font::Small,
              th::text);
-    if (ui.button(id("disarm"), done, L"Done", true)) armed_.clear();
+    if (ui.button(id("disarm"), done, L"Done", true)) escape();
   }
 }
 
@@ -355,6 +366,7 @@ void FrontPanel::drawPage(Rect r) {
   gfx.fill(r, th::bg);
   switch (page_) {
     case Play: drawPlay(r); break;
+    case Presets: drawPresets(r); break;
     case Intonation: drawIntonation(r); break;
     case Launchpad: drawLaunchpad(r); break;
     case Ci: drawCi(r); break;
@@ -363,88 +375,48 @@ void FrontPanel::drawPage(Rect r) {
 }
 
 void FrontPanel::drawPlay(Rect r) {
-  static const std::vector<std::wstring> sections = {L"Sound", L"Expression", L"Modulation", L"Effects"};
-  static const wchar_t* shortcuts[] = {L"Sound controls (F2)", L"Map notes and controllers (F3)",
-                                      L"Modulators and their routes (F4)", L"Effects, mixer and output (F5)"};
-  Rect row = cutTop(r, 40).inset(14, 4);
-  const uint64_t sectionsId = id("play-sections");
-  const int pick = ui.segmented(sectionsId, cutLeft(row, 440, 12), sections, playSection_);
-  if (pick >= 0) playSection_ = PlaySection(pick);
-  for (int i = 0; i < PlaySectionCount; ++i)
-    if (ui.isHot(sectionsId ^ uint64_t(0x1000 + i))) ui.tooltip(shortcuts[i]);
+  r = r.inset(14, 10);
+  Rect bar = cutTop(r, 38, 10);
+  ui.panelBox(bar);
+  bar = bar.inset(10, 5);
+  const Rect assignment = cutRight(bar, std::clamp(bar.w * 0.37f, 270.f, 520.f), 12);
 
-  switch (playSection_) {
-    case Sound: {
-      const auto parts = patch().partLayout();
-      if (parts[1].noteIn) {
-        std::vector<std::wstring> labels{L"All parts"};
-        int selected = 0;
-        for (const auto& part : parts) {
-          if (!part.noteIn) break;
-          if (part.noteIn->id == soundPart_) selected = int(labels.size());
-          const std::wstring channel = part.channel ? L"Ch " + std::to_wstring(part.channel) : L"All channels";
-          labels.push_back(W(part.noteIn->id) + L" · " + channel);
-        }
-        if (selected == 0) soundPart_.clear();
-        const int part = ui.dropdown(id("play-part"), cutRight(row, 196), labels[size_t(selected)], labels, selected);
-        if (part >= 0 && size_t(part) < labels.size()) {
-          soundPart_ = part ? parts[size_t(part - 1)].noteIn->id : std::string();
-          cardScroll_[Sound] = 0;
-        }
-      } else {
-        soundPart_.clear();
-      }
-      drawSound(r);
-      break;
+  const std::vector<std::string> parts = patch().noteIns();
+  if ((!parts.empty() && std::find(parts.begin(), parts.end(), playPart_) == parts.end()) ||
+      (parts.empty() && !playPart_.empty()))
+    selectPlayPart({});
+  if (parts.size() > 1) {
+    gfx.text(L"Part", cutLeft(bar, 32, 5), Font::Label, th::dim);
+    for (size_t i = 0; i < parts.size(); ++i) {
+      const std::string& part = parts[i];
+      const uint64_t button = id("play-part", hs(part));
+      const bool selected = playPart_ == part;
+      if (ui.button(button, cutLeft(bar, 28, 4), std::to_wstring(i + 1), selected) && !selected) selectPlayPart(part);
+      if (ui.isHot(button)) ui.tooltip(playPartLabel(part));
     }
-    case Expression: {
-      Rect body = r.inset(14, 8);
-      drawNoteReadout(cutTop(body, 36, 8));
-      drawRouting(body, true);
-      break;
-    }
-    case Modulation: {
-      static const std::vector<std::wstring> controls = {L"Modulators", L"Routes"};
-      const int mode = ui.segmented(id("mod-controls"), cutRight(row, 212), controls, showModRoutes_ ? 1 : 0);
-      if (mode >= 0) showModRoutes_ = mode == 1;
-      if (showModRoutes_) {
-        drawRouting(r.inset(14, 8), false);
-      } else {
-        drawCards(r, [](const PatchModule&, const ModuleDef& d) { return isModulator(d); }, true,
-                  L"No modulators yet. Right-click a knob and choose New LFO.", cardScroll_[Modulation]);
-      }
-      break;
-    }
-    case Effects: {
-      const PatchModule* output = patch().finalOutput();
-      const ModuleDef* mixer = output ? findModule(output->type) : nullptr;
-      if (mixer) {
-        const std::string masterId = output->id;
-        const Rect master = cutLeft(r, cardWidth(*mixer) + 24);
-        drawCards(master, [&](const PatchModule& m, const ModuleDef&) { return m.id == masterId; }, false,
-                  L"", masterScroll_);
-        drawCards(r, [&](const PatchModule& m, const ModuleDef& d) { return m.id != masterId && isEffect(d); }, false,
-                  L"No other effects or output modules in this patch.", cardScroll_[Effects]);
-      } else {
-        const auto& modules = patch().modules;
-        const auto found = std::find_if(modules.begin(), modules.end(), [](const PatchModule& m) { return m.type == "io.out"; });
-        const std::string_view first = found != modules.end() ? std::string_view(found->id) : std::string_view();
-        drawCards(r, [](const PatchModule&, const ModuleDef& d) { return isEffect(d); }, false,
-                  L"No effects or output modules in this patch.", cardScroll_[Effects], first);
-      }
-      break;
-    }
-    default: break;
+    cutLeft(bar, 7);
   }
-}
+  const std::string scope = parts.size() == 1 ? parts.front() : playPart_;
+  gfx.text(playPartLabel(scope), bar, Font::Label, th::text);
+  drawPlayAssignment(assignment);
 
-void FrontPanel::drawSound(Rect r) {
-  drawCards(r,
-            [this](const PatchModule& m, const ModuleDef& d) {
-              const bool sound = d.type == "io.voice" || (d.category != "I/O" && !isEffect(d) && !isModulator(d));
-              return sound && (soundPart_.empty() || patch().partOf(m) == soundPart_);
-            },
-            false, L"No sound modules here. Load a preset or add a module in Patch.", cardScroll_[Sound]);
+  const auto channels = patch().mixerChannels();
+  const float mixerW = std::min(20.f + 84.f * float(channels.size() + 1), r.w * 0.50f);
+  const Rect mixer = cutRight(r, mixerW, 12);
+  const float sourceW = std::clamp(r.w * 0.185f, 132.f, 238.f);
+  const float fxW = std::clamp(r.w * 0.276f, 160.f, 400.f);
+  Rect sources = cutLeft(r, sourceW, 12);
+  Rect fx = cutRight(r, fxW, 12);
+  Rect sound = r;
+  auto startColumn = [this](Rect column, const wchar_t* title, Color accent) {
+    ui.panelBox(column, title, accent);
+    cutTop(column, 30);
+    return column;
+  };
+  drawPlaySources(startColumn(sources, L"SOURCES", th::mod));
+  drawPlayCards(startColumn(sound, L"SOUND", th::copper), false, playSoundScroll_);
+  drawPlayCards(startColumn(fx, L"FX", th::glass), true, playFxScroll_);
+  drawMixer(mixer, channels);
 }
 
 void FrontPanel::section(Rect& body, std::wstring_view title) {
@@ -571,24 +543,30 @@ PortRef FrontPanel::resolve(const std::string& key, bool forGlobal, const std::s
   return {};
 }
 
-float FrontPanel::sourceValue(const std::string& key) const {
-  const Patch& p = inst.engine().patch();
-  // A note or controller source shows the first part's value when several parts have one.
-  const bool perPart = key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0;
-  const std::vector<std::string> ins = perPart ? p.noteIns() : std::vector<std::string>{};
-  for (int pass = ins.empty() ? 1 : 0; pass < 2; ++pass)
-    for (const auto& m : p.modules) {
-      if (pass == 0 && p.partOf(m) != ins.front()) continue;
-      const ModuleDef* d = findModule(m.type);
-      if (!d) continue;
-      for (int o = 0; o < int(d->outputs.size()); ++o)
-        if (keyOf({m.id, d->outputs[size_t(o)].key}) == key) return inst.engine().outputMean(m.id, o);
-    }
+float FrontPanel::sourceValue(const std::string& key, const std::string& part) const {
   if (key.rfind("macro:", 0) == 0) return inst.engine().macro(std::atoi(key.c_str() + 6));
+  const auto read = [&](const PatchModule& m, const std::string& port) {
+    const ModuleDef* d = findModule(m.type);
+    const int out = d ? d->outputIndex(port) : -1;
+    return out < 0 ? std::numeric_limits<float>::quiet_NaN() : inst.engine().outputMean(m.id, out);
+  };
+  const Patch& p = patch();
+  if (isExpressionSource(key)) {
+    const char* type = key.rfind("note:", 0) == 0 ? "io.note" : "io.controls";
+    const std::string port = key.substr(key.find(':') + 1);
+    for (const auto& m : p.modules)
+      if (m.type == type && p.partOf(m) == part) {
+        const float v = read(m, port);
+        if (std::isfinite(v)) return v;
+      }
+  } else if (const size_t slash = key.find('/', 4); slash != std::string::npos) {
+    if (const auto* m = p.find(key.substr(4, slash - 4))) return read(*m, key.substr(slash + 1));
+  }
   return std::numeric_limits<float>::quiet_NaN();
 }
 
-int FrontPanel::addRoute(const std::string& key, const std::string& module, const std::string& param, float depth) {
+int FrontPanel::addRoute(const std::string& key, const std::string& module, const std::string& param, float depth,
+                         const std::string* sourcePart) {
   Patch& p = engine().edit();
   const PatchModule* dst = p.find(module);
   if (!dst) return -1;
@@ -596,7 +574,7 @@ int FrontPanel::addRoute(const std::string& key, const std::string& module, cons
   const int pi = dd ? dd->paramIndex(param) : -1;
   if (pi < 0 || !dd->params[size_t(pi)].modulatable) return -1;  // sanitize() would drop it
   const bool global = p.rateOf(*dst) == Rate::Global;
-  const std::string part = p.partOf(*dst);  // before resolve(): it may add modules under dst
+  const std::string part = sourcePart ? *sourcePart : p.partOf(*dst);
   const PortRef from = resolve(key, global, part);
   if (from.module.empty()) return -1;
   for (size_t i = 0; i < p.mods.size(); ++i)
@@ -619,7 +597,8 @@ void FrontPanel::removeRoutesFrom(const std::string& key) {
 void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, float cx, float cy, float rad) {
   const ParamSpec& spec = d.params[size_t(index)];
   const std::string mid = m.id;
-  const uint64_t wid = id(mid + "/" + spec.key, 7);
+  const uint64_t wid = paramKnobId(m, spec, false);
+  const bool envelope = isEnvelope(d);
   const Patch& p = patch();
 
   // Both direct cables and depth-controlled routes can modulate this parameter.
@@ -688,7 +667,10 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
     return;
   }
 
-  if (ui.knob(wid, cx, cy, rad, norm, spec.toNorm(spec.def), th::glass)) inst.setParam(mid, spec.key, spec.fromNorm(norm));
+  const Color color = envelope ? th::category(d.category) : th::glass;
+  const auto drag = envelope ? KnobDrag::Envelope : KnobDrag::Standard;
+  if (ui.knob(wid, cx, cy, rad, norm, spec.toNorm(spec.def), color, false, true, drag))
+    inst.setParam(mid, spec.key, spec.fromNorm(norm));
 
   // Modulation ring.
   if (routes > 0) {
@@ -706,6 +688,7 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
 
   if (ui.isHot(wid)) {
     std::wstring tip = W(spec.name) + L": " + paramText(d, spec, value);
+    if (envelope) tip += L"  ·  Shift-drag for fine";
     if (routes) tip += L"  ·  " + std::to_wstring(routes) + (routes == 1 ? L" route" : L" routes");
     if (spec.modulatable) tip += L"  ·  right-click to modulate";
     ui.tooltip(tip);
@@ -713,15 +696,32 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
   }
 }
 
-void FrontPanel::drawKnobCell(const PatchModule& m, const ModuleDef& d, int index, Rect cell, float centerY, float rad,
-                              bool focused) {
+void FrontPanel::drawFocusedKnobCell(const PatchModule& m, const ModuleDef& d, int index, Rect cell) {
   const ParamSpec& spec = d.params[size_t(index)];
-  paramKnob(m, d, index, cell.cx(), centerY, rad);
-  const float labelOffset = focused ? 27.f : 24.f, valueOffset = focused ? 40.f : 36.f;
-  gfx.text(W(spec.name), Rect{cell.x, centerY + labelOffset, cell.w, 13}, focused ? Font::Small : Font::Tiny,
-           focused ? th::text : th::dim, HA::C);
-  gfx.text(paramText(d, spec, engine().param(m.id, spec.key)), Rect{cell.x, centerY + valueOffset, cell.w, 12},
-           focused ? Font::MonoSmall : Font::Tiny, focused ? th::dim : th::faint, HA::C);
+  const bool envelope = isEnvelope(d);
+  const bool level = (d.type == "io.out" || d.type == "io.final") && spec.unit == "dB";
+  float value;
+  if (level) {
+    value = drawMixerLevel(m, d, index, {cell.cx() - 21.f, cell.y + 10.f, 42.f, 31.f}, th::glass);
+  } else {
+    paramKnob(m, d, index, cell.cx(), cell.y + (envelope ? kEnvelopeKnobY : 25.f),
+              envelope ? kEnvelopeKnobRadius : 20.f);
+    value = engine().param(m.id, spec.key);
+  }
+  if (envelope) {
+    drawEnvelopeKnobLabel(d, spec, cell, paramKnobId(m, spec, false), value);
+  } else {
+    gfx.text(W(spec.name), Rect{cell.x, cell.y + 52, cell.w, 13}, Font::Small, th::text, HA::C);
+    gfx.text(paramText(d, spec, value), Rect{cell.x, cell.y + 65, cell.w, 12}, Font::MonoSmall, th::dim, HA::C);
+  }
+}
+
+void FrontPanel::drawEnvelopeKnobLabel(const ModuleDef& d, const ParamSpec& spec, Rect cell, uint64_t wid, float value) {
+  const bool showValue = ui.isActive(wid) || ui.isHot(wid);
+  const std::wstring label = showValue ? paramText(d, spec, value) :
+      spec.key == "velAmt" ? L"Vel Amt" : spec.key == "thresh" ? L"Threshold" : W(spec.name);
+  gfx.text(label, Rect{cell.x, cell.y + 36.f, cell.w, 12.f}, showValue ? Font::MonoSmall : Font::Small,
+           showValue ? th::text : th::dim, HA::C);
 }
 
 void FrontPanel::paramChoice(const PatchModule& m, const ModuleDef& d, int index, Rect r, bool showToggleValue) {
@@ -803,7 +803,7 @@ void FrontPanel::knobMenu(const PatchModule& m, const ModuleDef& d, int index, c
       e.enableModRouteAmounts(e.mods.back());
     }
     inst.commitEdit();
-    host.say(L"Added " + W(lfo.id) + L" to " + W(mid) + L" " + W(key) + L". Adjust it under Modulation in Play.", 4);
+    host.say(L"Added " + W(lfo.id) + L" to " + W(mid) + L" " + W(key) + L". Adjust it in Play.", 4);
   });
   add(L"Reset to default", [this, mid, key, def = spec.def] { inst.setParam(mid, key, def); });
   add(L"Show in the patch", [this, mid] {
@@ -815,24 +815,48 @@ void FrontPanel::knobMenu(const PatchModule& m, const ModuleDef& d, int index, c
 }
 
 // ------------------------------------------------------------------ cards
-float FrontPanel::cardWidth(const ModuleDef& d) const {
-  int knobs = 0;
-  for (const auto& s : d.params) knobs += knobParam(s) ? 1 : 0;
-  const int cols = std::clamp(knobs, 3, 5);
-  return 20.f + float(cols) * kCell;
+namespace {
+
+struct PlayCardLayout {
+  int knobCols, choiceCols;
+  float knobRowH, knobsH, choicesH, plotH;
+
+  float plotSpace() const { return plotH > 0 ? plotH + 6.f : 0.f; }
+};
+
+PlayCardLayout playCardLayout(const ModuleDef& d, float width) {
+  const float available = width - 2 * kPlayCardPad;
+  const bool envelope = isEnvelope(d);
+  const float knobW = envelope ? kEnvelopeKnobW : kPlayKnobW;
+  const float knobRowH = envelope ? kEnvelopeKnobH + 16.f : kPlayKnobH;  // Play also fits route chips.
+  const int knobs = int(std::count_if(d.params.begin(), d.params.end(), knobParam));
+  const int choices = int(d.params.size()) - knobs;
+  const int knobCols = std::clamp(int(available / knobW), 1, std::max(knobs, 1));
+  const int choiceCols = std::clamp(int((available + kPlayChoiceGap) / (kPlayChoiceW + kPlayChoiceGap)), 1,
+                                    std::max(choices, 1));
+  const int knobRows = (knobs + knobCols - 1) / knobCols;
+  const int choiceRows = (choices + choiceCols - 1) / choiceCols;
+  const float plotH = envelope ? kEnvelopePlayPlotH : isModulator(d) ? kPlayPlotH : 0.f;
+  return {knobCols, choiceCols, knobRowH, float(knobRows) * knobRowH,
+          float(choiceRows) * (kPlayChoiceH + kPlayChoiceGap), plotH};
 }
 
-float FrontPanel::cardHeight(const PatchModule&, const ModuleDef& d, bool scope) const {
-  int knobs = 0, choices = 0;
-  for (const auto& s : d.params) (knobParam(s) ? knobs : choices) += 1;
-  int knobs2 = 0;
-  for (const auto& s : d.params) knobs2 += knobParam(s) ? 1 : 0;
-  const int cols = std::clamp(knobs2, 3, 5);
-  const int rows = (knobs + cols - 1) / cols;
-  float h = kCardHead + 6 + float(rows) * kCellH + float(choices) * 28.f + 8;
-  if (scope || isEnvelope(d)) h += kPlotH + 8;
-  if (d.params.empty()) h += 24;
-  return h;
+int playKnobRow(const ModuleDef& d, std::string_view key, int columns) {
+  int knob = 0;
+  for (const auto& spec : d.params) {
+    if (!knobParam(spec)) continue;
+    if (spec.key == key) return knob / columns;
+    ++knob;
+  }
+  return -1;
+}
+
+}  // namespace
+
+float FrontPanel::playCardHeight(const PatchModule& m, const ModuleDef& d, float width) {
+  const auto layout = playCardLayout(d, width);
+  return kPlayCardHead + kPlayCardPad + layout.knobsH + layout.choicesH + layout.plotSpace() +
+         (d.params.empty() ? 20.f : 0.f) + playRouteDetailsHeight(m);
 }
 
 void FrontPanel::drawOutputs(const PatchModule& m, const ModuleDef& d, Rect r) {
@@ -852,35 +876,103 @@ void FrontPanel::drawOutputs(const PatchModule& m, const ModuleDef& d, Rect r) {
   }
 }
 
-void FrontPanel::drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, Rect r) {
-  const EnvKeys k = envKeys(d);
-  gfx.fillRound(r, 4, th::inset);
-  if (k.a < 0 || (k.d < 0 && k.r < 0)) {
-    drawScope(m.id, r, th::category(d.category));
+void FrontPanel::drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, Rect r, bool play) {
+  const Color color = th::category(d.category);
+  const std::array<int, 4> params{d.paramIndex("a"), d.paramIndex("d"), d.paramIndex("s"), d.paramIndex("r")};
+  if (params[0] < 0 || params[1] < 0) {
+    drawScope(m.id, r, color);
     return;
   }
-  auto val = [&](int i, float def) { return i >= 0 ? engine().param(m.id, d.params[size_t(i)].key) : def; };
-  // Times on a soft (sqrt) scale so short and long stages both read.
-  const float a = std::sqrt(std::max(0.f, val(k.a, 0.01f))), dd = std::sqrt(std::max(0.f, val(k.d, 0.f)));
-  const float rr = std::sqrt(std::max(0.f, val(k.r, 0.f)));
-  float s = val(k.s, k.r < 0 ? 0.f : 1.f);
-  if (k.s >= 0) s = d.params[size_t(k.s)].max > 1.5f ? s / d.params[size_t(k.s)].max : s;
-  s = std::clamp(s, 0.f, 1.f);
-  const float hold = k.r < 0 ? 0.f : 0.35f;
-  const float total = std::max(0.05f, a + dd + hold + rr);
-  const Rect in = r.inset(8, 6);
-  auto X = [&](float t) { return in.x + in.w * t / total; };
-  auto Y = [&](float v) { return in.b() - in.h * v; };
-  const D2D1_POINT_2F pts[] = {{X(0), Y(0)}, {X(a), Y(1)}, {X(a + dd), Y(s)}, {X(a + dd + hold), Y(s)}, {X(total), Y(0)}};
-  const Color c = th::category(d.category);
-  gfx.fillPolygon(pts, 5, alpha(c, 0.12f));
-  gfx.polyline(pts, 5, c, 1.8f);
-  // Where the focus voice's envelope is now: a level line.
+  const Rect in = r.inset(12.f, 12.f);
+  if (in.w <= 0.f || in.h <= 0.f) return;
+
+  const bool release = params[3] >= 0;
+  const int stages = release ? 4 : 2;
+  std::array<float, 4> target{};
+  int highlighted = -1;
+  for (int i = 0; i < stages; ++i) {
+    if (params[i] < 0) continue;
+    const auto& spec = d.params[size_t(params[i])];
+    target[i] = spec.toNorm(engine().param(m.id, spec.key));
+    const uint64_t knob = paramKnobId(m, spec, play);
+    if (ui.isActive(knob) || (!ui.anyActive() && ui.isHot(knob))) highlighted = i;
+  }
+  // Ease the display in knob units so time parameters glide on their log range.
+  // The knob itself continues to send the selected value immediately.
+  auto& preview = envelopePreviews_.try_emplace(m.id, EnvelopePreview{target, ui.time}).first->second;
+  const float follow = float(-std::expm1(-std::max(0.0, ui.time - preview.lastDrawn) / 0.022));
+  preview.lastDrawn = ui.time;
+  for (size_t i = 0; i < target.size(); ++i) {
+    float& shown = preview.stages[i];
+    shown += (target[i] - shown) * follow;
+    if (std::fabs(target[i] - shown) < 0.0001f) shown = target[i];
+  }
+
+  const auto timeWidth = [&](size_t i) {
+    if (params[i] < 0) return 0.f;
+    const float seconds = d.params[size_t(params[i])].fromNorm(preview.stages[i]);
+    return 0.35f + std::log1p(seconds / 0.005f);
+  };
+  const float sustain = params[2] >= 0 ? preview.stages[2] : 0.f;
+  const std::array<float, 4> widths{timeWidth(0), timeWidth(1), release ? 1.7f : 0.f, timeWidth(3)};
+  const std::array<float, 4> levels{1.f, sustain, sustain, 0.f};
+  // Compress stage lengths to fit while leaving room for the tail to move.
+  const float length = widths[0] + widths[1] + widths[2] + widths[3];
+  const float scale = in.w / std::hypot(length, release ? 8.f : 5.f);
+  auto y = [&](float level) { return in.b() - in.h * level; };
+  std::array<float, 5> x{in.x};
+  for (int i = 0; i < stages; ++i) x[i + 1] = x[i] + widths[i] * scale;
+
+  gfx.fillRound(r, 4, th::inset);
+  gfx.strokeRound(r, 4, th::border);
+  for (int line = 0; line <= 4; ++line) {
+    const float at = y(float(line) / 4.f);
+    gfx.line(in.x, at, in.r(), at, alpha(th::borderHi, line == 0 ? 0.7f : 0.34f));
+  }
+  if (release) {
+    gfx.fill({x[2], in.y, x[3] - x[2], in.h}, alpha(color, highlighted == 2 ? 0.12f : 0.045f));
+    gfx.line(x[3], in.y, x[3], in.b(), alpha(color, 0.28f), 1.f, gfx.dashed());
+  }
+
+  // The one-pole attacks approach 1.3 (ADSR) or 1.1 (Looping AD) before reaching the peak.
+  // Show the one-pole tails over a representative settling interval.
+  const bool linear = d.type == "env.adsr";
+  const std::array<float, 4> bends{linear ? 0.f : release ? 1.466f : 2.398f,
+                                   linear ? 0.f : release ? 4.f : 6.215f, 0.f, linear ? 0.f : 4.f};
+  constexpr int kCurveSteps = 24;
+  std::array<D2D1_POINT_2F, 1 + 4 * kCurveSteps> points{{{x[0], y(0.f)}}};
+  std::array<size_t, 5> joints{};
+  size_t count = 1;
+  float startLevel = 0.f;
+  for (int i = 0; i < stages; ++i) {
+    const float bend = bends[i];
+    const int steps = bend > 0.f ? kCurveSteps : 1;
+    const float range = -std::expm1(-bend);
+    for (int step = 1; step <= steps; ++step) {
+      const float t = float(step) / float(steps);
+      const float progress = bend > 0.f ? -std::expm1(-bend * t) / range : t;
+      points[count++] = {x[i] + (x[i + 1] - x[i]) * t, y(startLevel + (levels[i] - startLevel) * progress)};
+    }
+    joints[i + 1] = count - 1;
+    startLevel = levels[i];
+  }
+  gfx.fillPolygon(points.data(), count, alpha(color, 0.14f));
+  gfx.polyline(points.data(), count, color, 2.f);
+  if (highlighted >= 0) {
+    const size_t first = joints[highlighted], last = joints[highlighted + 1];
+    gfx.polyline(points.data() + first, last - first + 1, mix(color, th::text, 0.55f), 3.f);
+  }
+  for (int i = 1; i <= stages; ++i) {
+    const auto& joint = points[joints[i]];
+    const bool hot = i - 1 == highlighted;
+    gfx.fillCircle(joint.x, joint.y, hot ? 3.6f : 2.6f, hot ? th::text : color);
+  }
+
   const float live = engine().outputMean(m.id, 0);
   if (std::isfinite(live) && live > 0.002f) {
-    const float y = Y(std::clamp(live, 0.f, 1.f));
-    gfx.line(in.x, y, in.r(), y, alpha(th::text, 0.35f), 1);
-    gfx.fillCircle(in.r() - 3, y, 3, th::text);
+    const float at = y(std::clamp(live, 0.f, 1.f));
+    gfx.line(in.x, at, in.r(), at, alpha(th::text, 0.24f), 1.f);
+    gfx.fillCircle(in.r(), at, 2.5f, th::text);
   }
 }
 
@@ -918,69 +1010,85 @@ void FrontPanel::drawScope(const std::string& module, Rect r, Color c) {
   gfx.fillCircle(pts.back().x, pts.back().y, 2.5f, c);
 }
 
-void FrontPanel::drawCard(const PatchModule& m, const ModuleDef& d, Rect r, bool scope) {
+void FrontPanel::drawPlayCard(const PatchModule& m, const ModuleDef& d, Rect r) {
   const Color cat = th::category(d.category);
-  gfx.fillRound(r, 6, th::panel);
-  gfx.strokeRound(r, 6, th::border);
-  Rect head = cutTop(r, kCardHead);
+  const bool envelope = isEnvelope(d);
+  gfx.fillRound(r, 5, th::panelHi);
+  gfx.strokeRound(r, 5, th::border);
+  const auto layout = playCardLayout(d, r.w);
+  const float routeH = playRouteDetailsHeight(m);
+  Rect head = cutTop(r, kPlayCardHead);
   gfx.fill(Rect{head.x + 1, head.y + 9, 3, 12}, cat);
-  Rect meters = cutRight(head, 60);
-  drawOutputs(m, d, meters.inset(6, 8));
   const uint64_t tid = id("cardtitle", hs(m.id));
   const bool hov = ui.hit(tid, head);
-  ui.pressedOn(tid);
-  gfx.text(W(d.name), Rect{head.x + 12, head.y, head.w - 12, head.h}, Font::Bold, th::text);
-  const float tw = gfx.textWidth(W(d.name), Font::Bold);
-  const bool global = patch().rateOf(m) == Rate::Global;
-  gfx.text(W(m.id) + (global ? L" · global" : L""), Rect{head.x + 18 + tw, head.y + 1, head.w - tw - 18, head.h},
-           Font::Tiny, th::faint);
+  if (!d.outputs.empty()) {
+    const float meterW = 10.f + 9.f * float(std::min<size_t>(d.outputs.size(), 6));
+    drawOutputs(m, d, cutRight(head, meterW, 4).inset(4, 10));
+  }
+  cutLeft(head, kPlayCardPad);
+  cutTop(head, 3);
+  gfx.text(W(d.name), cutTop(head, 17), Font::Bold, th::text);
+  const std::wstring scope = playTargetScope(m);
+  gfx.text(scope.empty() ? W(m.id) : scope + L"  ·  " + W(m.id), cutTop(head, 15), Font::Tiny, th::dim);
   if (hov) {
-    ui.tooltip(W(d.help.empty() ? d.wraps : d.help) + L"  (double-click: show in the patch)");
+    ui.tooltip(W(d.help.empty() ? d.wraps : d.help) + L"  ·  Double-click to show in Patch");
     if (ui.in.dbl) {
       host.select(m.id);
-      page_ = PatchPage;
+      setPage(PatchPage);
     }
   }
 
-  Rect body = r.inset(10, 4);
-  if (scope || isEnvelope(d)) {
-    Rect plot = cutTop(body, kPlotH, 8);
-    if (isEnvelope(d))
-      drawEnvelopeShape(m, d, plot);
-    else
-      drawScope(m.id, plot, cat);
+  Rect body = r.inset(kPlayCardPad, 0);
+  Rect plot;
+  if (layout.plotH > 0) {
+    plot = cutTop(body, layout.plotH, layout.plotSpace() - layout.plotH);
+    if (!envelope) drawScope(m.id, plot, cat);
   }
-  // Knobs in a grid, then the switches and menus.
-  int knobs = 0;
-  for (const auto& s : d.params) knobs += knobParam(s) ? 1 : 0;
-  const int cols = std::clamp(knobs, 3, 5);
-  int k = 0;
+  const PortRef detailTarget = playDetails_;
+  const int detailRow = routeH > 0 ? playKnobRow(d, detailTarget.port, layout.knobCols) : -1;
+  const Rect knobs = cutTop(body, layout.knobsH + (detailRow >= 0 ? routeH : 0.f));
+  const Rect choices = cutTop(body, layout.choicesH);
+  const float knobW = std::min(88.f, knobs.w / float(layout.knobCols));
+  const float knobX = envelope ? knobs.cx() - knobW * float(layout.knobCols) * 0.5f : knobs.x;
+  const float choiceW = (choices.w - kPlayChoiceGap * float(layout.choiceCols - 1)) / float(layout.choiceCols);
+  int knob = 0, choice = 0;
   for (size_t i = 0; i < d.params.size(); ++i) {
-    const ParamSpec& s = d.params[i];
-    if (!knobParam(s)) continue;
-    const int col = k % cols, row = k / cols;
-    const Rect cell{body.x + float(col) * kCell, body.y + float(row) * kCellH, kCell, kCellH};
-    drawKnobCell(m, d, int(i), cell, cell.y + 24, kKnobR);
-    ++k;
+    if (knobParam(d.params[i])) {
+      const int row = knob / layout.knobCols;
+      const Rect cell{knobX + float(knob % layout.knobCols) * knobW,
+                      knobs.y + float(row) * layout.knobRowH + (detailRow >= 0 && row > detailRow ? routeH : 0.f),
+                      knobW, layout.knobRowH};
+      drawPlayKnobCell(m, d, int(i), cell);
+      ++knob;
+    } else {
+      const Rect cell{choices.x + float(choice % layout.choiceCols) * (choiceW + kPlayChoiceGap),
+                      choices.y + float(choice / layout.choiceCols) * (kPlayChoiceH + kPlayChoiceGap),
+                      choiceW, kPlayChoiceH};
+      paramChoice(m, d, int(i), cell);
+      ++choice;
+    }
   }
-  cutTop(body, float((knobs + cols - 1) / cols) * kCellH);
-  for (size_t i = 0; i < d.params.size(); ++i) {
-    if (knobParam(d.params[i])) continue;
-    paramChoice(m, d, int(i), cutTop(body, 24, 4));
-  }
+  if (envelope) drawEnvelopeShape(m, d, plot, true);
   if (d.params.empty()) gfx.text(L"No parameters", cutTop(body, 20), Font::Small, th::faint);
+  if (routeH > 0 && playDetails_ == detailTarget) {
+    const Rect details = detailRow >= 0
+        ? Rect{knobs.x, knobs.y + float(detailRow + 1) * layout.knobRowH, knobs.w, routeH}
+        : cutTop(body, routeH);
+    drawPlayRouteDetails(m, d, details);
+  }
 }
 
 float FrontPanel::focusedControlsHeight(const ModuleDef& d, float width) const {
   if (d.params.empty()) return 0.f;
-  return 2 * kFocusInsetY + kFocusHeader + focusedLayout(d, width).contentHeight();
+  return 2 * kFocusInsetY + (isEnvelope(d) ? 0.f : kFocusHeader) + focusedLayout(d, width).contentHeight();
 }
 
 void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, Rect view, Rect clip, float& scroll) {
   if (d.params.empty() || clip.w <= 0 || clip.h <= 0) return;
+  const bool envelope = isEnvelope(d);
   Rect body = view.inset(kFocusInsetX, kFocusInsetY);
   body.w -= kFocusRail;
-  const Rect header = cutTop(body, kFocusHeader);
+  const Rect header = cutTop(body, envelope ? 0.f : kFocusHeader);
   if (body.w <= 0 || body.h <= 0) return;
 
   const auto layout = focusedLayout(d, view.w);
@@ -995,13 +1103,13 @@ void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, R
   gfx.pushClip(clip);
   gfx.fillRound(view, 5, th::panelHi);
   gfx.strokeRound(view, 5, th::border);
-  gfx.text(L"PARAMETERS", header, Font::Header, th::dim);
+  if (!envelope) gfx.text(L"PARAMETERS", header, Font::Header, th::dim);
   const float left = std::max(body.x, clip.x), top = std::max(body.y, clip.y);
   const Rect contentClip{left, top, std::min(body.r(), clip.r()) - left, std::min(body.b(), clip.b()) - top};
   if (contentClip.w > 0 && contentClip.h > 0) {
     gfx.pushClip(contentClip);
     ui.setHitClip(contentClip);
-    const float y = body.y - scroll;
+    const float y = body.y - scroll + layout.plotSpace();
     const float knobW = std::min(90.f, body.w / float(layout.knobCols));
     const float knobX = body.cx() - knobW * float(layout.knobCols) * 0.5f;
     const float choiceW = (body.w - kFocusGap * float(layout.choiceCols - 1)) / float(layout.choiceCols);
@@ -1014,8 +1122,8 @@ void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, R
     for (size_t i = 0; i < d.params.size(); ++i) {
       if (knobParam(d.params[i])) {
         const Rect cell{knobX + knobW * float(knob % layout.knobCols),
-                        y + kFocusKnobH * float(knob / layout.knobCols), knobW, kFocusKnobH};
-        drawKnobCell(m, d, int(i), cell, cell.y + 25.f, 20.f, true);
+                        y + layout.knobRowH * float(knob / layout.knobCols), knobW, layout.knobRowH};
+        drawFocusedKnobCell(m, d, int(i), cell);
         ++knob;
       } else {
         const Rect cell{body.x + (choiceW + kFocusGap) * float(choice % layout.choiceCols),
@@ -1026,7 +1134,7 @@ void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, R
       }
     }
     if (layout.plotH > 0)
-      drawEnvelopeShape(m, d, Rect{body.x, y + layout.knobsH + layout.choicesH + kFocusGap, body.w, kFocusPlotH});
+      drawEnvelopeShape(m, d, Rect{body.x, body.y - scroll, body.w, layout.plotH}, false);
     ui.clearHitClip();
     gfx.popClip();
   }
@@ -1040,284 +1148,589 @@ void FrontPanel::drawFocusedControls(const PatchModule& m, const ModuleDef& d, R
   gfx.popClip();
 }
 
-void FrontPanel::drawCards(Rect r, const std::function<bool(const PatchModule&, const ModuleDef&)>& want, bool scopes,
-                           const wchar_t* empty, float& scroll, std::string_view first) {
-  Rect view = r.inset(14, 12);
+void FrontPanel::drawPlayCards(Rect r, bool effects, float& scroll) {
+  const Rect view = r.inset(8, 6);
+  if (view.w <= 6 || view.h <= 0) return;
+  struct Card {
+    std::string module;
+    const ModuleDef* def;
+    Rect bounds;
+  };
+  const int columns = effects ? 1 : std::clamp(int(view.w / 282.f), 1, 3);
+  const float width = (view.w - 6 - kPlayCardGap * float(columns - 1)) / float(columns);
+  std::vector<Card> cards;
+  for (const auto& m : patch().modules) {
+    const ModuleDef* d = findModule(m.type);
+    if (d && isPlayModule(m, *d, effects)) cards.push_back({m.id, d, {0, 0, width, playCardHeight(m, *d, width)}});
+  }
+  if (cards.empty()) {
+    gfx.text(effects ? L"No effects here" : L"No sound modules here", {view.x, view.y, view.w, 34},
+             Font::Normal, th::dim, HA::C);
+    scroll = 0;
+    return;
+  }
+  // Keep audio effects above analysis modules.
+  if (effects) std::stable_partition(cards.begin(), cards.end(), [](const Card& card) { return card.def->category != "I/O"; });
+
+  std::array<float, 3> nextY{view.y, view.y, view.y};
+  float contentBottom = view.y;
+  for (Card& card : cards) {
+    const auto slot = std::min_element(nextY.begin(), nextY.begin() + columns);
+    card.bounds.x = view.x + float(slot - nextY.begin()) * (width + kPlayCardGap);
+    card.bounds.y = *slot;
+    contentBottom = std::max(contentBottom, card.bounds.b());
+    *slot = card.bounds.b() + kPlayCardGap;
+    if (card.module == playRevealModule_) {
+      const auto layout = playCardLayout(*card.def, card.bounds.w);
+      const int row = playDetails_.module == card.module ?
+          playKnobRow(*card.def, playDetails_.port, layout.knobCols) : -1;
+      const bool parameter = playDetails_.module == card.module;
+      const float controlsY = card.bounds.y + kPlayCardHead + layout.plotSpace();
+      const float focusTop = !parameter ? card.bounds.y :
+          controlsY + (row < 0 ? layout.knobsH : float(row) * layout.knobRowH);
+      const float focusBottom = row < 0 ? card.bounds.b() : focusTop + layout.knobRowH;
+      if (focusTop - scroll < view.y || focusBottom - scroll > view.b())
+        scroll = (parameter && row != 0 ? focusTop : card.bounds.y) - view.y;
+      playRevealModule_.clear();
+    }
+  }
+  const float contentH = contentBottom - r.y + 6;
+  scroll = std::clamp(scroll, 0.f, std::max(0.f, contentH - r.h));
   gfx.pushClip(r);
   ui.setHitClip(r);
-  const float s = scroll;
-  float x = view.x, y = view.y - s, rowH = 0;
-  int shown = 0;
-  // Copy ids first: a knob's menu or Assign can add modules while we draw.
-  std::vector<std::string> ids;
-  if (!first.empty()) ids.emplace_back(first);
-  for (const auto& m : patch().modules)
-    if (m.id != first) ids.push_back(m.id);
-  for (const auto& mid : ids) {
-    const PatchModule* found = patch().find(mid);
-    const ModuleDef* d = found ? findModule(found->type) : nullptr;
-    if (!found || !d || !want(*found, *d)) continue;
-    const PatchModule copy = *found;  // Assign or a menu may add modules mid-draw
-    const PatchModule* m = &copy;
-    const float w = cardWidth(*d), h = cardHeight(*m, *d, scopes);
-    if (x + w > view.r() && x > view.x) {
-      x = view.x;
-      y += rowH + kCardGap;
-      rowH = 0;
+  for (const Card& card : cards) {
+    Rect bounds = card.bounds;
+    bounds.y -= scroll;
+    if (bounds.b() <= r.y || bounds.y >= r.b()) continue;
+    // Assign may add source modules while drawing a card. Keep a stable copy of the destination.
+    if (const PatchModule* m = patch().find(card.module)) {
+      const PatchModule copy = *m;
+      drawPlayCard(copy, *card.def, bounds);
     }
-    const Rect card{x, y, w, h};
-    if (card.b() >= r.y && card.y <= r.b()) drawCard(*m, *d, card, scopes);
-    x += w + kCardGap;
-    rowH = std::max(rowH, h);
-    ++shown;
   }
   ui.clearHitClip();
   gfx.popClip();
-  if (!shown) {
-    gfx.text(empty, Rect{view.x, view.y + 24, view.w, 34}, Font::Normal, th::dim, HA::C);
-    scroll = 0;
-  } else {
-    scrollArea(ui, r, y + s + rowH - view.y + 24, scroll);
+  scrollArea(ui, r, contentH, scroll);
+}
+
+// ------------------------------------------------------------------ Play routing
+bool FrontPanel::isPlayModule(const PatchModule& m, const ModuleDef& d, bool effects) const {
+  if (d.type == "io.out" || d.type == "io.final") return false;
+  if ((effects != isEffect(d)) || (d.category == "I/O" && !effects && d.type != "io.voice")) return false;
+  return patch().partOf(m) == playPart_;
+}
+
+void FrontPanel::selectPlayPart(const std::string& part) {
+  const auto parts = patch().noteIns();
+  playPart_ = !part.empty() || parts.empty() ? part : parts.front();
+  playSourcesScroll_ = playSoundScroll_ = playFxScroll_ = 0;
+  playRevealModule_.clear();
+  playRevealSource_.clear();
+  playSourceDetails_.clear();
+  playDetails_ = {};
+  escape();
+}
+
+std::wstring FrontPanel::playPartLabel(const std::string& part) const {
+  const auto parts = patch().partLayout();
+  for (size_t i = 0; i < parts.size() && parts[i].noteIn; ++i) {
+    const auto& entry = parts[i];
+    if (entry.noteIn->id != part) continue;
+    std::wstring label = L"Part " + std::to_wstring(i + 1) + L" · " + W(part);
+    if (entry.group) label += L" · Group " + std::to_wstring(entry.group);
+    return label + (entry.channel ? L" · MIDI Ch " + std::to_wstring(entry.channel) : L" · All MIDI channels");
+  }
+  return L"All MIDI channels";
+}
+
+std::wstring FrontPanel::playTargetScope(const PatchModule& m, std::string_view parameter) const {
+  if (m.type == "io.final") {
+    // Final Output is shared, but its numbered controls affect the stereo feed on that input.
+    if (parameter.empty() || parameter.back() < '1' || parameter.back() > '8') return L"Shared";
+    std::wstring feeds;
+    for (const auto& cable : patch().cables) {
+      const std::string& input = cable.to.port;
+      if (cable.to.module != m.id || input.size() != 2 || input.back() != parameter.back() ||
+          (input.front() != 'l' && input.front() != 'r')) continue;
+      const auto* source = patch().find(cable.from.module);
+      if (!source || source->type == "io.final") continue;
+      const std::wstring part = playTargetScope(*source);
+      if (part.empty() || feeds.find(part) != std::wstring::npos) continue;
+      if (!feeds.empty()) feeds += L" / ";
+      feeds += part;
+    }
+    return feeds.empty() ? L"Shared" : feeds;
+  }
+  if (m.type == "io.macros") return L"Shared";
+  const auto parts = patch().noteIns();
+  if (parts.size() < 2) return L"";
+  const auto part = std::find(parts.begin(), parts.end(), patch().partOf(m));
+  return part != parts.end() ? L"Part " + std::to_wstring(part - parts.begin() + 1) : L"";
+}
+
+bool FrontPanel::playSourceMatches(const PortRef& from, const std::string& key) const {
+  if (keyOf(from) != key) return false;
+  if (!isExpressionSource(key)) return true;
+  const PatchModule* source = patch().find(from.module);
+  return source && patch().partOf(*source) == playPart_;
+}
+
+std::wstring FrontPanel::playSourceLabel(const PortRef& from) const {
+  const std::string key = keyOf(from);
+  const PatchModule* source = patch().find(from.module);
+  const std::wstring scope = source ? playTargetScope(*source) : L"";
+  std::wstring label = sourceLabel(key);
+  if (source && source->type == "io.lastnote") label += L" (last note)";
+  return scope.empty() ? label : label + L" · " + scope;
+}
+
+std::vector<FrontPanel::PlayLink> FrontPanel::playLinks(const PortRef& target) const {
+  std::vector<PlayLink> links;
+  const Patch& p = patch();
+  for (const auto& mod : p.mods)
+    if (mod.to == target) links.push_back({mod.from, mod.to, false, mod.depth, mod.depth * routeGain(p, mod)});
+  const PortRef socket{target.module, paramPortKey(target.port)};
+  for (const auto& cable : p.cables)
+    if (cable.to == socket)
+      links.push_back({cable.from, cable.to, true, 0.f, connectionGain(p, cable.from, cable.to)});
+  return links;
+}
+
+std::vector<FrontPanel::PlayLink> FrontPanel::playDestinations(const std::string& key) const {
+  std::vector<PlayLink> links;
+  const Patch& p = patch();
+  for (const auto& mod : p.mods)
+    if (playSourceMatches(mod.from, key))
+      links.push_back({mod.from, mod.to, false, mod.depth, mod.depth * routeGain(p, mod)});
+  for (const auto& cable : p.cables)
+    if (playSourceMatches(cable.from, key))
+      links.push_back({cable.from, cable.to, true, 0.f, connectionGain(p, cable.from, cable.to)});
+  return links;
+}
+
+void FrontPanel::removePlayLink(const PlayLink& link) {
+  Patch& p = engine().edit();
+  auto remove = [&](auto& links) {
+    const auto entry = std::find_if(links.begin(), links.end(), [&](const auto& item) {
+      return item.from == link.from && item.to == link.to;
+    });
+    if (entry == links.end()) return false;
+    links.erase(entry);
+    return true;
+  };
+  if (link.cable ? remove(p.cables) : remove(p.mods)) {
+    if (!link.cable && link.to == playDetails_ && link.from == playEditSource_) escape();
+    inst.commitEdit();
   }
 }
 
-// ------------------------------------------------------------------ routing
-void FrontPanel::drawRouting(Rect r, bool expressionOnly) {
+void FrontPanel::addPlayLfo() {
+  Patch& p = engine().edit();
+  const ModuleDef* def = findModule("mod.lfo");
+  if (!def || def->outputs.empty()) return;
+  PatchModule lfo;
+  lfo.id = p.uniqueId("lfo");
+  lfo.type = def->type;
+  lfo.part = playPart_;
+  if (const auto* note = p.find(playPart_)) {
+    lfo.x = note->x;
+    lfo.y = note->y - 110;
+  }
+  const std::string key = "out:" + lfo.id + "/" + def->outputs.front().key;
+  playRevealModule_ = lfo.id;
+  p.modules.push_back(std::move(lfo));
+  inst.commitEdit();
+  armAssignment(key);
+}
+
+void FrontPanel::revealPlayTarget(const PortRef& target) {
+  const PatchModule* module = patch().find(target.module);
+  if (!module) return;
+  const std::string part = patch().partOf(*module);
+  if (module->type != "io.final" && part != playPart_) selectPlayPart(part);
+  playRevealModule_ = target.module;
+  playDetails_ = target;
+}
+
+void FrontPanel::drawPlayAssignment(Rect r) {
+  if (armed_.empty() && playEditSource_.module.empty()) {
+    gfx.text(L"Select a source, then touch a knob", r, Font::Small, th::dim, HA::R);
+    return;
+  }
+  const bool editing = !playEditSource_.module.empty();
+  const std::string key = editing ? keyOf(playEditSource_) : armed_;
+  const Color color = sourceColor(key);
+  const std::wstring source = editing ? playSourceLabel(playEditSource_) : sourceLabel(key);
+  gfx.fillRound(r, 5, alpha(color, 0.12f));
+  gfx.strokeRound(r, 5, alpha(color, 0.45f));
+  const bool done = ui.button(id("play-assignment-done"), cutRight(r, 62, 8).inset(3), L"Done");
+  gfx.text((editing ? L"Editing " : L"Assigning ") + source + L"  ·  Drag for depth",
+           r.inset(10, 0), Font::Small, th::text);
+  if (done) escape();
+}
+
+void FrontPanel::drawPlaySources(Rect r) {
+  r = r.inset(8, 4);
+  const uint64_t lfoId = id("play-add-lfo");
+  if (ui.button(lfoId, cutTop(r, 26, 9), L"+ Add LFO")) addPlayLfo();
+  if (ui.isHot(lfoId)) ui.tooltip(L"Add an LFO to this part and select it for assignment");
+  if (r.h <= 0) return;
+
+  std::array<std::vector<Src>, 3> groups;
   const Patch& p = patch();
-  RoutePanel& routes = expressionOnly ? expressionRoutes_ : modulationRoutes_;
-  std::vector<Src> all = sources();
-  all.erase(std::remove_if(all.begin(), all.end(), [expressionOnly](const Src& s) {
-              return isExpressionSource(s.key) != expressionOnly;
-            }), all.end());
-  if (std::none_of(all.begin(), all.end(), [&](const Src& s) { return s.key == routes.source; })) {
-    routes.source = all.front().key;
-    routes.sourceScroll = routes.destinationScroll = 0;
-  }
-
-  // Count destinations per source.
-  std::map<std::string, int> count;
-  for (const auto& m : p.mods) ++count[keyOf(m.from)];
-  for (const auto& c : p.cables) ++count[keyOf(c.from)];
-
-  // ---- the sources
-  Rect left = cutLeft(r, std::clamp(r.w * 0.25f, 210.f, 280.f), 12);
-  gfx.fillRound(left, 6, th::panel);
-  gfx.strokeRound(left, 6, th::border);
-  Rect list = left.inset(10, 8);
-  gfx.text(L"SOURCES", cutTop(list, 22), Font::Header, th::dim);
-  float& ls = routes.sourceScroll;
-  if (routes.revealSource) {
-    float selectedY = 0;
-    std::wstring group;
-    for (const auto& s : all) {
-      if (s.group != group) {
-        group = s.group;
-        selectedY += 26;
-      }
-      if (s.key == routes.source) break;
-      selectedY += 26;
-    }
-    if (selectedY < ls || selectedY + 24 > ls + list.h) ls = std::max(0.f, selectedY - 26);
-    routes.revealSource = false;
-  }
-  gfx.pushClip(list);
-  ui.setHitClip(list);
-  float y = list.y - ls;
-  std::wstring group;
-  for (const auto& s : all) {
-    if (s.group != group) {
-      group = s.group;
-      gfx.text(group == L"Note" ? L"EACH NOTE (per voice)" : (group == L"Performance" ? L"PERFORMANCE (channel)" : group),
-               Rect{list.x, y + 6, list.w, 18}, Font::Header, th::faint);
-      y += 26;
-    }
-    Rect row{list.x, y, list.w, 24};
-    y += 26;
-    if (row.b() < list.y || row.y > list.b()) continue;
-    const uint64_t wid = id("src", hs(s.key));
-    const bool hov = ui.hit(wid, row);
-    ui.pressedOn(wid);
-    const bool on = s.key == routes.source;
-    gfx.fillRound(row, 4, on ? alpha(th::mod, 0.2f) : (hov ? th::panelHi : th::panel));
-    if (on) gfx.strokeRound(row, 4, alpha(th::mod, 0.7f));
-    const int n = count[s.key];
-    gfx.text(s.label, Rect{row.x + 8, row.y, row.w - 90, row.h}, Font::Small, on ? th::text : th::dim);
-    // Live value.
-    const float v = sourceValue(s.key);
-    if (expressionOnly) {
-      const Rect value{row.r() - 86, row.y, 52, row.h};
-      const std::wstring text = std::isfinite(v) ? (s.key == "note:pitch" ? fmt(L"%+.2f", v) : fmt(L"%.0f%%", v * 100)) : L"—";
-      gfx.text(text, value, Font::MonoSmall, th::dim, HA::R);
+  for (auto& source : sources()) {
+    if (isExpressionSource(source.key)) {
+      groups[0].push_back(std::move(source));
+    } else if (source.key.rfind("macro:", 0) == 0) {
+      groups[2].push_back(std::move(source));
     } else {
-      const Rect bar{row.r() - 76, row.cy() - 2, 40, 4};
-      gfx.fillRound(bar, 2, th::inset);
-      if (std::isfinite(v)) gfx.fillRound(Rect{bar.x, bar.y, bar.w * std::clamp(std::fabs(v), 0.f, 1.f), bar.h}, 2, th::mod);
+      const size_t slash = source.key.find('/', 4);
+      const PatchModule* m = p.find(source.key.substr(4, slash - 4));
+      if (m && p.partOf(*m) == playPart_) groups[1].push_back(std::move(source));
     }
-    if (n) {
-      Rect b{row.r() - 28, row.y + 4, 22, row.h - 8};
-      gfx.fillRound(b, b.h * 0.5f, alpha(th::mod, 0.3f));
-      gfx.text(std::to_wstring(n), b, Font::Tiny, th::text, HA::C);
+  }
+  constexpr std::string_view firstInputs[] = {"note:press", "note:vel", "ctl:mod", "note:timbre", "ctl:expr"};
+  auto priority = [&](const Src& src) {
+    return std::find(std::begin(firstInputs), std::end(firstInputs), src.key) - std::begin(firstInputs);
+  };
+  std::stable_sort(groups[0].begin(), groups[0].end(), [&](const Src& a, const Src& b) {
+    return priority(a) < priority(b);
+  });
+  std::stable_sort(groups[1].begin(), groups[1].end(), [&](const Src& a, const Src& b) {
+    auto rank = [&](const Src& src) { return src.group == L"Modulation" ? 0 : (src.group == L"Envelopes" ? 1 : 2); };
+    return rank(a) < rank(b);
+  });
+
+  std::map<std::string, int> counts;
+  auto count = [&](const auto& links) {
+    for (const auto& link : links) {
+      const std::string key = keyOf(link.from);
+      if (playSourceMatches(link.from, key)) ++counts[key];
     }
+  };
+  count(p.mods);
+  count(p.cables);
+
+  constexpr const wchar_t* titles[] = {L"PERFORMANCE", L"PATCH SOURCES", L"MACROS"};
+  constexpr size_t initial[] = {5, 3, 3};
+  // Revealing a source from a macro or device opens its group and scrolls it into view.
+  for (size_t group = 0; group < groups.size() && !playRevealSource_.empty(); ++group) {
+    const auto& list = groups[group];
+    const auto found = std::find_if(list.begin(), list.end(), [&](const Src& s) { return s.key == playRevealSource_; });
+    if (found != list.end() && size_t(found - list.begin()) >= initial[group]) playShowAllSources_[group] = true;
+  }
+  gfx.pushClip(r);
+  ui.setHitClip(r);
+  Rect body = r.inset(0, 2);
+  body.w -= 8;  // scroll indicator
+  body.y -= playSourcesScroll_;
+  for (size_t group = 0; group < groups.size(); ++group) {
+    const auto& list = groups[group];
+    gfx.text(titles[group], cutTop(body, 21), Font::Header, th::dim);
+    if (list.empty()) gfx.text(L"No patch sources", cutTop(body, 24), Font::Small, th::faint);
+    const size_t visible = playShowAllSources_[group] ? list.size() : std::min(initial[group], list.size());
+    for (size_t n = 0; n < visible; ++n) {
+      const auto& src = list[n];
+      Rect row = cutTop(body, 24, 2);
+      if (src.key == playRevealSource_) {
+        if (row.y < r.y || row.b() > r.b()) playSourcesScroll_ = row.y + playSourcesScroll_ - r.y;
+        playRevealSource_.clear();
+      }
+      if (row.b() > r.y && row.y < r.b()) {
+        const int targets = counts[src.key];
+        const Color color = sourceColor(src.key);
+        Rect links = cutRight(row, 28, 4);
+        const uint64_t srcId = id("play-source", hs(src.key));
+        const bool hov = ui.hit(srcId, row);
+        ui.pressedOn(srcId);
+        if (ui.clickedOn(srcId)) {
+          if (armed_ == src.key) escape();
+          else armAssignment(src.key);
+        }
+        const bool selected = armed_ == src.key;
+        gfx.fillRound(row, 4, selected ? alpha(color, 0.2f) : hov ? th::panelHi : th::inset);
+        gfx.strokeRound(row, 4, selected ? color : th::border);
+        gfx.fillCircle(row.x + 9, row.cy(), 2.8f, color);
+        gfx.text(src.label, {row.x + 17, row.y, row.w - 65, row.h}, Font::Small, selected ? th::text : th::dim);
+        const float live = sourceValue(src.key, playPart_);
+        const std::wstring value = !std::isfinite(live) ? L"—" :
+            src.key == "note:pitch" ? fmt(L"%+.2f", live) : fmt(L"%.0f%%", live * 100);
+        gfx.text(value, {row.r() - 46, row.y, 39, row.h}, Font::MonoSmall, th::dim, HA::R);
+        if (hov) {
+          ui.cursor = IDC_HAND;
+          ui.tooltip(src.label + L" · Click to assign");
+        }
+        if (targets) {
+          const uint64_t listId = id("play-destinations", hs(src.key));
+          if (ui.button(listId, links, std::to_wstring(targets), playSourceDetails_ == src.key))
+            playSourceDetails_ = playSourceDetails_ == src.key ? std::string() : src.key;
+          if (ui.isHot(listId)) ui.tooltip(L"Show the controls this source changes");
+        }
+      }
+      if (playSourceDetails_ != src.key) continue;
+      for (const auto& link : playDestinations(src.key)) {
+        const PatchModule* dst = patch().find(link.to.module);
+        if (!dst) continue;
+        const ModuleDef* d = findModule(dst->type);
+        if (!d) continue;
+        const PortSpec* port = link.cable ? endpointSpec(d, link.to.port, true) : nullptr;
+        const int index = link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
+        const std::string name = index >= 0 ? d->params[size_t(index)].name : (port ? port->name : link.to.port);
+        const std::wstring scope = playTargetScope(*dst, index >= 0 ? d->params[size_t(index)].key : std::string());
+        Rect dest = cutTop(body, 32, 3).inset(3, 0);
+        if (dest.b() <= r.y || dest.y >= r.b()) continue;
+        const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
+        const Rect remove = cutRight(dest, 25, 4);
+        gfx.fillRound(dest, 4, th::panelHi);
+        const uint64_t destId = id("play-reveal-target", salt);
+        const bool canReveal = index >= 0 &&
+                               (d->category != "I/O" || isEffect(*d) || d->type == "io.voice");
+        if (canReveal) {
+          const bool hov = ui.hit(destId, dest);
+          ui.pressedOn(destId);
+          if (hov) {
+            ui.cursor = IDC_HAND;
+            gfx.strokeRound(dest, 4, th::borderHi);
+            ui.tooltip(L"Go to " + W(link.to.module) + L" · " + W(name));
+          }
+          if (ui.clickedOn(destId)) {
+            escape();
+            revealPlayTarget({link.to.module, d->params[size_t(index)].key});
+            if (!link.cable) playEditSource_ = link.from;
+          }
+        }
+        gfx.text(W(link.to.module) + L" · " + W(name), {dest.x + 6, dest.y, dest.w - 12, 16}, Font::Small, th::text);
+        const std::wstring amount = (link.cable ? L"Cable " : L"") +
+                                    fmt(L"%+.0f%%", 100 * (link.cable ? link.effective : link.depth));
+        gfx.text(scope.empty() ? amount : scope + L" · " + amount, {dest.x + 6, dest.y + 16, dest.w - 12, 16},
+                 Font::Tiny, th::dim);
+        if (ui.button(id("play-remove-destination", salt), remove.inset(0, 3), L"×")) removePlayLink(link);
+      }
+    }
+    if (list.size() > initial[group]) {
+      const std::wstring label = playShowAllSources_[group] ? L"Show fewer" : L"Show all " + std::to_wstring(list.size());
+      if (ui.button(id("play-more-sources", group), cutTop(body, 20, 4), label))
+        playShowAllSources_[group] = !playShowAllSources_[group];
+    }
+    cutTop(body, 5);
+  }
+  ui.clearHitClip();
+  gfx.popClip();
+  // Derive content height from the offset used to draw, even when Reveal moved the scroll position.
+  const float content = r.h - body.h;
+  scrollArea(ui, r, content, playSourcesScroll_);
+}
+
+bool FrontPanel::dragPlayRoute(uint64_t wid, Rect hit, const PortRef& target, const ParamSpec& spec,
+                               std::vector<PlayLink>& links) {
+  const bool editing = playDetails_ == target && !playEditSource_.module.empty();
+  const bool assigning = spec.modulatable && !armed_.empty();
+  if (!editing && !assigning) return false;
+  if (ui.hit(wid, hit)) ui.cursor = IDC_SIZENS;
+  if (ui.pressedOn(wid)) {
+    assignMoved_ = false;
+    playDragSource_ = playDragTarget_ = {};
+    const auto existing = std::find_if(links.begin(), links.end(), [&](const PlayLink& link) {
+      return editing ? link.from == playEditSource_ : playSourceMatches(link.from, armed_);
+    });
+    if (existing != links.end() && existing->cable) {
+      playDetails_ = target;
+    } else if (existing != links.end()) {
+      playDragSource_ = existing->from;
+      playDragTarget_ = target;
+      playDragDepth_ = existing->depth;
+    } else if (assigning) {
+      const std::string* scope = page_ == Play ? &playPart_ : nullptr;
+      const int added = addRoute(armed_, target.module, spec.key, 0.25f, scope);
+      if (added >= 0 && size_t(added) < patch().mods.size()) {
+        playDragSource_ = patch().mods[size_t(added)].from;
+        playDragTarget_ = target;
+        playDragDepth_ = patch().mods[size_t(added)].depth;
+        links = playLinks(target);
+      }
+    }
+  }
+  if (ui.isActive(wid) && ui.in.down && playDragTarget_ == target) {
+    const float dy = ui.dragStartY - ui.in.my;
+    if (std::fabs(dy) > 2.f || assignMoved_) {
+      assignMoved_ = true;
+      Patch& p = engine().edit();
+      const auto route = std::find_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& x) {
+        return x.from == playDragSource_ && x.to == target;
+      });
+      if (route != p.mods.end()) {
+        const float depth = std::clamp(playDragDepth_ + dy / (ui.in.shift ? 600.f : 120.f), -1.f, 1.f);
+        if (route->depth != depth) {
+          route->depth = depth;
+          host.deferCommit();
+          links = playLinks(target);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+void FrontPanel::drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int index, Rect cell) {
+  const ParamSpec& spec = d.params[size_t(index)];
+  const PortRef target{m.id, spec.key};
+  const uint64_t salt = hs(m.id + "/" + spec.key);
+  const uint64_t wid = id("play-knob", salt);
+  const bool envelope = isEnvelope(d);
+  const float rad = envelope ? kEnvelopeKnobRadius : 16.f;
+  const float cx = cell.cx(), cy = cell.y + (envelope ? kEnvelopeKnobY : 22.f);
+  const Color baseColor = envelope ? th::category(d.category) : th::glass;
+  float value = engine().param(m.id, spec.key);
+  float norm = spec.toNorm(value);
+  auto links = playLinks(target);
+  const auto activeLink = [&](const PlayLink& link) {
+    return playDetails_ == target && !playEditSource_.module.empty() ? link.from == playEditSource_
+        : !armed_.empty() && playSourceMatches(link.from, armed_);
+  };
+  const bool editKnob = playDetails_ == target && !playEditSource_.module.empty();
+  const bool canAssign = spec.modulatable && !armed_.empty();
+  const Rect hit{cx - rad - 3, cy - rad - 3, 2 * rad + 6, 2 * rad + 6};
+  if (dragPlayRoute(wid, hit, target, spec, links)) {
+    const bool hov = ui.isHot(wid);
+    const Color color = sourceColor(editKnob ? keyOf(playEditSource_) : armed_);
+    gfx.fillCircle(cx, cy, rad, hov ? th::panelHi : th::inset);
+    gfx.arc(cx, cy, rad - 2, kA0, kA1, th::ghost, 3);
+    gfx.arc(cx, cy, rad - 2, kA0, kA0 + (kA1 - kA0) * norm, baseColor, 2);
+    gfx.strokeCircle(cx, cy, rad + 5, alpha(color, hov || editKnob ? 0.8f : 0.35f));
+  } else {
+    const auto drag = envelope ? KnobDrag::Envelope : KnobDrag::Standard;
+    if (ui.knob(wid, cx, cy, rad, norm, spec.toNorm(spec.def), baseColor, false, ui.in.ctrl, drag)) {
+      value = spec.fromNorm(norm);
+      inst.setParam(m.id, spec.key, value);
+    }
+  }
+
+  if (!links.empty()) {
+    const auto selected = std::find_if(links.begin(), links.end(), activeLink);
+    const bool selectedLink = selected != links.end();
+    const PlayLink& lead = selectedLink ? *selected : links.front();
+    const std::string key = keyOf(lead.from);
+    const Color color = sourceColor(key);
+    float up = 0, down = 0;
+    for (const auto& link : links) {
+      if (selectedLink && &link != &lead) continue;
+      (link.effective < 0 ? down : up) += link.effective;
+    }
+    const auto angle = [](float v) { return kA0 + (kA1 - kA0) * std::clamp(v, 0.f, 1.f); };
+    const float lo = angle(norm + down), hi = angle(norm + up);
+    if (hi - lo > 0.001f) gfx.arc(cx, cy, rad + 5, lo, hi, alpha(color, selectedLink ? 0.95f : 0.67f), 2.5f);
+    const float live = engine().paramModulated(m.id, index);
+    if (std::isfinite(live)) {
+      const float a = angle(live);
+      gfx.fillCircle(cx + std::cos(a) * (rad + 5), cy + std::sin(a) * (rad + 5), 3.2f, th::text);
+    }
+    if (playDragTarget_ == target && ui.isActive(wid) && ui.in.down && selectedLink && !lead.cable)
+      gfx.text(fmt(L"%+.0f%%", lead.depth * 100), {cx - 25, cy - 9, 50, 18}, Font::MonoSmall, th::text, HA::C);
+    const uint64_t chip = id("play-route-chip", salt);
+    Rect label{cell.x + 3, cell.b() - 19, cell.w - 6, 16};
+    const bool hov = ui.hit(chip, label);
+    ui.pressedOn(chip);
+    gfx.fillRound(label, 3, alpha(color, hov || playDetails_ == target ? 0.29f : 0.13f));
+    gfx.strokeRound(label, 3, alpha(color, 0.5f));
+    if (links.size() > 1) {
+      const Rect overflow = cutRight(label, 20);
+      gfx.text(L"+" + std::to_wstring(links.size() - 1), overflow, Font::Tiny, th::text, HA::C);
+    }
+    std::wstring compactName = sourceLabel(key);
+    if (key.rfind("macro:", 0) == 0) {
+      const int macro = std::atoi(key.c_str() + 6);
+      if (macro >= 0 && macro < kMacroCount && !patch().macroNames[size_t(macro)].empty())
+        compactName = W(patch().macroNames[size_t(macro)]);
+    }
+    gfx.text(compactName, label.inset(4, 0), Font::Tiny, th::text, HA::C);
     if (hov) {
       ui.cursor = IDC_HAND;
-      ui.tooltip(s.label);
+      ui.tooltip(playSourceLabel(lead.from) + L" · Show assignments");
     }
-    if (ui.clickedOn(wid) && routes.source != s.key) {
-      routes.source = s.key;
-      routes.destinationScroll = 0;
+    if (ui.clickedOn(chip) || ui.rightClickedOn(wid)) {
+      const bool close = playDetails_ == target;
+      escape();
+      playDetails_ = close ? PortRef{} : target;
+      if (!close && !lead.cable) playEditSource_ = lead.from;
     }
   }
-  const float listH = y + ls - list.y;
-  ui.clearHitClip();
-  gfx.popClip();
-  scrollArea(ui, list, listH, ls);
-
-  // ---- its destinations
-  gfx.fillRound(r, 6, th::panel);
-  gfx.strokeRound(r, 6, th::border);
-  gfx.pushClip(r);
-  ui.setHitClip(r);
-  Rect body = r.inset(16, 10);
-  const std::string key = routes.source;
-  Rect title = cutTop(body, 30);
-  const Rect assign = cutRight(title, 118, 8);
-  const Rect add = cutRight(title, 166, 12);
-  gfx.text(sourceLabel(key), title, Font::Title, th::text);
-  const bool armedHere = armed_ == key;
-  const uint64_t assignId = id("arm", hs(key));
-  if (ui.button(assignId, assign, armedHere ? L"Finish assigning" : L"Assign to knobs", !armedHere)) {
-    if (armedHere) escape();
-    else armAssignment(key);
+  const std::wstring scope = m.type == "io.final" ? playTargetScope(m, spec.key) : L"";
+  if (envelope) {
+    drawEnvelopeKnobLabel(d, spec, cell, wid, value);
+  } else {
+    const std::wstring label = scope.size() == 6 && scope.rfind(L"Part ", 0) == 0 ?
+        W(spec.name) + L" · P" + scope.substr(5) : W(spec.name);
+    gfx.text(label, {cell.x, cell.y + 43, cell.w, 13}, Font::Small, th::text, HA::C);
+    gfx.text(paramText(d, spec, value), {cell.x, cell.y + 55, cell.w, 12}, Font::Tiny, th::dim, HA::C);
   }
-  if (ui.isHot(assignId)) ui.tooltip(L"Click a knob to add a route. Drag the knob to set its depth.");
-  // Add a destination from a list of every parameter.
-  {
-    std::vector<std::wstring> items;
-    std::vector<std::pair<std::string, std::string>> targets;
-    for (const auto& m : p.modules) {
-      const ModuleDef* d = findModule(m.type);
-      if (!d || (m.type.rfind("io.", 0) == 0 && m.type != "io.voice" && m.type != "io.out" && m.type != "io.final"))
-        continue;
-      for (const auto& s : d->params) {
-        // Only what a route can reach (sanitize() drops routes onto the rest, e.g. Final Output's pans).
-        if (!knobParam(s) || !s.modulatable) continue;
-        items.push_back(W(m.id) + L" · " + W(s.name));
-        targets.push_back({m.id, s.key});
-      }
-    }
-    const int pick = ui.dropdown(id("adddest", hs(key)), add, L"+ Add destination", items);
-    if (pick >= 0 && size_t(pick) < targets.size()) addRoute(key, targets[size_t(pick)].first, targets[size_t(pick)].second, 0.5f);
-  }
-  if (key.rfind("note:", 0) == 0)
-    gfx.text(L"Each voice gets its own note's value; on a global module it's the newest note.", cutTop(body, 18),
-             Font::Small, th::faint);
-  else if (key.rfind("macro:", 0) == 0)
-    gfx.text(L"Move this macro below or from a MIDI controller.",
-             cutTop(body, 18), Font::Small, th::faint);
-  else
-    gfx.text(L"An effective depth of +100% spans the parameter's full range.", cutTop(body, 18),
-             Font::Small, th::faint);
-  cutTop(body, 6);
-  gfx.text(L"DESTINATIONS", cutTop(body, 22), Font::Header, th::dim);
-  const Rect destinationList = body;
-  gfx.pushClip(destinationList);
-  ui.setHitClip(destinationList);
-  body.y -= routes.destinationScroll;
-
-  auto drawLiveParam = [&](Rect live, const PortRef& to, const ModuleDef* d, int pi) {
-    gfx.fillRound(live, 3, th::inset);
-    if (!d || pi < 0) return;
-    const ParamSpec& spec = d->params[size_t(pi)];
-    const float base = spec.toNorm(engine().param(to.module, spec.key));
-    const float now = engine().paramModulated(to.module, pi);
-    Rect track = live.inset(6, live.h * 0.5f - 2);
-    gfx.fill(track, th::ghost);
-    gfx.fill(Rect{track.x + track.w * base - 1, track.y - 4, 2, track.h + 8}, th::glass);
-    if (std::isfinite(now)) gfx.fillCircle(track.x + track.w * std::clamp(now, 0.f, 1.f), track.cy(), 4, th::mod);
-  };
-  int removeMod = -1, removeCable = -1;
-  int rows = 0;
-  for (size_t i = 0; i < p.mods.size(); ++i) {
-    const ModRoute& mr = p.mods[i];
-    if (keyOf(mr.from) != key) continue;
-    ++rows;
-    const PatchModule* dm = p.find(mr.to.module);
-    const ModuleDef* dd = dm ? findModule(dm->type) : nullptr;
-    const int pi = dd ? dd->paramIndex(mr.to.port) : -1;
-    const std::wstring dest = W(mr.to.module) + L" · " + (pi >= 0 ? W(dd->params[size_t(pi)].name) : W(mr.to.port));
-    Rect row = cutTop(body, 30, 6);
-    Rect x = cutRight(row, 26, 6);
-    Rect live = cutRight(row, 150, 10);
-    const float amount = routeGain(p, mr);
-    std::wstring depth = fmt(L"%+.0f%%", mr.depth * 100);
-    if (amount != 1.f) depth += fmt(L" (%+.0f%% effective)", mr.depth * amount * 100);
-    float norm = (mr.depth + 1.f) * 0.5f;
-    if (ui.slider(id("depth", i * 7919 + hs(mr.to.module + mr.to.port)), row, norm, 0.5f, dest, depth, th::mod)) {
-      engine().edit().mods[i].depth = std::clamp(norm * 2.f - 1.f, -1.f, 1.f);
-      host.deferCommit();
-    }
-    drawLiveParam(live, mr.to, dd, pi);
-    if (ui.button(id("rmroute", i * 31 + std::hash<std::wstring>{}(dest)), x, L"\x00D7")) removeMod = int(i);
-  }
-  for (size_t i = 0; i < p.cables.size(); ++i) {
-    const Cable& c = p.cables[i];
-    if (keyOf(c.from) != key) continue;
-    ++rows;
-    const PatchModule* dm = p.find(c.to.module);
-    const ModuleDef* dd = dm ? findModule(dm->type) : nullptr;
-    const PortSpec* input = endpointSpec(dd, c.to.port, true);
-    Rect row = cutTop(body, 30, 6);
-    Rect x = cutRight(row, 26, 6);
-    if (input && input->paramIndex >= 0) drawLiveParam(cutRight(row, 150, 10), c.to, dd, input->paramIndex);
-    gfx.fillRound(row, 3, th::inset);
-    Rect amount = cutRight(row, 65, 8);
-    gfx.text(L"Cable into " + W(c.to.module) + L" · " + W(input ? input->name : c.to.port), row.inset(8, 0),
-             Font::Small, th::dim);
-    gfx.text(fmt(L"%+.0f%%", connectionGain(p, c.from, c.to) * 100), amount.inset(6, 0), Font::Mono, th::text, HA::R);
-    if (ui.button(id("rmcable", i * 37 + hs(c.to.module + c.to.port)), x, L"\x00D7")) removeCable = int(i);
-  }
-  if (!rows) {
-    cutTop(body, 20);
-    gfx.text(L"Nothing follows " + sourceLabel(key) + L" yet.", cutTop(body, 22), Font::Normal, th::dim);
-    gfx.text(L"Add a destination by name or use Assign to knobs.",
-             cutTop(body, 20), Font::Small, th::faint);
-  }
-  ui.clearHitClip();
-  gfx.popClip();
-  gfx.popClip();
-  scrollArea(ui, destinationList, body.y + routes.destinationScroll - destinationList.y, routes.destinationScroll);
-  if (removeMod >= 0) {
-    engine().edit().mods.erase(engine().edit().mods.begin() + removeMod);
-    inst.commitEdit();
-  } else if (removeCable >= 0) {
-    Patch& e = engine().edit();
-    const Cable c = e.cables[size_t(removeCable)];
-    e.cables.erase(e.cables.begin() + removeCable);
-    inst.commitEdit();
-    const PatchModule* dm = patch().find(c.to.module);
-    const PortSpec* input = endpointSpec(dm ? findModule(dm->type) : nullptr, c.to.port, true);
-    host.say(L"Unplugged " + sourceLabel(key) + L" from " + W(c.to.module) + L" " +
-                 W(input ? input->name : c.to.port), 5);
+  if (ui.isHot(wid)) {
+    const wchar_t* action = editKnob || canAssign ? L" · Drag for depth" :
+        envelope ? L" · Shift-drag for fine · Double-click to reset" : L" · Double-click to reset";
+    const std::wstring scopedName = scope.empty() ? W(spec.name) : W(spec.name) + L" · " + scope;
+    ui.tooltip(scopedName + L" · " + paramText(d, spec, value) + action);
   }
 }
 
-void FrontPanel::drawNoteReadout(Rect r) {
-  gfx.fillRound(r, 6, th::panel);
-  gfx.strokeRound(r, 6, th::border);
-  Rect row = r.inset(12, 0);
-  gfx.text(L"LATEST VOICE", cutLeft(row, 116, 8), Font::Header, th::dim);
-  const int focus = engine().focusLane();
-  if (focus >= 0) {
-    const auto lv = engine().laneView(focus);
-    const std::wstring note = std::wstring(kNoteNames[lv.note % 12]) + std::to_wstring(lv.note / 12 - 1);
-    gfx.text(note + L"  ·  Voice " + std::to_wstring(focus + 1), cutLeft(row, 114), Font::Bold, th::text);
-    gfx.text(lv.gate ? L"Held" : L"Releasing", cutLeft(row, 104, 8), Font::Small, lv.gate ? th::ok : th::dim);
-    const std::pair<const wchar_t*, float> values[] = {{L"Velocity", lv.velocity}, {L"Pressure", lv.pressure},
-                                                     {L"Timbre", lv.timbre}};
-    for (const auto& [label, value] : values)
-      gfx.text(std::wstring(label) + L"  " + fmt(L"%.0f%%", value * 100), cutLeft(row, 126, 8), Font::Small, th::dim);
-  } else {
-    gfx.text(L"Play a note to see velocity, pressure and timbre.", row, Font::Small, th::dim);
+float FrontPanel::playRouteDetailsHeight(const PatchModule& m) const {
+  if (playDetails_.module != m.id) return 0;
+  const auto links = playLinks(playDetails_);
+  return links.empty() ? 0.f : 30.f + 29.f * float(links.size());
+}
+
+void FrontPanel::drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, Rect r) {
+  if (playDetails_.module != m.id) return;
+  const auto links = playLinks(playDetails_);
+  if (links.empty()) return;
+  const int param = d.paramIndex(playDetails_.port);
+  if (param < 0) return;
+  gfx.fillRound(r, 4, th::inset);
+  gfx.strokeRound(r, 4, th::border);
+  Rect row = r.inset(6, 4);
+  Rect header = cutTop(row, 20, 3);
+  if (ui.button(id("play-close-routes", hs(m.id)), cutRight(header, 46, 4), L"Close")) {
+    playDetails_ = {};
+    escape();
+    return;
+  }
+  gfx.text(W(d.params[size_t(param)].name) + L" modulation", header, Font::Label, th::text);
+  for (const auto& link : links) {
+    Rect line = cutTop(row, 25, 4);
+    const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
+    const Color color = sourceColor(keyOf(link.from));
+    const Rect remove = cutRight(line, 25, 4);
+    const Rect amount = cutRight(line, 70, 5);
+    const std::wstring label = playSourceLabel(link.from);
+    if (link.cable) {
+      gfx.text(label, line.inset(4, 0), Font::Small, th::text);
+      gfx.text(L"Cable " + fmt(L"%+.0f%%", link.effective * 100), amount, Font::Tiny, th::dim, HA::R);
+    } else {
+      const uint64_t sourceId = id("play-edit-route", salt);
+      if (ui.chip(sourceId, line, label, playEditSource_ == link.from, color)) {
+        escape();
+        playEditSource_ = link.from;
+      }
+      if (ui.isHot(sourceId)) ui.tooltip(label + L" · Select and drag the knob to change depth");
+      const uint64_t depthId = id("play-route-depth", salt);
+      const std::wstring depth = fmt(L"%+.0f%%", link.depth * 100);
+      float norm = (link.depth + 1.f) * 0.5f;
+      if (ui.slider(depthId, amount, norm, 0.5f, L"", depth, color)) {
+        Patch& p = engine().edit();
+        const auto route = std::find_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& mod) {
+          return mod.from == link.from && mod.to == link.to;
+        });
+        if (route != p.mods.end()) {
+          route->depth = norm * 2.f - 1.f;
+          host.deferCommit();
+        }
+      }
+      if (ui.isHot(depthId)) {
+        const std::wstring effective = fmt(L"%+.0f%% effective", link.effective * 100);
+        ui.tooltip(L"Drag for signed depth · " + effective);
+      }
+    }
+    const uint64_t removeId = id("play-remove-route", salt);
+    if (ui.button(removeId, remove, L"×")) removePlayLink(link);
+    if (ui.isHot(removeId)) ui.tooltip(link.cable ? L"Unplug this cable" : L"Remove this assignment");
   }
 }
 
@@ -1380,14 +1793,31 @@ void FrontPanel::drawMacros(Rect r) {
     const int count = found != destinationCount.end() ? found->second : 0;
     const std::wstring routes = std::to_wstring(count) + (count == 1 ? L" route" : L" routes");
     const std::wstring percent = fmt(L"%.0f%%", value * 100);
-    gfx.text(count ? percent + L" · " + routes : percent, Rect{cell.x, cell.b() - 13, cell.w, 12},
+    const Rect routeReadout{cell.x, cell.b() - 13, cell.w, 12};
+    gfx.text(count ? percent + L" · " + routes : percent, routeReadout,
              Font::MonoSmall, count ? th::mod : th::dim, HA::C);
+    if (page_ == Play && count) {
+      const uint64_t readoutId = id("play-macro-targets", uint64_t(i));
+      const bool hov = ui.hit(readoutId, routeReadout);
+      ui.pressedOn(readoutId);
+      if (hov) {
+        ui.cursor = IDC_HAND;
+        ui.tooltip(L"Show " + label + L" targets in Sources");
+      }
+      if (ui.clickedOn(readoutId)) showRoutes(key);
+    }
     if (!ui.isHot(wid)) continue;
 
     std::wstring tip = sourceLabel(key) + L" · " + percent + L" · " + routes;
-    tip += waiting ? L" · waiting for MIDI knob pickup" : L" · right-click for routes";
+    tip += waiting ? L" · waiting for MIDI knob pickup" :
+                    (page_ == Play ? L" · right-click to assign" : L" · right-click for routes");
     ui.tooltip(tip);
     if (ui.in.rpressed) {
+      if (page_ == Play) {
+        if (armed_ == key) escape();
+        else armAssignment(key);
+        continue;
+      }
       menuActions_.clear();
       std::vector<std::wstring> items = {L"Assign by clicking knobs", L"Show routes", L"Clear routes"};
       menuActions_.push_back([this, key] { armAssignment(key); });

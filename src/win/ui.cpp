@@ -13,6 +13,7 @@ constexpr float kPopupMaxH = 440.f;
 void Ui::beginFrame() {
   blocked_ = false;
   cursor = IDC_ARROW;
+  if (in.pressed) knobDragId_ = 0;
   if (popupOpen_) {
     if (popupRect_.contains(in.mx, in.my)) {
       blocked_ = true;
@@ -146,31 +147,98 @@ bool Ui::slider(uint64_t wid, const Rect& r, float& norm, float def, std::wstrin
   return changed;
 }
 
-bool Ui::knob(uint64_t wid, float cx, float cy, float rad, float& norm, float def, Color color, bool dimmed) {
+bool Ui::fader(uint64_t wid, const Rect& travel, float& norm, float def, Color color, bool adjustable, float live) {
+  const Rect bounds = travel.inset(0.f, -9.f);
+  const bool hot = hit(wid, bounds);
+  const float before = norm;
+  const auto capY = [&](float position) { return travel.b() - position * travel.h; };
+  if (adjustable && travel.h > 0.f) {
+    if (pressedOn(wid)) {
+      if (!in.shift && std::fabs(in.my - capY(norm)) > 9.f)
+        norm = std::clamp((travel.b() - in.my) / travel.h, 0.f, 1.f);
+      dragStartValue = norm;
+    }
+    if (isActive(wid) && (in.down || in.released))
+      norm = std::clamp(dragStartValue + (dragStartY - in.my) / travel.h * (in.shift ? 0.1f : 1.f), 0.f, 1.f);
+    if (hot && in.dbl) {
+      norm = dragStartValue = def;
+      dragStartY = in.my;
+    }
+    if (hot && in.ctrl && in.wheel != 0.f) {
+      norm = std::clamp(norm + in.wheel * (in.shift ? 0.002f : 0.02f), 0.f, 1.f);
+      in.wheel = 0.f;
+    }
+  }
+  if (hot || isActive(wid)) cursor = IDC_SIZENS;
+
+  const float cx = travel.cx();
+  g_.fillRound({cx - 3.f, travel.y - 3.f, 6.f, travel.h + 6.f}, 3.f, th::inset);
+  g_.line(cx + 2.5f, travel.y, cx + 2.5f, travel.b(), th::borderHi);
+  const float y = capY(norm);
+  const float width = std::min(27.f, travel.w);
+  const Rect cap{cx - width * 0.5f, y - 8.f, width, 16.f};
+  const Color top = hot || isActive(wid) ? mix(th::text, color, 0.32f) : rgb(0xAAB3BF);
+  g_.fillRound({cap.x + 1.f, cap.y + 2.f, cap.w, cap.h}, 2.f, th::inset);
+  g_.fillGradientV(cap, top, rgb(0x434D5B));
+  g_.stroke(cap, th::borderHi);
+  g_.line(cap.x + 3.f, y, cap.r() - 3.f, y, th::inset, 2.f);
+  g_.line(cap.x + 3.f, y - 1.f, cap.r() - 3.f, y - 1.f, color);
+  if (live >= 0.f) {
+    const float at = capY(std::clamp(live, 0.f, 1.f));
+    g_.fillCircle(travel.r() - 2.f, at, 2.5f, th::mod);
+  }
+  return norm != before;
+}
+
+bool Ui::knob(uint64_t wid, float cx, float cy, float rad, float& norm, float def, Color color, bool dimmed,
+              bool allowWheel, KnobDrag drag) {
   const Rect r{cx - rad - 3, cy - rad - 3, 2 * rad + 6, 2 * rad + 6};
   const bool hov = hit(wid, r);
+  const bool envelope = drag == KnobDrag::Envelope;
   bool changed = false;
-  if (pressedOn(wid)) dragStartValue = norm;
-  if (isActive(wid) && in.down) {
+  if (pressedOn(wid)) {
+    if (envelope) {
+      knobDragId_ = wid;
+      knobDragY_ = in.my;
+      knobDragValue_ = norm;
+    } else {
+      dragStartValue = norm;
+    }
+  }
+  const bool active = isActive(wid);
+  const bool turning = active && envelope && knobDragId_ == wid;
+  if (turning && (in.down || in.released)) {
+    // Apply the modifier to new motion only and discard travel past either end stop.
+    const float dy = knobDragY_ - in.my;
+    knobDragY_ = in.my;
+    const float speed = std::fabs(dy) / std::max(0.001f, dt);
+    const float sweep = 320.f - 170.f * std::min(speed / 720.f, 1.f);
+    const float v = std::clamp(knobDragValue_ + dy / (in.shift ? 1600.f : sweep), 0.f, 1.f);
+    if (v != knobDragValue_) {
+      knobDragValue_ = norm = v;
+      changed = true;
+    }
+  } else if (active && in.down && !envelope) {
     const float v = std::clamp(dragStartValue + (dragStartY - in.my) / (in.shift ? 1200.f : 150.f), 0.f, 1.f);
     if (v != norm) {
       norm = v;
       changed = true;
     }
-    cursor = IDC_SIZENS;
   }
   if (hov && in.dbl) {
     norm = def;
+    if (turning) knobDragValue_ = norm;
     changed = true;
   }
-  if (hov && in.wheel != 0) {
+  if (hov && allowWheel && in.wheel != 0) {
     norm = std::clamp(norm + in.wheel * (in.shift ? 0.002f : 0.02f), 0.f, 1.f);
+    if (turning) knobDragValue_ = norm;
     in.wheel = 0;
     changed = true;
   }
-  if (hov && !isActive(wid)) cursor = IDC_SIZENS;
+  if (hov || (active && in.down)) cursor = IDC_SIZENS;
   const float a0 = kPi * 0.75f, a1 = kPi * 2.25f;
-  g_.fillCircle(cx, cy, rad, hov ? th::panelHi : th::inset);
+  g_.fillCircle(cx, cy, rad, turning ? mix(th::inset, color, 0.15f) : (hov ? th::panelHi : th::inset));
   g_.arc(cx, cy, rad - 2, a0, a1, th::ghost, 3);
   const float a = a0 + (a1 - a0) * std::clamp(norm, 0.f, 1.f);
   g_.arc(cx, cy, rad - 2, a0, a, dimmed ? alpha(color, 0.45f) : color, 3);

@@ -95,6 +95,16 @@ class Engine {
   bool setPortAmount(const std::string& moduleId, const std::string& key, bool input, float amount);
   // UI readout of a module (meters, tuner). 0 if unknown.
   float readout(const std::string& moduleId, int index) const;
+  StereoPeaks mixerPeaks(const std::string& moduleId, int channel) const;
+  // The stereo bus after the patch's own output processing. These controls
+  // belong to the engine and carry across patch loads.
+  void setMasterGain(float linear);
+  void setMasterPan(float pan);
+  void setMasterMuted(bool muted) { masterMuted_.store(muted, std::memory_order_relaxed); }
+  float masterGain() const { return masterGain_.load(std::memory_order_relaxed); }
+  float masterPan() const { return masterPan_.load(std::memory_order_relaxed); }
+  bool masterMuted() const { return masterMuted_.load(std::memory_order_relaxed); }
+  StereoPeaks masterPeaks() const { return masterMeter_.peaks(); }
   // Releases plans the audio thread no longer uses. Call regularly.
   void collectGarbage();
   bool popEvent(EngineEvent& e) { return events_.pop(e); }
@@ -286,8 +296,12 @@ class Engine {
   bool clockFollow_ = true;
   float perNoteBendRange_ = 48.f;
   std::array<float, 128> tune_{};  // note -> semitones (audio thread)
-  float masterGain_ = 1.f, channelVolume_ = 1.f;
-  float gainSmoothed_ = 1.f;
+  std::atomic<float> masterGain_{1.f}, masterPan_{0.f};
+  std::atomic<bool> masterMuted_{false};
+  StereoPeakMeter masterMeter_;
+  int masterMeterFrames_ = 0;
+  float channelVolume_ = 1.f;
+  float gainSmoothedL_ = 1.f, gainSmoothedR_ = 1.f;
   uint64_t blockIndex_ = 0;
   std::array<float, kMacroCount> macros_{};
   std::array<uint32_t, kMacroCount> macroValues_{};

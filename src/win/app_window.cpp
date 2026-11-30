@@ -397,8 +397,8 @@ struct AppWindow::Impl {
   // Offline audio (screenshot mode / no device).
   std::vector<float> offL, offR;
   std::wstring clipName, clipError;
-  bool pickClipRequested = false;
-  bool saveClipRequested = false;
+  enum class ClipDialog { None, Open, SaveAs };
+  ClipDialog clipDialog = ClipDialog::None;
 
   // Every page but Patch.
   std::unique_ptr<FrontPanel> front;
@@ -419,6 +419,8 @@ struct AppWindow::Impl {
     h.findDevices = [this] { discoverEndpoints(true); };
     h.sourceName = [this](uint16_t src) { return sv.midi ? sv.midi->sourceName(src) : L"Source " + std::to_wstring(src); };
     h.noteInSource = [this](const PatchModule& m, Rect r) { noteInSourcePicker(m, r, 2); };
+    h.addPreset = [this](int index) { return addPresetToPatch(index); };
+    h.savePreset = [this] { savePreset(); };
     front = std::make_unique<FrontPanel>(ui, inst, std::move(h));
   }
 
@@ -499,22 +501,11 @@ struct AppWindow::Impl {
     if (now - devicesAt > 4.0) refreshDevices(now);
     announceSilentNoteIns();
 
-    // Output meter from the peak readouts (2, 3) of what feeds the sound card: the Final
-    // Output when there is one, else the loudest Output.
-    float pl = 0, pr = 0;
-    if (const PatchModule* fin = patch().finalOutput()) {
-      pl = engine().readout(fin->id, 2);
-      pr = engine().readout(fin->id, 3);
-    } else {
-      for (const auto& m : patch().modules)
-        if (m.type == "io.out") {
-          pl = std::max(pl, engine().readout(m.id, 2));
-          pr = std::max(pr, engine().readout(m.id, 3));
-        }
-    }
+    // The top meter follows the same bus as the Master strip on Play.
+    const auto peaks = engine().masterPeaks();
     const float decay = std::exp(-ui.dt / 0.35f);
-    peakL = std::max(pl, peakL * decay);
-    peakR = std::max(pr, peakR * decay);
+    peakL = std::max(peaks.left, peakL * decay);
+    peakR = std::max(peaks.right, peakR * decay);
     cpuShown += (engine().cpuLoad() - cpuShown) * 0.15f;
   }
 
@@ -631,24 +622,25 @@ struct AppWindow::Impl {
 
   void render() {
     if (!hwnd || !createTarget()) return;
-    if (pickClipRequested) {
-      pickClipRequested = false;
-      openClip();
-      if (!hwnd || !createTarget()) return;
-    }
-    if (saveClipRequested) {
-      saveClipRequested = false;
-      saveClipAs();
-      if (!hwnd || !createTarget()) return;
-    }
     update();
     const D2D1_SIZE_F sz = rt->GetSize();
+    const bool drawingClip = front->page() == FrontPanel::Clip;
     const HRESULT hr = drawAll(rt.Get(), brush.Get(), sz.width, sz.height, false);
     if (hr == HRESULT(D2DERR_RECREATE_TARGET)) discardTarget();
     ++framesRendered;
     if (testMode && framesRendered == test.frames) {
       exitCode = capture() ? 0 : 3;
       DestroyWindow(hwnd);
+      return;
+    }
+    // The picker is modal. Present Clip Player first so a shortcut from
+    // another view shows the transport behind the dialog.
+    if (front->page() != FrontPanel::Clip) {
+      clipDialog = ClipDialog::None;
+    } else if (drawingClip && SUCCEEDED(hr)) {
+      const ClipDialog dialog = std::exchange(clipDialog, ClipDialog::None);
+      if (dialog == ClipDialog::Open) openClip();
+      if (dialog == ClipDialog::SaveAs) saveClipAs();
     }
   }
 
@@ -728,8 +720,8 @@ struct AppWindow::Impl {
     } else {
       if (drag != Drag::None) drag = Drag::None;
       panButton = PanButton::None;
-      if (front->page() == FrontPanel::Play) drawClipTransport(all);
-      front->drawPage(all);
+      if (front->page() == FrontPanel::Clip) drawClipTransport(all);
+      else front->drawPage(all);
     }
     drawBottom(bottom);
     front->drawPageStrip(strip);
@@ -787,7 +779,7 @@ struct AppWindow::Impl {
 
   void loadClip(const std::filesystem::path& path) {
     stopRecording();
-    front->setPage(FrontPanel::Play);
+    front->setPage(FrontPanel::Clip);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto end = in.tellg();
     if (end < 0) {
@@ -824,7 +816,6 @@ struct AppWindow::Impl {
 
   void openClip() {
     stopRecording();
-    front->setPage(FrontPanel::Play);
     ComPtr<IFileOpenDialog> dialog;
     const auto failed = [this] { clipError = L"Couldn’t open the MIDI file picker."; };
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
@@ -896,7 +887,7 @@ struct AppWindow::Impl {
     else say(L"Saved " + clipName);
   }
 
-  void drawClipTransport(Rect& bounds) {
+  void drawClipTransport(Rect bounds) {
     const bool narrow = bounds.w < 950;
     cutTop(bounds, 6);
     const Rect panel = cutTop(bounds, narrow ? 84.f : 52.f, 8).inset(12, 0);
@@ -908,7 +899,7 @@ struct AppWindow::Impl {
     const MidiClip* clip = rec ? nullptr : sv.clip->clip();
     const std::wstring_view status = rec ? L"Recording…" : clip ? std::wstring_view(clipName) : L"No file loaded";
     if (ui.button(id("clip-save"), cutRight(fileRow, 82, 6), L"Save As…", false, clip != nullptr))
-      saveClipRequested = true;
+      clipDialog = ClipDialog::SaveAs;
     if (clip && ui.isHot(id("clip-save"))) ui.tooltip(L"Save the loaded file as MIDI 2.0 or Standard MIDI");
     if (ui.chip(id("clip-rec"), cutRight(fileRow, 112, 12), rec ? L"Stop recording" : L"Record", rec, th::bad))
       toggleRecording();
@@ -924,7 +915,7 @@ struct AppWindow::Impl {
     if (clip && ui.hit(fileInfo, info)) ui.tooltip(clipName);
 
     if (ui.button(id("clip-open"), cutLeft(fileRow, openWidth, narrow ? 0.f : 14.f), L"Open…", !clip && !rec))
-      pickClipRequested = true;
+      clipDialog = ClipDialog::Open;
     if (ui.isHot(id("clip-open"))) ui.tooltip(L"Open a .mid, .midi or .midi2 file (Ctrl+O)");
     if (!narrow) row = fileRow;
 
@@ -1022,7 +1013,8 @@ struct AppWindow::Impl {
 
     // Right side, right to left. Device pickers need ~310 DIPs; the meter
     // and the stats give way first on narrow windows.
-    const float core = 68 + 180, pickers = 310;
+    const bool showRecording = recording() && front->page() != FrontPanel::Clip;
+    const float core = 248.f + (showRecording ? 82.f : 0.f), pickers = 310.f;
     const bool showMeter = row.w >= core + pickers + 102, showStats = row.w >= core + pickers + 102 + 142;
     if (ui.button(id("panic"), cutRight(row, 60, 8), L"Panic")) {
       sv.clip->stop();
@@ -1030,10 +1022,10 @@ struct AppWindow::Impl {
       say(L"All notes off, every module reset");
     }
     if (ui.isHot(id("panic"))) ui.tooltip(L"All notes off and reset every module");
-    if (recording() && front->page() != FrontPanel::Play) {
+    if (showRecording) {
       const std::wstring recLabel = L"REC " + recTime(inst.recorder().elapsed(inst.clockMicros()));
-      if (ui.chip(id("rec-chip"), cutRight(row, 74, 8), recLabel, true, th::bad)) front->setPage(FrontPanel::Play);
-      if (ui.isHot(id("rec-chip"))) ui.tooltip(L"Recording (Ctrl+R stops). Click to open the Play transport.");
+      if (ui.chip(id("rec-chip"), cutRight(row, 74, 8), recLabel, true, th::bad)) front->setPage(FrontPanel::Clip);
+      if (ui.isHot(id("rec-chip"))) ui.tooltip(L"Recording (Ctrl+R stops). Click to open Clip Player.");
     }
     if (showMeter) drawStereoMeter(cutRight(row, 90, 12));
     static const wchar_t* profileNames[] = {L"MPE", L"Knobs", L"Clock"};
@@ -1166,15 +1158,15 @@ struct AppWindow::Impl {
 
   // Top bar "+": merges preset `index` into this patch as more parts (Instrument::addPreset),
   // then selects what came in and frames it with the Final Output that mixes it.
-  void addPresetToPatch(int index) {
-    if (index < 0 || index >= inst.presets().size()) return;
+  bool addPresetToPatch(int index) {
+    if (index < 0 || index >= inst.presets().size()) return false;
     const std::wstring name = W(inst.presets().at(index).patch.name);
     std::set<std::string> before;
     for (const auto& m : patch().modules) before.insert(m.id);
     const PresetMerge r = inst.addPreset(index);
     if (!r.ok) {
       say(L"Couldn't add " + name + L": " + (r.error.empty() ? std::wstring(L"nothing changed") : W(r.error)), 6);
-      return;
+      return false;
     }
     // The merge committed a new module list: work from ids only.
     restoreModuleFocus();
@@ -1202,6 +1194,7 @@ struct AppWindow::Impl {
       msg += L" (dropped " + std::to_wstring(r.problems.size()) +
              (r.problems.size() == 1 ? L" invalid item)" : L" invalid items)");
     say(msg, 5);
+    return true;
   }
 
   // ---------------------------------------------------------------- canvas
@@ -2610,19 +2603,10 @@ struct AppWindow::Impl {
     cutTop(body, 6);
   }
 
-  // What feeds Final Output channel k (0-based), e.g. "out2 · ch 2"; "" when nothing is cabled in.
-  // An Output shows the channel of its part's Note In.
-  std::wstring finalFeed(const Patch& p, const std::string& fin, int k) {
-    const std::string lk = "l" + std::to_string(k + 1), rk = "r" + std::to_string(k + 1);
-    const Cable *l = nullptr, *r = nullptr;
-    for (const auto& c : p.cables) {
-      if (c.to.module != fin) continue;
-      if (c.to.port == lk) l = &c;
-      else if (c.to.port == rk) r = &c;
-    }
-    auto name = [&](const Cable& c) {
-      std::wstring s = W(c.from.module);
-      const PatchModule* src = p.find(c.from.module);
+  std::wstring finalFeed(const Patch& p, const PatchMixerChannel& channel) {
+    const auto name = [&](const std::string& id) {
+      std::wstring s = W(id);
+      const PatchModule* src = p.find(id);
       const std::string part = src && src->type == "io.out" ? p.partOf(*src) : std::string();
       if (!part.empty()) {
         const int ch = int(std::lround(engine().param(part, "channel")));
@@ -2630,10 +2614,9 @@ struct AppWindow::Impl {
       }
       return s;
     };
-    if (l && r && r->from.module != l->from.module) return name(*l) + L" / " + name(*r);
-    if (l) return name(*l);
-    if (r) return name(*r);
-    return {};
+    if (channel.left.empty()) return name(channel.right);
+    if (channel.right.empty() || channel.right == channel.left) return name(channel.left);
+    return name(channel.left) + L" / " + name(channel.right);
   }
 
   // A level slider's text: "-inf" at the bottom of the range (silent), else dB.
@@ -2671,45 +2654,39 @@ struct AppWindow::Impl {
     if (ui.chip(id(mid + "/" + s.key, 21), r, label, on, c)) inst.setParam(mid, s.key, on ? 0.f : 1.f);
   }
 
-  // Final Output in the inspector: a strip per channel (what feeds it, its peak, level, pan,
-  // mute; dimmed while nothing is cabled in), then the master volume, soft clip and meter.
   void finalMixer(Rect& body, const ModuleDef& d, const std::string& mid) {
-    section(body, L"MIXER");
+    section(body, L"MIXER INPUTS");
     const float decay = std::exp(-ui.dt / 0.35f);
-    for (int k = 0; k < Patch::kFinalChannels; ++k) {
+    for (const auto& channel : patch().mixerChannels()) {
+      if (channel.module != mid || channel.input < 0) continue;
+      const int k = channel.input;
       const std::string n = std::to_string(k + 1);
-      const std::wstring feed = finalFeed(patch(), mid, k);
-      const bool used = !feed.empty();
       Rect strip = cutTop(body, 42, 8);
-      const Rect whole = strip;
       Rect head = cutTop(strip, 16, 2);
       Rect num = cutLeft(head, 18, 6);
-      gfx.fillRound(num, 3, used ? alpha(th::copper, 0.25f) : th::inset);
-      gfx.text(std::to_wstring(k + 1), num, Font::MonoSmall, used ? th::text : th::faint, HA::C);
+      gfx.fillRound(num, 3, alpha(th::copper, 0.25f));
+      gfx.text(std::to_wstring(k + 1), num, Font::MonoSmall, th::text, HA::C);
       float& peak = finalPeaks[size_t(k)];
       peak = std::max(engine().readout(mid, 4 + k), peak * decay);
       const Rect meter = cutRight(head, 90, 6);
       meterBar(Rect{meter.x, meter.cy() - 2.5f, meter.w, 5}, peak);
       gfx.text(readoutValue("io.final", 4 + k, peak), cutRight(head, 56, 4), Font::MonoSmall, th::dim, HA::R);
-      gfx.text(used ? feed : std::wstring(L"Nothing cabled in"), head, Font::Small, used ? th::text : th::faint);
+      gfx.text(finalFeed(patch(), channel), head, Font::Small, th::text);
       Rect ctl = cutTop(strip, 24);
       const Rect mute = cutRight(ctl, 54, 6);
       const Rect pan = cutRight(ctl, 84, 6);
       mixerSlider(d, mid, d.paramIndex("lvl" + n), ctl, L"Level");
       mixerSlider(d, mid, d.paramIndex("pan" + n), pan, L"Pan");
       mixerToggle(d, mid, d.paramIndex("mute" + n), mute, L"Mute", th::bad);
-      if (!used) gfx.fillRound(whole, 3, alpha(th::panel, 0.55f));
     }
     gfx.text(L"Cable an Output’s L and R into a channel’s inputs (“3 L”, “3 R”) to mix it in", cutTop(body, 18),
              Font::Tiny, th::faint);
 
-    section(body, L"MASTER");
+    section(body, L"OUTPUT TRIM");
     Rect row = cutTop(body, 26, 6);
     mixerToggle(d, mid, d.paramIndex("clip"), cutRight(row, 96, 6), L"Soft clip", th::glass);
     mixerSlider(d, mid, d.paramIndex("vol"), row, L"Volume");
-    // Readouts 2, 3: the top bar's OUT meter shows the same peaks while this feeds the sound card.
-    const bool feedsCard = patch().finalOutput() && patch().finalOutput()->id == mid;
-    const float l = feedsCard ? peakL : engine().readout(mid, 2), r = feedsCard ? peakR : engine().readout(mid, 3);
+    const float l = engine().readout(mid, 2), r = engine().readout(mid, 3);
     Rect m = cutTop(body, 14, 4);
     gfx.text(L"L", cutLeft(m, 12, 4), Font::Tiny, th::faint);
     meterBar(Rect{m.x, m.cy() - 3, m.w, 6}, l);
@@ -3159,14 +3136,18 @@ struct AppWindow::Impl {
     }
     const bool ctrl = GetKeyState(VK_CONTROL) < 0;
     if (ctrl && wp == 'O') {
-      if (!(lp & (1 << 30))) pickClipRequested = true;
+      if (!(lp & (1 << 30))) {
+        ui.dismissPopup();
+        front->setPage(FrontPanel::Clip);
+        clipDialog = ClipDialog::Open;
+      }
       return true;
     }
     if (ctrl && wp == 'R') {
       if (!(lp & (1 << 30))) toggleRecording();
       return true;
     }
-    if (!ctrl && front->page() == FrontPanel::Play && wp == VK_SPACE && !recording()) {
+    if (!ctrl && front->page() == FrontPanel::Clip && wp == VK_SPACE && !recording()) {
       if (!(lp & (1 << 30))) sv.clip->toggle();
       return true;
     }

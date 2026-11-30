@@ -43,21 +43,24 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 
 | View | Key | What's there |
 |---|---|---|
-| Play | F2 | Transport, sound controls, expression (F3), modulation (F4), effects (F5) |
+| Play | F2 | Expression and modulation sources, sound, effects and the output mixer |
+| Presets | F11 | Grouped catalog, sound and voice previews, per-part MIDI routing |
 | Intonation | F6 | Tuning, tonic, A4 from 415 to 466 Hz, scales, Launchpad link |
 | Launchpad | F7 | Scale and pad settings for the Launchpad firmware |
 | MIDI-CI | F8 | Responder state, discovered devices, message log |
 | Patch | F9 | Modules and cables |
+| Clip Player | F10 | Play, seek, record and save MIDI files |
 
 - **Patching:** click a module in the sidebar and it lands pre-wired. Drag from an output to an input. Right-click a cable to delete it. Audio runs left to right, control top to bottom.
-- **Modulation:** a purple ring on a knob shows its modulation. Right-click a knob to add or remove a source.
+- **Modulation** starts in Play’s Sources column. Select a source and click a knob or channel fader to assign it, or drag to set the depth. Press Esc to finish. The rings on knobs and the marker beside a fader show modulation. Right-click either control to manage its sources.
+- **Output mixer** shows one strip per stereo feed. Each strip has pan, mute, a vertical level fader, and L/R meters. A red clip light holds briefly after a peak reaches 0 dBFS. Click its row to clear it. Master at the right controls the summed audio and keeps its setting when you load a preset.
 - **On-screen keys:** click height sets velocity, vertical drag is pressure, sideways drag bends. `A W S E D F T G Y H U J K` plays an octave, `Z` and `X` shift it.
-- **Presets:** pick from the dropdown or send Program Change. Ctrl+S saves to `%APPDATA%\Alembic\Presets`.
-- **Files and recording:** Ctrl+O opens `.mid`, `.midi` or `.midi2`. Ctrl+R records a take to `%APPDATA%\Alembic\Recordings`.
+- **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
+- **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
 On the Launchpad page, set aftertouch to instant, then try presets 091 to 098. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.
 
-`Alembic.exe --no-audio --no-midi` runs the editor on its own. `--screenshot ui.png` renders the UI to a file. `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
+`Alembic.exe --no-audio --no-midi` runs the editor on its own. `--screenshot ui.png --page presets` captures the Presets page. `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
 
 ## More detail
 

@@ -174,6 +174,8 @@ void Engine::prepare(float sampleRate, int maxFrames) {
   cur_ = nullptr;
   plans_.clear();
   activeSerial_.store(0);
+  masterMeterFrames_ = 0;
+  masterMeter_.reset();
   for (auto& l : lanes_) {
     l->pitchS.prepare(sampleRate_, 2.f);
     l->pressS.prepare(sampleRate_, 8.f);
@@ -492,12 +494,21 @@ bool Engine::setPortAmount(const std::string& moduleId, const std::string& key, 
 }
 
 float Engine::readout(const std::string& moduleId, int index) const {
-  if (plans_.empty()) return 0;
-  const Plan& plan = *plans_.back();
-  auto it = plan.index.find(moduleId);
-  if (it == plan.index.end()) return 0;
-  const Instance& inst = *plan.nodes[size_t(it->second)]->inst;
-  return inst.dsp.empty() ? 0.f : inst.dsp[0]->readout(index);
+  const Instance* inst = viewInstance(moduleId);
+  return !inst || inst->dsp.empty() ? 0.f : inst->dsp[0]->readout(index);
+}
+
+StereoPeaks Engine::mixerPeaks(const std::string& moduleId, int channel) const {
+  const Instance* inst = viewInstance(moduleId);
+  return !inst || inst->dsp.empty() ? StereoPeaks{} : inst->dsp[0]->mixerPeaks(channel);
+}
+
+void Engine::setMasterGain(float linear) {
+  if (std::isfinite(linear)) masterGain_.store(std::clamp(linear, 0.f, 4.f), std::memory_order_relaxed);
+}
+
+void Engine::setMasterPan(float pan) {
+  if (std::isfinite(pan)) masterPan_.store(std::clamp(pan, -1.f, 1.f), std::memory_order_relaxed);
 }
 
 const Instance* Engine::viewInstance(const std::string& moduleId) const {
@@ -880,17 +891,23 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
     }
   }
 
-  // Master.
-  const float gainTarget = masterGain_ * channelVolume_ * channelVolume_;
+  // Master. Ramp both sides independently across one block on a control change.
+  const float gain = masterMuted() ? 0.f : masterGain() * channelVolume_ * channelVolume_;
+  const float pan = masterPan();
+  const float targetL = gain * std::min(1.f, 1.f - pan), targetR = gain * std::min(1.f, 1.f + pan);
   if (!plan.outputs.empty()) {
     const auto& [l, r] = plan.outputs.front();
-    const float step = (gainTarget - gainSmoothed_) / float(frames);
+    const float stepL = (targetL - gainSmoothedL_) / float(frames);
+    const float stepR = (targetR - gainSmoothedR_) / float(frames);
+    const auto write = [&](int i, float sampleL, float sampleR) {
+      gainSmoothedL_ += stepL;
+      gainSmoothedR_ += stepR;
+      left[i] = sampleL * gainSmoothedL_;
+      right[i] = sampleR * gainSmoothedR_;
+      masterMeter_.process(left[i], right[i]);
+    };
     if (plan.outputs.size() == 1) {
-      for (int i = 0; i < frames; ++i) {
-        gainSmoothed_ += step;
-        left[i] = l[i] * gainSmoothed_;
-        right[i] = r[i] * gainSmoothed_;
-      }
+      for (int i = 0; i < frames; ++i) write(i, l[i], r[i]);
     } else {
       for (int i = 0; i < frames; ++i) {
         float sumL = l[i], sumR = r[i];
@@ -899,15 +916,19 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
           sumL += outL[i];
           sumR += outR[i];
         }
-        gainSmoothed_ += step;
-        left[i] = sumL * gainSmoothed_;
-        right[i] = sumR * gainSmoothed_;
+        write(i, sumL, sumR);
       }
     }
   } else {
     std::fill(left, left + frames, 0.f);
     std::fill(right, right + frames, 0.f);
-    gainSmoothed_ = gainTarget;
+  }
+  gainSmoothedL_ = targetL;
+  gainSmoothedR_ = targetR;
+  masterMeterFrames_ += frames;
+  if (float(masterMeterFrames_) >= sampleRate_ * 0.05f) {
+    masterMeter_.publish();
+    masterMeterFrames_ = 0;
   }
 
   finishLanes(plan, tapPeaks);
@@ -1129,7 +1150,7 @@ void Engine::handleCommand(const Command& c) {
       internalRunning_ = false;
       break;
     case CommandType::SetMasterGain:
-      masterGain_ = std::clamp(c.value, 0.f, 4.f);
+      setMasterGain(c.value);
       break;
     case CommandType::SetMpe:
       mpeProfileOn_ = c.index != 0;
