@@ -62,6 +62,13 @@ struct PatchPart {
   VoiceMode mode = VoiceMode::Poly;
 };
 
+// A stereo feed to the sound card or to an occupied Final Output input.
+struct PatchMixerChannel {
+  std::string module;
+  int input = -1;  // Direct Output uses -1, Final Output uses a 0-based input pair.
+  std::string left, right;  // The modules feeding this pair, when wired to Final Output.
+};
+
 // What Patch::addPreset did.
 struct PresetMerge {
   bool ok = false;
@@ -113,6 +120,7 @@ struct Patch {
   static constexpr int kFinalChannels = 8;
   const PatchModule* finalOutput() const;
   PatchModule* finalOutput();
+  std::vector<PatchMixerChannel> mixerChannels() const;
   // The 0-based Final Output channel whose lK input is cabled from that module's
   // "l" output, else -1.
   int finalChannelOf(const std::string& outputId) const;

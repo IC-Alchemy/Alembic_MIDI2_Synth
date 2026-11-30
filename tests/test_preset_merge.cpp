@@ -117,6 +117,10 @@ TEST(final_output_dsp_and_meters) {
   CHECK(std::abs(dsp->readout(4) - ch1) < 1e-6f);
   CHECK(std::abs(dsp->readout(5) - 0.1f) < 1e-6f);
   CHECK(dsp->readout(6) == 0.f && dsp->readout(11) == 0.f);
+  const auto stereo = dsp->mixerPeaks(0);
+  CHECK(std::abs(stereo.left - 0.5f * ch1) < 1e-6f);
+  CHECK(std::abs(stereo.right - ch1) < 1e-6f);
+  CHECK(dsp->mixerPeaks(1).right == 0.f && dsp->mixerPeaks(2).left == 0.f);
 
   params[25] = 1.f;
   params[24] = 12.f;
@@ -155,6 +159,100 @@ TEST(final_output_engine_master_selection) {
   p.modules.resize(2);
   p.cables.clear();
   check(0.f);
+}
+
+TEST(direct_output_fader_balances_and_mutes_stereo) {
+  Patch p;
+  p.modules = {{"left", "util.cv", 0, 0, true, {{"offset", 0.5f}}},
+               {"right", "util.cv", 0, 0, true, {{"offset", -0.25f}}},
+               {"out", "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}}};
+  p.cables = {{{"left", "out"}, {"out", "l"}}, {{"right", "out"}, {"out", "r"}}};
+  p.enableConnectedAmounts();
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  block.run(e);
+  CHECK(block.l.back() == 0.5f && block.r.back() == -0.25f);
+
+  CHECK(e.setParam("out", "pan", 1.f));
+  block.run(e);
+  CHECK(block.l.back() == 0.f && block.r.back() == -0.25f);
+
+  CHECK(e.setParam("out", "mute", 1.f));
+  block.run(e);
+  CHECK(block.l.back() == 0.f && block.r.back() == 0.f);
+
+  CHECK(e.setParam("out", "mute", 0.f));
+  CHECK(e.setParam("out", "pan", 0.f));
+  CHECK(e.setParam("out", "vol", -60.f));
+  block.run(e);
+  CHECK(block.l.back() == 0.f && block.r.back() == 0.f);
+}
+
+TEST(mixer_meters_show_overload_before_soft_clip) {
+  Patch p;
+  p.modules = {{"signal", "util.cv", 0, 0, true, {{"offset", 1.f}}},
+               {"out", "io.out", 0, 0, true, {{"vol", 12.f}, {"pan", -1.f}}}};
+  p.cables = {{{"signal", "out"}, {"out", "l"}}};
+  p.enableConnectedAmounts();
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  for (int i = 0; i < 75; ++i) block.run(e);
+  const auto channel = e.mixerPeaks("out", 0);
+  const auto master = e.masterPeaks();
+  CHECK(channel.left > 1.f && channel.right == 0.f);
+  CHECK(std::abs(master.left - block.l.back()) < 1e-6f && master.right == 0.f);
+  CHECK(master.left > 0.f && master.left < 1.f);
+}
+
+TEST(master_fader_pan_and_mute_control_the_bus_across_patches) {
+  Patch p;
+  p.modules = {{"signal", "util.cv", 0, 0, true, {{"offset", 0.5f}}},
+               {"out", "io.out", 0, 0, true, {{"vol", 0.f}, {"clip", 0.f}}}};
+  p.cables = {{{"signal", "out"}, {"out", "l"}}};
+  p.enableConnectedAmounts();
+  Engine e;
+  e.loadPatch(p);
+  AudioBlock block;
+  e.setMasterGain(3.f);
+  e.setMasterPan(-1.f);
+  for (int i = 0; i < 150; ++i) block.run(e);
+  CHECK(block.l.back() == 1.5f && block.r.back() == 0.f);
+  CHECK(e.masterPeaks().left == 1.5f && e.masterPeaks().right == 0.f);
+
+  e.setMasterMuted(true);
+  p.ensureFinalOutput();
+  p.enableConnectedAmounts();
+  e.loadPatch(p);
+  for (int i = 0; i < 150; ++i) block.run(e);
+  CHECK(block.l.back() == 0.f && block.r.back() == 0.f);
+  CHECK(e.masterPeaks().left == 0.f && e.masterPeaks().right == 0.f);
+
+  e.setMasterMuted(false);
+  block.run(e);
+  block.run(e);
+  CHECK(std::abs(block.l.back() - 1.f) < 1e-6f && block.r.back() == 0.f);
+}
+
+TEST(mixer_channels_follow_occupied_stereo_feeds) {
+  Patch p;
+  CHECK(p.mixerChannels().empty());
+  p.modules = {{"lead", "io.out", 0, 0, true, {}}, {"bass", "io.out", 0, 0, true, {}}};
+  auto feeds = p.mixerChannels();
+  CHECK(feeds.size() == 2);
+  if (feeds.size() == 2) CHECK(feeds[0].module == "lead" && feeds[0].input == -1 && feeds[1].module == "bass");
+
+  p.modules.push_back({"mix", "io.final", 0, 0, true, {}});
+  p.cables = {{{"bass", "r"}, {"mix", "r8"}},
+              {{"lead", "l"}, {"mix", "l3"}}, {{"lead", "r"}, {"mix", "r3"}},
+              {{"lead", "l"}, {"mix", "param:lvl2"}}};
+  feeds = p.mixerChannels();
+  CHECK(feeds.size() == 2);
+  if (feeds.size() == 2) {
+    CHECK(feeds[0].module == "mix" && feeds[0].input == 2 && feeds[0].left == "lead" && feeds[0].right == "lead");
+    CHECK(feeds[1].module == "mix" && feeds[1].input == 7 && feeds[1].left.empty() && feeds[1].right == "bass");
+  }
 }
 
 TEST(final_output_engine_sums_in_patch_order) {
@@ -255,13 +353,18 @@ TEST(preset_merge_flattens_incoming_mixer_channels) {
   const auto mixer = incoming.ensureFinalOutput();
   incoming.cables[incoming.cables.size() - 2].to.port = "l8";
   incoming.cables.back().to.port = "r8";
+  incoming.modules.push_back({"meter1", "io.analyzer", 0, 0, true, {}});
+  incoming.cables.push_back({{"out1", "l"}, {"meter1", "in"}});
   incoming.find(mixer)->params = {{"lvl8", -14.f}, {"pan8", -0.25f}, {"mute8", 1.f}};
   incoming.mods.push_back({{"macros1", "m2"}, {mixer, "lvl8"}, -0.5f});
   incoming.find(mixer)->inputAmounts["param:lvl8"] = -0.25f;
+  const auto expectedCables = p.cables.size() + incoming.cables.size();
   const auto result = p.addPreset(incoming);
   CHECK(result.ok && result.problems.empty() && result.finalChannel == 1);
   CHECK(p.finalOutput()->id == destination);
   CHECK(std::count_if(p.modules.begin(), p.modules.end(), [](const auto& m) { return m.type == "io.final"; }) == 1);
+  CHECK(p.cables.size() == expectedCables);
+  CHECK(connected(p, {"out2", "l"}, {"meter1", "in"}));
   CHECK(connected(p, {"out2", "r"}, {destination, "r2"}));
   CHECK(param(p, destination, "lvl2") == -14.f);
   CHECK(param(p, destination, "pan2") == -0.25f);
@@ -269,6 +372,67 @@ TEST(preset_merge_flattens_incoming_mixer_channels) {
   CHECK((p.mods.back().from == PortRef{"macros2", "m2"}));
   CHECK((p.mods.back().to == PortRef{destination, "lvl2"}));
   CHECK(p.finalOutput()->portAmount("param:lvl2", true) == -0.25f);
+}
+
+TEST(preset_merge_routes_outputs_with_analyzer_cables_on_repeated_additions) {
+  Patch p = partPreset();
+  const auto mixer = p.ensureFinalOutput();
+  p.cables.push_back({{"out1", "r"}, {mixer, "r3"}});
+  Patch incoming = partPreset();
+  incoming.modules.push_back({"meter1", "io.analyzer", 0, 0, true, {}});
+  incoming.cables.push_back({{"out1", "l"}, {"meter1", "in"}});
+  const auto initialCables = p.cables.size();
+
+  const std::array channels{2, 4};
+  for (size_t i = 0; i < channels.size(); ++i) {
+    const auto output = "out" + std::to_string(i + 2);
+    const auto channel = std::to_string(channels[i]);
+    const auto result = p.addPreset(incoming);
+    CHECK(result.ok && result.problems.empty());
+    CHECK(result.finalChannel == channels[i] - 1 && p.finalChannelOf(output) == channels[i] - 1);
+    CHECK(connected(p, {output, "l"}, {mixer, "l" + channel}));
+    CHECK(connected(p, {output, "r"}, {mixer, "r" + channel}));
+    CHECK(connected(p, {output, "l"}, {"meter" + std::to_string(i + 1), "in"}));
+  }
+
+  CHECK(connected(p, {"out1", "r"}, {mixer, "r3"}));
+  CHECK(connected(p, {"out2", "l"}, {mixer, "l2"}));
+  CHECK(connected(p, {"out2", "l"}, {"meter1", "in"}));
+  CHECK(p.cables.size() == initialCables + channels.size() * (incoming.cables.size() + 2));
+}
+
+TEST(preset_merge_refuses_outputs_with_analyzer_cables_when_mixer_is_full) {
+  Patch p = partPreset();
+  const auto mixer = p.ensureFinalOutput();
+  for (int channel = 2; channel <= Patch::kFinalChannels; ++channel)
+    p.cables.push_back({{"out1", "r"}, {mixer, "r" + std::to_string(channel)}});
+  Patch incoming = partPreset();
+  incoming.modules.push_back({"meter1", "io.analyzer", 0, 0, true, {}});
+  incoming.cables.push_back({{"out1", "l"}, {"meter1", "in"}});
+  const auto before = p.toJson().dump();
+
+  const auto result = p.addPreset(incoming);
+  CHECK(!result.ok && result.error == "Final Output has no free channel");
+  CHECK(p.toJson().dump() == before);
+}
+
+TEST(preset_merge_preserves_an_incoming_right_only_mixer_route) {
+  Patch p = partPreset();
+  const auto mixer = p.ensureFinalOutput();
+  for (int channel = 2; channel <= Patch::kFinalChannels - 2; ++channel)
+    p.cables.push_back({{"out1", "r"}, {mixer, "r" + std::to_string(channel)}});
+  Patch incoming = partPreset();
+  incoming.ensureFinalOutput();
+  incoming.cables.erase(incoming.cables.end() - 2);  // Keep only the right mixer cable.
+
+  const auto expectedCables = p.cables.size() + 2 * incoming.cables.size();
+  const auto result = p.addPreset(incoming);
+  CHECK(result.ok && result.problems.empty());
+  const auto repeated = p.addPreset(incoming);
+  CHECK(repeated.ok && repeated.problems.empty());
+  CHECK(connected(p, {"out2", "r"}, {mixer, "r7"}));
+  CHECK(connected(p, {"out3", "r"}, {mixer, "r8"}));
+  CHECK(p.cables.size() == expectedCables);
 }
 
 TEST(preset_merge_rewires_output_when_its_mixer_only_connection_is_dropped) {

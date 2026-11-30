@@ -4,9 +4,9 @@
 //
 //   +------------------------------------------------------------------+
 //   | top bar: preset, voice mode, MIDI, audio, meters, profiles, panic |
-//   | views: Play, Intonation, Launchpad, MIDI-CI, Patch                 |
+//   | Play, Presets, Intonation, Launchpad, MIDI-CI, Patch, Clip Player |
 //   +------------------------------------------------------------------+
-//   | Play: MIDI transport and live performance controls, or on Patch: |
+//   | Play: live controls. Clip Player: MIDI transport. Patch:         |
 //   |   module palette | node canvas (cards, cables, routes) | inspector |
 //   +------------------------------------------------------------------+
 //   | macros (eight per bank, four banks), optional on-screen keys     |
@@ -56,7 +56,7 @@ struct UiTestOptions {
   int width = 1600, height = 960;
   std::string select;  // module id to select
   int tab = 0;         // inspector on the Patch page: 0 Module, 1 Patch, 2 MIDI-CI
-  std::wstring page;  // view or Play section name (empty: default)
+  std::wstring page;  // view name (empty: default)
   bool playChord = false;
 };
 

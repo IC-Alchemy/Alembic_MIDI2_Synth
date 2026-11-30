@@ -127,12 +127,21 @@ resource's schema.
 
 ## The window
 
-Five views share one engine and one patch. Play puts the MIDI file transport
-above sound, expression, modulation and effects controls. Its routing editor
-shows performance and modulation sources alongside their destinations.
-Intonation sets up tuning, and Launchpad and MIDI-CI manage connected devices.
-Patch shows the editable module graph. Every control that edits the synth
-writes to the same `Patch` that the graph displays.
+Seven views share one engine and one patch. Play puts expression and
+modulation sources, sound controls, effects and the output mixer in one
+workspace. Its routing editor shows sources alongside their destinations.
+Presets shows the catalog and the current patch's MIDI inputs. Clip Player
+handles MIDI file playback, seeking, recording and export. Intonation sets
+up tuning, and Launchpad and MIDI-CI manage connected devices. Patch shows
+the editable module graph. Patch controls write to the same `Patch` that
+the graph displays.
+
+The Play mixer shows the occupied stereo inputs of Final Output, or the
+direct Outputs that feed the sound card when there is no Final Output.
+Each channel keeps its level, pan and mute in the patch. The Master strip
+controls the engine's stereo bus after the patch and reports the peaks sent
+to the audio device. Direct Output channel meters measure before soft clipping
+so they can show an overload while soft clipping is enabled.
 
 ## Decisions worth knowing
 

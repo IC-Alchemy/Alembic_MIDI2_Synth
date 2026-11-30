@@ -394,6 +394,67 @@ TEST(ci_pe_set_params_and_patch) {
   CHECK(Json::parse(r.body)["name"].asString() == "Sent over PE");
 }
 
+TEST(ci_pe_round_trips_part_midi_routing) {
+  Rig rig;
+  rig.discover(256);
+  Patch patch;
+  patch.polyphony = 1;
+  const auto first = patch.addNoteIn(0, 0), second = patch.addNoteIn(0, 100);
+  rig.inst.loadPatch(patch);
+  rig.inst.setInputSources({{"Keys", uint16_t{4}}, {"Pads", uint16_t{5}}});
+
+  auto& engine = rig.inst.engine();
+  engine.edit().find(first)->source = "Keys";
+  engine.edit().find(second)->source = "Pads";
+  rig.inst.commitEdit();
+  CHECK(rig.inst.setParam(first, "channel", 4));
+  CHECK(rig.inst.setParam(second, "channel", 9));
+
+  const auto get = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"X-Patch"})");
+  CHECK(get.ok && get.header["status"].asInt() == 200 && get.chunks > 1);
+  const Json wirePatch = Json::parse(get.body);
+  const auto& modules = wirePatch["modules"];
+  CHECK(modules[size_t(0)]["source"].asString() == "Keys");
+  CHECK(modules[size_t(0)]["params"]["channel"].asInt() == 4);
+  CHECK(modules[size_t(1)]["source"].asString() == "Pads");
+  CHECK(modules[size_t(1)]["params"]["channel"].asInt() == 9);
+
+  rig.inst.loadPatch(patch);  // Restore the unedited routing before sending it back.
+  auto reply = rig.pe(ms::MessageType::PropertySetDataInquiry, R"({"resource":"X-Patch"})", get.body, 100);
+  CHECK(reply.ok && reply.header["status"].asInt() == 200);
+
+  const auto noteOn = [&](uint16_t source, uint8_t channel, uint8_t note) {
+    Ump packet = m2NoteOn(channel - 1, note, 0xC000);
+    packet.source = source;
+    rig.inst.receiveUmp(packet);
+  };
+  noteOn(4, 9, 60);
+  noteOn(5, 4, 61);
+  rig.runAudio(1);
+  CHECK(engine.gatedLanes() == 0);
+  noteOn(4, 4, 62);
+  noteOn(5, 9, 67);
+  rig.runAudio(1);
+  CHECK(engine.gatedLanes() == 0x3u);
+  CHECK(engine.laneView(0).note == 62 && engine.laneView(1).note == 67);
+
+  Json change = Json::object();
+  change.set("/" + second + ".channel", 12);
+  reply = rig.pe(ms::MessageType::PropertySetDataInquiry, R"({"resource":"X-ParamValues","setPartial":true})", change.dump());
+  CHECK(reply.ok && reply.header["status"].asInt() == 200);
+  reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
+  const Json channels = Json::parse(reply.body);
+  CHECK(reply.ok && reply.header["status"].asInt() == 200 && channels.size() == 2);
+  CHECK(channels[size_t(0)]["channel"].asInt() == 4 && channels[size_t(1)]["channel"].asInt() == 12);
+
+  noteOn(5, 9, 70);
+  rig.runAudio(1);
+  CHECK(engine.gatedLanes() == 0x1u);
+  noteOn(5, 12, 71);
+  rig.runAudio(1);
+  CHECK(engine.gatedLanes() == 0x3u && engine.laneView(1).note == 71);
+}
+
 TEST(ci_pe_subscriptions_notify) {
   Rig rig;
   rig.discover();

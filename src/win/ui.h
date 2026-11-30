@@ -88,6 +88,8 @@ struct Popup {
   float scroll = 0;
 };
 
+enum class KnobDrag { Standard, Envelope };
+
 class Ui {
  public:
   explicit Ui(Gfx& g) : g_(g) {}
@@ -125,7 +127,11 @@ class Ui {
   // A horizontal parameter bar. `norm` 0..1; `def` for double-click reset.
   bool slider(uint64_t wid, const Rect& r, float& norm, float def, std::wstring_view label, std::wstring_view value,
               Color color = th::glass, float modDepth = 0);
-  bool knob(uint64_t wid, float cx, float cy, float rad, float& norm, float def, Color color, bool dim = false);
+  // Vertical fader. The rect is the travel of the cap's center.
+  bool fader(uint64_t wid, const Rect& travel, float& norm, float def, Color color,
+             bool adjustable = true, float live = -1.f);
+  bool knob(uint64_t wid, float cx, float cy, float rad, float& norm, float def, Color color, bool dim = false,
+            bool allowWheel = true, KnobDrag drag = KnobDrag::Standard);
   // A drop-down: shows `label`; returns the index picked from `items`, or -1.
   int dropdown(uint64_t wid, const Rect& r, std::wstring_view label, const std::vector<std::wstring>& items,
                int checked = -1);
@@ -155,6 +161,8 @@ class Ui {
   Rect popupRect_;
   Rect hitClip_;
   bool hasHitClip_ = false;
+  uint64_t knobDragId_ = 0;
+  float knobDragY_ = 0, knobDragValue_ = 0;
   std::wstring tip_;
   double tipSince_ = 0;
   uint64_t tipHot_ = 0;

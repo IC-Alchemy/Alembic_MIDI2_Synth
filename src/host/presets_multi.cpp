@@ -94,7 +94,7 @@ void addMulti(std::vector<Patch>& bank, const char* name, std::initializer_list<
     renameModule(p, p.noteIns()[i], part.role);
     auto& note = *p.find(part.role);
     note.params["voices"] = float(voices[i]);
-    if (layer && i == 1) note.params["channel"] = 1.f;
+    note.params["channel"] = layer ? 1.f : float(i + 1);
     const auto* out = partModule(p, "io.out", part.role);
     if (!out || p.finalChannelOf(out->id) < 0) {
       problem(std::string("no mixer channel for ") + part.role);

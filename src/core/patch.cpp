@@ -141,13 +141,18 @@ void assignNoteChannel(const Patch& patch, const std::vector<std::string>& ids, 
 
 using FinalChannels = std::array<bool, Patch::kFinalChannels>;
 
+int finalAudioChannel(const ModuleDef& def, const std::string& port) {
+  const int input = def.inputIndex(port);
+  return input >= 0 && input < def.dspInputCount() ? input / 2 : -1;
+}
+
 FinalChannels usedFinalChannels(const Patch& patch, const std::string& finalId) {
   FinalChannels used{};
   const auto& def = *findModule("io.final");
   for (const auto& cable : patch.cables) {
     if (cable.to.module != finalId) continue;
-    const int input = def.inputIndex(cable.to.port);
-    if (input >= 0 && input < def.dspInputCount()) used[size_t(input / 2)] = true;
+    const int channel = finalAudioChannel(def, cable.to.port);
+    if (channel >= 0) used[size_t(channel)] = true;
   }
   return used;
 }
@@ -159,10 +164,27 @@ int takeFinalChannel(FinalChannels& used) {
   return int(free - used.begin());
 }
 
-bool needsFinalChannel(const Patch& patch, const PatchModule& m) {
-  if (m.type != "io.out") return false;
-  const PortRef left{m.id, "l"};
-  return std::none_of(patch.cables.begin(), patch.cables.end(), [&](const Cable& c) { return c.from == left; });
+bool wireFinalOutputs(Patch& patch, const std::string& finalId,
+                      const std::set<std::string>* importedOutputs = nullptr) {
+  const auto& def = *findModule("io.final");
+  auto used = usedFinalChannels(patch, finalId);
+  for (const auto& m : patch.modules) {
+    if (m.type != "io.out") continue;
+    // Imported Outputs need a mixer feed even when they already feed another module.
+    const bool imported = importedOutputs && importedOutputs->count(m.id) != 0;
+    const bool wired = std::any_of(patch.cables.begin(), patch.cables.end(), [&](const Cable& c) {
+      if (c.from.module != m.id) return false;
+      if (!imported && c.from.port == "l") return true;
+      return importedOutputs && c.to.module == finalId && finalAudioChannel(def, c.to.port) >= 0;
+    });
+    if (wired) continue;
+    const int channel = takeFinalChannel(used);
+    if (channel < 0) return false;
+    const auto n = std::to_string(channel + 1);
+    patch.cables.push_back({{m.id, "l"}, {finalId, "l" + n}});
+    patch.cables.push_back({{m.id, "r"}, {finalId, "r" + n}});
+  }
+  return true;
 }
 
 const PatchModule* firstOutput(const Patch& patch) {
@@ -279,16 +301,35 @@ int Patch::finalChannelOf(const std::string& outputId) const {
 std::string Patch::ensureFinalOutput() {
   const auto* existing = finalOutput();
   const auto id = existing ? existing->id : addFinalModule(*this);
-  auto used = usedFinalChannels(*this, id);
-  for (const auto& m : modules) {
-    if (!needsFinalChannel(*this, m)) continue;
-    const int channel = takeFinalChannel(used);
-    if (channel < 0) break;
-    const auto n = std::to_string(channel + 1);
-    cables.push_back({{m.id, "l"}, {id, "l" + n}});
-    cables.push_back({{m.id, "r"}, {id, "r" + n}});
-  }
+  wireFinalOutputs(*this, id);
   return id;
+}
+
+std::vector<PatchMixerChannel> Patch::mixerChannels() const {
+  std::vector<PatchMixerChannel> channels;
+  const auto* final = finalOutput();
+  if (!final) {
+    for (const auto& module : modules)
+      if (module.type == "io.out") channels.push_back({module.id, -1, {}, {}});
+    return channels;
+  }
+  std::array<PatchMixerChannel, kFinalChannels> inputs;
+  const auto& def = *findModule("io.final");
+  for (const auto& cable : cables) {
+    if (cable.to.module != final->id) continue;
+    const int channel = finalAudioChannel(def, cable.to.port);
+    if (channel < 0) continue;
+    auto& input = inputs[size_t(channel)];
+    (cable.to.port.front() == 'l' ? input.left : input.right) = cable.from.module;
+  }
+  for (int channel = 0; channel < kFinalChannels; ++channel) {
+    auto& input = inputs[size_t(channel)];
+    if (input.left.empty() && input.right.empty()) continue;
+    input.module = final->id;
+    input.input = channel;
+    channels.push_back(std::move(input));
+  }
+  return channels;
 }
 
 PresetMerge Patch::addPreset(const Patch& other) {
@@ -372,9 +413,11 @@ PresetMerge Patch::addPreset(const Patch& other) {
     const auto it = renamed.find(id);
     if (it != renamed.end()) id = it->second;
   };
+  std::set<std::string> importedOutputs;
   for (size_t i = modules.size(); i < merged.modules.size(); ++i) {
     auto& m = merged.modules[i];
     if (m.type == "io.note") continue;
+    if (m.type == "io.out") importedOutputs.insert(m.id);
     if (incomingNotes.empty() || m.part.empty()) m.part = firstNoteIn;
     else rewriteId(m.part);
   }
@@ -430,18 +473,14 @@ PresetMerge Patch::addPreset(const Patch& other) {
     rewriteTarget(route.to);
     merged.mods.push_back(std::move(route));
   }
-  merged.ensureFinalOutput();
-
   merged.name += " + " + other.name;
   auto problems = merged.sanitize();
-  // Dropping a link to the old mixer may have freed an Output or channel.
-  if (!problems.empty()) merged.ensureFinalOutput();
+  // Allocate after sanitize so links to the removed mixer do not affect routing.
+  if (!wireFinalOutputs(merged, finalId, &importedOutputs)) {
+    result.error = "Final Output has no free channel";
+    return result;
+  }
   bakeOverflowMacros(merged, other, macroDef, overflowMacroSlots, problems);
-  for (const auto& m : merged.modules)
-    if (needsFinalChannel(merged, m)) {
-      result.error = "Final Output has no free channel";
-      return result;
-    }
 
   merged.enableConnectedAmounts();
   result.problems = std::move(problems);

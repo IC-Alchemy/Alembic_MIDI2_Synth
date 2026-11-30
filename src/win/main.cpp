@@ -6,9 +6,9 @@
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
 //               [--preset "Glass Formants"] [--add-preset "Hyper Stack"]... [--select vcf]
 //               [--tab module|patch|ci] [--chord]
-//               [--page play|intonation|launchpad|ci|patch|expression|mod|fx]
+//               [--page play|intonation|launchpad|ci|patch|clip|presets]
 //   Alembic.exe --clip performance.midi2
-//   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in Play)
+//   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in Clip Player)
 //
 // Settings (devices, preset, intonation) live in %APPDATA%\Alembic\settings.json, user presets in
 // %APPDATA%\Alembic\Presets.
