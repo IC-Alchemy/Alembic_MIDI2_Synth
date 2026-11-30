@@ -40,6 +40,11 @@ Patch partPreset() {
 struct AudioBlock {
   std::array<float, kBlock> l{}, r{};
   void run(Engine& e) { e.process(l.data(), r.data(), kBlock); }
+  // Continuous parameters glide toward a new value over several blocks, so run
+  // enough of them for the glide to finish before checking exact levels.
+  void settle(Engine& e) {
+    for (int i = 0; i < 64; ++i) run(e);
+  }
 };
 
 void sendLive(Engine& e, Ump packet) {
@@ -175,7 +180,7 @@ TEST(direct_output_fader_balances_and_mutes_stereo) {
   CHECK(block.l.back() == 0.5f && block.r.back() == -0.25f);
 
   CHECK(e.setParam("out", "pan", 1.f));
-  block.run(e);
+  block.settle(e);
   CHECK(block.l.back() == 0.f && block.r.back() == -0.25f);
 
   CHECK(e.setParam("out", "mute", 1.f));
@@ -185,7 +190,7 @@ TEST(direct_output_fader_balances_and_mutes_stereo) {
   CHECK(e.setParam("out", "mute", 0.f));
   CHECK(e.setParam("out", "pan", 0.f));
   CHECK(e.setParam("out", "vol", -60.f));
-  block.run(e);
+  block.settle(e);
   CHECK(block.l.back() == 0.f && block.r.back() == 0.f);
 }
 
