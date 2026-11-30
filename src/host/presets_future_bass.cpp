@@ -88,14 +88,14 @@ void addFutureBassPresets(std::vector<Patch>& v) {
   v.push_back(jaw.done());
 
   // Long FM sweeps articulate against a faster, triplet-clocked formant.
-  auto maw = bass("Slipstream Maw", kSine, "mouth.lp", 0.85f, 0.057f, 0.096f);
+  auto maw = bass("Slipstream Maw", kSine, "mouth.out", 0.85f, 0.057f, 0.096f);
   lfo(maw, "womp", Division::Quarter, 0.f, 0.92f, 0.75f);
   lfo(maw, "tremor", Division::EighthTrip, 1.f, 0.83f, 0.25f);
   maw.m("operator", "osc.basic", {{"oct", 2.f}, {"semi", 7.f}})
       .m("carrier", "osc.tzfm", {{"oct", 2.f}, {"index", 0.65f}})
       .m("whistle", "osc.formant", {{"oct", 1.f}, {"formant", 700.f}, {"decay", 0.9962f}, {"track", 0.30f}})
       .m("spectrum", "util.mix", {{"a", 0.53f}, {"b", 0.55f}})
-      .m("mouth", "filt.svf", {{"cutoff", 700.f}, {"cvAmt", 2.4f}, {"res", 0.41f}, {"track", 0.22f}})
+      .m("mouth", "filt.ladder", {{"cutoff", 875}, {"cvAmt", 2.4f}, {"track", 0.22f}, {"res", 0.326f}, {"drive", 1.55f}, {"pbg", 0.5f}})
       .c("operator.out", "carrier.tzfm")
       .c("carrier.out", "spectrum.a")
       .c("whistle.out", "spectrum.b")
@@ -216,7 +216,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
   v.push_back(choir.done());
 
   // PWM phase modulation alternates spectral bursts on a half-note frame.
-  auto horizon = bass("Event Horizon", kTriangle, "shadow.lp", 0.76f, 0.070f, 0.065f);
+  auto horizon = bass("Event Horizon", kTriangle, "shadow.out", 0.76f, 0.070f, 0.065f);
   lfo(horizon, "window", Division::Half, 1.f, 0.69f);
   rhythm(horizon, "bursts", Division::ThirtySecond, 16.f, 0x7193, 0.53f);
   horizon.m("edges", "util.slew", {{"time", 0.015f}, {"mode", 1.f}})
@@ -224,7 +224,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .m("phase", "osc.fbfm", {{"oct", 2.f}, {"index", 0.50f}, {"fbk", -0.26f}})
       .m("glass", "osc.prism", {{"oct", 1.f}, {"focus", 0.56f}, {"spread", 0.67f}})
       .m("layers", "util.mix", {{"a", 0.58f}, {"b", 0.30f}})
-      .m("shadow", "filt.svf", {{"cutoff", 1950.f}, {"cvAmt", 2.02f}, {"res", 0.29f}})
+      .m("shadow", "filt.ladder", {{"cutoff", 2437.5f}, {"cvAmt", 2.02f}, {"res", 0.275f}, {"drive", 1.05f}, {"pbg", 0.5f}})
       .c("bursts.gate", "edges.in")
       .c("pulse.out", "phase.mod")
       .c("phase.out", "layers.a")

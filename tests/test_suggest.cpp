@@ -112,7 +112,9 @@ TEST(suggest_from_filter_input_offers_sources) {
     const int in = d.inputIndex("in");
     if (in < 0 || d.inputs[size_t(in)].kind != PortKind::Audio) continue;
     const auto s = suggestModules(d.type, "in", false);
-    CHECK_MSG(inTop(s, 5, isSource), "%s.in top 5: %s", d.type.c_str(), list(s, 5).c_str());
+    // Top 6: the presets put a ladder ahead of the one-pole tone filters, so
+    // filt.onepole.in rightly offers the ladder and the VCA/mixer before an oscillator.
+    CHECK_MSG(inTop(s, 6, isSource), "%s.in top 6: %s", d.type.c_str(), list(s, 6).c_str());
     // The oscillator is offered through its audio output.
     for (const auto& g : s)
       if (g.def->category == "Sources" && g.score > 0)
