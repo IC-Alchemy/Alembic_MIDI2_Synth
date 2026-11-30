@@ -483,7 +483,7 @@ struct SampleHold final : ModuleDsp {
   }
 };
 
-// --- seq.gates: tempo-locked rhythm + melody ---------------------------------------------------------
+// --- seq.gates: tempo-locked rhythm + Sample & Hold pitch ---------------------------------------------
 constexpr size_t kSeqSteps = 16;
 constexpr size_t kPatternCount = 8;
 // Built-in rhythms, row-major [pattern][step] as RhythmGateSequencer expects.
@@ -699,15 +699,15 @@ void registerModulation(std::vector<ModuleDef>& r) {
   {
     auto d = def<Sequencer>("seq.gates", "Rhythm Sequencer", Q,
                             "RhythmGateSequencer, GatePattern, ParameterTrack, transport, kScaleTable",
-                            "Tempo-locked gates from eight rhythms or a custom mask, plus a seeded melody.",
+                            "Tempo-locked gates from eight rhythms or a custom mask, plus Sample & Hold pitch: a seeded random note held each step, on a scale.",
                             Rate::Global, {In("select", "Pattern CV", PortKind::Cv)},
-                            {Out("gate", "Gate", PortKind::Gate), Out("pitch", "Pitch", PortKind::Pitch),
+                            {Out("gate", "Gate", PortKind::Gate), Out("pitch", "S&H pitch", PortKind::Pitch),
                              Out("step", "Step ramp", PortKind::Cv), Out("trig", "Trigger", PortKind::Gate)},
                             {PE("div", "Division", divisionLabels(), 6), P("len", "Gate length", 0.05f, 1, 0.5f),
                              PI("steps", "Steps", 1, 16, 16), P("pattern", "Pattern", 0, 1, 0),
                              PI("mask", "Custom mask", 0, 65535, 0x9249), PT("custom", "Use custom mask", false),
-                             PI("seed", "Melody seed", 0, 9999, 7), PI("range", "Melody range", 1, 15, 8),
-                             PE("scale", "Scale", scaleLabels(), 5), P("root", "Root", -24, 24, 0, Curve::Int, "st")});
+                             PI("seed", "S&H seed", 0, 9999, 7), PI("range", "S&H range", 1, 15, 8),
+                             PE("scale", "S&H scale", scaleLabels(), 5), P("root", "S&H root", -24, 24, 0, Curve::Int, "st")});
     r.push_back(d);
   }
   {
