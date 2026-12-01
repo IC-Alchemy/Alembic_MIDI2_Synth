@@ -34,6 +34,12 @@ rpDSP is a pinned submodule (rpDSPx86, our Windows x64 build of rpDSP).
 
 With the Windows MIDI Services SDK Runtime installed you get native UMP. Without it you get a WinMM-only build. Set `ALEMBIC_MIDI2_SDK_DIR` if the runtime is somewhere other than the default.
 
+**CPU tuning.** rpDSPx86's `RPDSP_CPU` profile applies to the whole build, and Configure prints the profile it chose (`Alembic: rpDSP CPU profile ...`).
+
+- The build scripts default to `portable`, so their binaries run on any x86-64 CPU.
+- `scripts\build-alembic.ps1 -Zen3` (clang-cl) and `scripts/build-linux.sh --znver3` (Clang or GCC) tune for AMD Zen 3; those binaries may not start on other CPUs.
+- A plain `cmake` build defaults to `avx2` when the build machine has AVX2 and FMA, and cross builds stay `portable`. Add `-DRPDSP_CPU=portable` for a binary you'll give to other people.
+
 **Cross-compile from Linux (MinGW-w64):**
 
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake

@@ -181,6 +181,31 @@ TEST(every_module_survives_parameter_extremes) {
   }
 }
 
+// filt.moog's Level is a plain gain after the filter: twice the level, twice the
+// output, from the first block (the knob is primed, not ramped, at the start).
+TEST(moog_level_scales_the_output) {
+  const ModuleDef* d = nullptr;
+  for (const auto& m : moduleRegistry())
+    if (m.type == "filt.moog") d = &m;
+  CHECK(d != nullptr);
+  if (!d) return;
+  int level = -1;
+  std::vector<float> p(kMaxParams, 0.f);
+  for (size_t i = 0; i < d->params.size(); ++i) {
+    p[i] = d->params[i].def;
+    if (d->params[i].key == "level") level = int(i);
+  }
+  CHECK(level >= 0);
+  if (level < 0) return;
+  CHECK(p[size_t(level)] == 1.f);
+  Rng r1, r2;
+  const float unity = runModule(*d, p, 60, true, r1, true);
+  p[size_t(level)] = 2.f;
+  const float doubled = runModule(*d, p, 60, true, r2, true);
+  CHECK_MSG(unity > 0.01f, "silent filter (peak %g)", unity);
+  CHECK_MSG(std::fabs(doubled - 2.f * unity) <= 1e-5f * unity, "level 2 peak %g vs level 1 peak %g", doubled, unity);
+}
+
 TEST(sound_sources_make_sound_when_cabled_to_note_in) {
   Rng rng;
   int checked = 0;

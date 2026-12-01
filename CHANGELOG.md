@@ -30,6 +30,28 @@ Everything so far. The first release will be 0.1.0, the version in
   resonance read every sample for audio-rate filter FM. The rpDSP ladder
   (`filt.ladder`) is unchanged, so existing patches sound the same. New
   factory preset "Ladder Squelch" uses it.
+- `filt.moog` Level parameter: a plain output gain (0..4, default 1) after
+  the drive, which keeps the level steady above 1.
+
+### Changed
+- Factory presets that used the rpDSP ladder now use the Desktop Moog Ladder
+  at 4x oversampling, with the same cutoff, resonance and compensation (the
+  two match within 1 dB at small signal). Level holds each preset's render
+  RMS within 0.2 dB of before, and the multi presets within 0.8 dB.
+  Resonance and drive macros cover the same range as before. Pico2Seq
+  "Analog" keeps the rpDSP ladder its firmware runs. The Moog costs more
+  CPU: the engine takes about 2.5x to 7.5x as long to render these presets,
+  and an 8-voice pad such as Hyper Stack goes from about 6% to 21% of one
+  core. `kMoogQuality` in `src/host/preset_builder.h` sets all of them to 2x,
+  which roughly halves the filter's share and needs no level changes.
+- rpDSPx86's CPU profile (`RPDSP_CPU`) now applies to Alembic. The build
+  scripts default to `portable`, so their binaries run on any x86-64 CPU;
+  `scripts\build-alembic.ps1 -Zen3` and `scripts/build-linux.sh --znver3`
+  tune for Zen 3. A plain `cmake` build defaults to `avx2` when the build
+  machine has AVX2 and FMA; cross builds, such as the MinGW release, stay
+  `portable`. Before this, the profile was ignored and every build was
+  portable. The scripts build against the submodule instead of their own
+  clone.
 - Per-note MIDI 2.0: pitch bend, pressure, timbre and per-note controllers.
   MIDI 1.0 and MPE are up-converted to the same model.
 - Visible MIDI routing: Note In modules, several side by side on their own

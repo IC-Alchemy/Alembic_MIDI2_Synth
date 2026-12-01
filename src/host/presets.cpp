@@ -20,6 +20,7 @@ std::vector<std::string>& problemLog() {
 }  // namespace presetdetail
 
 using presetdetail::B;
+using presetdetail::kMoogQuality;
 using presetdetail::problemLog;
 
 std::vector<std::string> factoryPatchProblems() {
@@ -35,7 +36,7 @@ std::vector<Patch> factoryPatches() {
   v.push_back(B("First Light", "Basics")
                   .poly(8)
                   .m("osc", "osc.basic", {{"wave", 2}})
-                  .m("flt", "filt.ladder", {{"cutoff", 1125}, {"cvAmt", 3}, {"track", 0.5f}, {"res", 0.3f}, {"drive", 1.56f}, {"pbg", 0.5f}})
+                  .m("flt", "filt.moog", {{"cutoff", 1125}, {"cvAmt", 3}, {"track", 0.5f}, {"res", 0.3f}, {"drive", 1.56f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.387f}})
                   .m("env", "env.adsr", {{"a", 0.004f}, {"d", 0.35f}, {"s", 0.5f}, {"r", 0.35f}, {"velAmt", 0.5f}})
                   .m("amp", "util.vca", {{"expo", 1}})
                   .m("voice", "io.voice", {{"level", 0.45f}})
@@ -46,7 +47,7 @@ std::vector<Patch> factoryPatches() {
                   .c("env.env", "amp.cv")
                   .c("amp.out", "voice.in")
                   .r("mac.m1", "flt.cutoff", 0.5f)
-                  .r("mac.m2", "flt.res", 0.198f)
+                  .r("mac.m2", "flt.res", 0.297f)
                   .macro(0, 0.3f, "Brightness")
                   .macro(1, 0.0f, "Resonance")
                   .out("voice", {})
@@ -56,7 +57,7 @@ std::vector<Patch> factoryPatches() {
   v.push_back(B("Hyper Stack", "Pads")
                   .poly(8)
                   .m("osc", "osc.hypersaw", {{"detune", 0.4f}, {"mix", 0.7f}})
-                  .m("flt", "filt.ladder", {{"cutoff", 1100}, {"res", 0.4f}, {"cvAmt", 2.5f}, {"drive", 1.4f}})
+                  .m("flt", "filt.moog", {{"cutoff", 1100}, {"res", 0.4f}, {"cvAmt", 2.5f}, {"drive", 1.4f}, {"comp", 0.25f}, {"quality", kMoogQuality}, {"level", 1.378f}})
                   .m("fenv", "env.analog", {{"a", 0.8f}, {"d", 1.5f}, {"s", 0.4f}, {"r", 1.8f}})
                   .m("aenv", "env.analog", {{"a", 0.6f}, {"d", 1}, {"s", 0.85f}, {"r", 2.2f}})
                   .m("amp", "util.vca")
@@ -169,7 +170,7 @@ std::vector<Patch> factoryPatches() {
                   .m("lorenz", "mod.lorenz", {{"rate", 0.002f}}, true)
                   .m("osc", "osc.chaos", {{"chaos", 0.4f}})
                   .m("fold", "shape.fold", {{"drive", 2}, {"memory", 0.4f}})
-                  .m("flt", "filt.ladder", {{"cutoff", 1500}, {"cvAmt", 2}, {"res", 0.39f}, {"drive", 1.72f}, {"pbg", 0.5f}})
+                  .m("flt", "filt.moog", {{"cutoff", 1500}, {"cvAmt", 2}, {"res", 0.39f}, {"drive", 1.72f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.539f}})
                   .m("env", "env.adsr", {{"a", 0.01f}, {"d", 0.6f}, {"s", 0.5f}, {"r", 0.5f}})
                   .m("amp", "util.vca")
                   .m("voice", "io.voice", {{"level", 0.35f}})
@@ -229,7 +230,7 @@ std::vector<Patch> factoryPatches() {
                   .m("sub", "shape.octdown", {{"mix", 0.4f}})
                   .m("mix", "util.mix", {{"a", 0.6f}, {"b", 0.4f}})
                   .m("drive", "shape.drive", {{"drive", 3}, {"gain", 0.6f}})
-                  .m("flt", "filt.ladder", {{"cutoff", 750}, {"cvAmt", 3}, {"res", 0.51f}, {"drive", 1.4f}, {"pbg", 0.5f}})
+                  .m("flt", "filt.moog", {{"cutoff", 750}, {"cvAmt", 3}, {"res", 0.51f}, {"drive", 1.4f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.387f}})
                   .m("env", "env.adsr", {{"a", 0.003f}, {"d", 0.25f}, {"s", 0.6f}, {"r", 0.12f}})
                   .m("amp", "util.vca")
                   .m("voice", "io.voice", {{"level", 0.5f}, {"spread", 0}})
@@ -327,7 +328,7 @@ std::vector<Patch> factoryPatches() {
                   .poly(8)
                   .m("osc", "osc.prism", {{"focus", 0.3f}, {"spread", 0.5f}})
                   .m("lfo", "mod.lfo", {{"rate", 0.2f}, {"spread", 0.8f}})
-                  .m("flt", "filt.ladder", {{"cutoff", 3000}, {"res", 0.23f}, {"drive", 1.22f}, {"pbg", 0.5f}})
+                  .m("flt", "filt.moog", {{"cutoff", 3000}, {"res", 0.23f}, {"drive", 1.22f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.176f}})
                   .m("env", "env.analog", {{"a", 1.2f}, {"d", 1}, {"s", 0.8f}, {"r", 2.5f}})
                   .m("amp", "util.vca")
                   .m("voice", "io.voice", {{"level", 0.3f}, {"spread", 0.8f}})

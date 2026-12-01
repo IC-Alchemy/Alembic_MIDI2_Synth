@@ -17,6 +17,9 @@ namespace alembic::presetdetail {
 // What sanitize() dropped while building the factory set (tests check it is empty).
 std::vector<std::string>& problemLog();
 
+// Oversampling for the factory presets' filt.moog ladders (0 = 2x, 1 = 4x, 2 = 8x).
+inline constexpr float kMoogQuality = 1;
+
 class B {
  public:
   B(const char* name, const char* category) {

@@ -7,8 +7,10 @@
 #   scripts/build-linux.sh --asan          AddressSanitizer + UBSan in build-asan/
 #   scripts/build-linux.sh --tsan          ThreadSanitizer in build-tsan/
 #   scripts/build-linux.sh --win           Alembic.exe and friends in build-win/ (not run)
+#   scripts/build-linux.sh --znver3        Tune for AMD Zen 3 (not portable)
 #
-# More options: --help.
+# By default the build is portable (RPDSP_CPU=portable), so it runs on any x86-64
+# CPU. More options: --help.
 set -euo pipefail
 
 usage() {
@@ -22,7 +24,9 @@ Build type (pick one; default Release):
   --win              Cross-compile the Windows app with MinGW-w64 (build-win/)
 
 Other options:
-  --native           Optimise for this machine's CPU (-march=native)
+  --znver3           Tune for AMD Zen 3 (RPDSP_CPU=znver3; needs Clang or GCC)
+  --cpu PROFILE      rpDSP CPU profile: portable (default), avx2, znver1..znver5
+  --native           Add -march=native to every target (instead of --cpu)
   --clean            Delete the build directory first
   --build-dir DIR    Use DIR instead of the default build directory
   --rpdsp DIR        Use an existing rpDSPx86 checkout instead of external/rpdsp
@@ -34,6 +38,7 @@ EOF
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode=release
 native=0
+cpu=portable
 
 clean=0
 build_dir=""
@@ -46,6 +51,8 @@ while [[ $# -gt 0 ]]; do
     --asan) mode=asan ;;
     --tsan) mode=tsan ;;
     --win) mode=win ;;
+    --znver3) cpu=znver3 ;;
+    --cpu) cpu="${2:?--cpu needs a profile}"; shift ;;
     --native) native=1 ;;
     --clean) clean=1 ;;
     --build-dir) build_dir="${2:?--build-dir needs a directory}"; shift ;;
@@ -61,6 +68,11 @@ done
 say() { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 not found. $2"; }
+
+# -march=native and a fixed rpDSP profile would fight over the same flag.
+if [[ $native -eq 1 && "$cpu" != portable ]]; then
+  die "--native and --cpu/--znver3 are mutually exclusive"
+fi
 
 # ---------------------------------------------------------------- tools
 need cmake "Install it, e.g. sudo apt install cmake"
@@ -82,8 +94,14 @@ esac
 if [[ "$mode" != win ]]; then
   command -v "${CXX:-c++}" >/dev/null 2>&1 || die "No C++ compiler found. Install one, e.g. sudo apt install g++"
 fi
-[[ $native -eq 1 && "$mode" != win ]] && cmake_args+=(-DCMAKE_CXX_FLAGS=-march=native)
-cmake_args+=(-DALEMBIC_BUILD_TESTS=OFF)
+if [[ $native -eq 1 ]]; then
+  if [[ "$mode" == win ]]; then
+    say "--native ignored for --win: -march=native would target the build host, not Windows"
+  else
+    cmake_args+=(-DCMAKE_CXX_FLAGS=-march=native)
+  fi
+fi
+cmake_args+=(-DALEMBIC_BUILD_TESTS=OFF "-DRPDSP_CPU=$cpu")
 
 build_dir="${build_dir:-$root/$default_dir}"
 case "$build_dir" in /*) ;; *) build_dir="$PWD/$build_dir" ;; esac
