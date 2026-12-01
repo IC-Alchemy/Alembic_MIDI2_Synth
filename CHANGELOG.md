@@ -28,6 +28,10 @@ Everything so far. The first release will be 0.1.0, the version in
 - MIDI file and clip playback, recording to `.mid`, and the `alembic-render`
   offline renderer.
 - Patch canvas Tidy auto-layout.
+- Play shows modulation visually: a colour and badge per source, lines from a
+  source to everything it moves (through attenuverters and slews too),
+  per-source ring segments and badges on knobs, and a graph beside each link
+  to scale or invert it. Module cards are more compact.
 - CI on Linux, MinGW and MSVC, and a tag-driven release workflow.
 
 [Unreleased]: https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/commits/main
