@@ -45,7 +45,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
     build/alembic-render --preset "Glass Formants" -o glass.wav
 
 `alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSP code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
-
+<img width="1600" height="960" alt="image" src="https://github.com/user-attachments/assets/e9f8e590-8ac0-4d52-908f-5ef43accdf1f" />
 ## Playing it
 
 | View | Key | What's there |
