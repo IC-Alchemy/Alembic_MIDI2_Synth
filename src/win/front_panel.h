@@ -6,6 +6,7 @@
 //   Intonation  the tuning, tonic, A4 and scale, shared with a linked Launchpad
 //   Launchpad   a Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI
 //   MIDI-CI     Alembic's responder, other MIDI-CI devices, and the traffic
+//   Monitor     incoming MIDI 1.0 / 2.0 UMP, live voices and output (win/monitor_view.h)
 //   Patch       the module graph (drawn by AppWindow)
 //   Clip Player MIDI file transport (drawn by AppWindow)
 //
@@ -17,8 +18,10 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +39,8 @@ struct RemoteView;
 
 namespace alembic::win {
 
+class MonitorView;
+
 // Parameter readouts shared by the front panel and Patch inspector.
 std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value);
 
@@ -49,15 +54,18 @@ struct FrontHost {
   std::function<void(const PatchModule&, ui::Rect)> noteInSource;
   std::function<bool(int)> addPreset;
   std::function<void()> savePreset;
+  std::filesystem::path logsDir;  // where the Monitor page's REC writes CSV logs
 };
 
 class FrontPanel {
  public:
-  enum Page { Play, Presets, Intonation, Launchpad, Ci, PatchPage, Clip, PageCount };
+  enum Page { Play, Presets, Intonation, Launchpad, Ci, Monitor, PatchPage, Clip, PageCount };
 
   FrontPanel(ui::Ui& ui, Instrument& inst, FrontHost host);
+  ~FrontPanel();
 
   int page() const { return page_; }
+  MonitorView& monitorView() { return *monitor_; }
   void setPage(int p);
   bool setPageFromName(const std::wstring& name);
   bool handlePageShortcut(WPARAM key);
@@ -160,6 +168,7 @@ class FrontPanel {
   ui::Gfx& gfx;
   Instrument& inst;
   FrontHost host;
+  std::unique_ptr<MonitorView> monitor_;
 
   int page_ = Play;
   int presetCategory_ = 0;  // 0 is the full catalog

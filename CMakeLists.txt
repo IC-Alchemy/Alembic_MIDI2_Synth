@@ -64,6 +64,8 @@ add_library(alembic_core STATIC
   src/core/json.cpp
   src/core/midi_clip.cpp
   src/core/midi_clip_player.cpp
+  src/core/midi_log.cpp
+  src/core/midi_monitor.cpp
   src/core/midi_file.cpp
   src/core/midi_recorder.cpp
   src/core/module.cpp
@@ -73,6 +75,7 @@ add_library(alembic_core STATIC
   src/core/modules_physical.cpp
   src/core/modules_sources.cpp
   src/core/patch.cpp
+  src/core/ump_text.cpp
   src/ci/ci_responder.cpp
   src/ci/ci_initiator.cpp
   src/host/instrument.cpp
@@ -116,6 +119,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_midi_file.cpp
     tests/test_midi_recorder.cpp
     tests/test_moog_ladder.cpp
+    tests/test_monitor.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
@@ -233,6 +237,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     src/win/app_window.cpp
     src/win/front_panel.cpp
     src/win/mixer.cpp
+    src/win/monitor_view.cpp
     src/win/presets_page.cpp
     src/win/ui.cpp
     src/win/gfx.cpp

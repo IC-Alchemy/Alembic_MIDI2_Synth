@@ -9,6 +9,7 @@
 #include "host/instrument.h"
 #include "core/intonation.h"
 #include "host/remote_devices.h"
+#include "win/monitor_view.h"
 #include "win/win_common.h"
 
 namespace alembic::win {
@@ -27,13 +28,14 @@ constexpr float kEnvelopePlayPlotH = 110.f, kEnvelopeFocusPlotH = 124.f;
 constexpr float kEnvelopeKnobW = 50.f, kEnvelopeKnobH = 50.f;
 constexpr float kEnvelopeKnobRadius = 13.f, kEnvelopeKnobY = 19.f;
 
-constexpr const wchar_t* kPageNames[] = {L"Play", L"Presets", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch",
-                                       L"Clip Player"};
+constexpr const wchar_t* kPageNames[] = {L"Play",    L"Presets", L"Intonation", L"Launchpad",
+                                       L"MIDI-CI", L"Monitor", L"Patch",      L"Clip Player"};
 constexpr const wchar_t* kPageHints[] = {L"Performance controls (F2)",
                                        L"Browse presets and edit MIDI routing (F11)",
                                        L"Tuning, scales and pitch intervals (F6)",
                                        L"Scale and pad settings over MIDI-CI (F7)",
                                        L"MIDI-CI responder, devices and traffic (F8)",
+                                       L"Incoming MIDI 1.0 / 2.0 packets, voices and output (F3)",
                                        L"Edit modules and connections on the canvas (F9)",
                                        L"Open, play and record MIDI files (F10)"};
 
@@ -232,7 +234,8 @@ bool FrontPanel::setPageFromName(const std::wstring& name) {
 
 bool FrontPanel::handlePageShortcut(WPARAM key) {
   switch (key) {
-    case VK_F2: case VK_F3: case VK_F4: case VK_F5: setPage(Play); break;
+    case VK_F2: case VK_F4: case VK_F5: setPage(Play); break;
+    case VK_F3: setPage(Monitor); break;
     case VK_F6: setPage(Intonation); break;
     case VK_F7: setPage(Launchpad); break;
     case VK_F8: setPage(Ci); break;
@@ -244,7 +247,15 @@ bool FrontPanel::handlePageShortcut(WPARAM key) {
   return true;
 }
 
-FrontPanel::FrontPanel(Ui& u, Instrument& i, FrontHost h) : ui(u), gfx(u.g()), inst(i), host(std::move(h)) {}
+FrontPanel::FrontPanel(Ui& u, Instrument& i, FrontHost h) : ui(u), gfx(u.g()), inst(i), host(std::move(h)) {
+  MonitorView::Hooks hooks;
+  hooks.sourceName = host.sourceName;
+  hooks.say = host.say;
+  hooks.logsDir = host.logsDir;
+  monitor_ = std::make_unique<MonitorView>(ui, inst, std::move(hooks));
+}
+
+FrontPanel::~FrontPanel() = default;
 
 Engine& FrontPanel::engine() { return inst.engine(); }
 const Patch& FrontPanel::patch() const { return inst.engine().patch(); }
@@ -281,6 +292,7 @@ bool FrontPanel::escape() {
 }
 
 void FrontPanel::beginFrame() {
+  monitor_->update();  // drains the MIDI monitor's tap even when the page is hidden
   const uint64_t revision = inst.patchLoadRevision();
   if (revision != patchRevision_) {
     patchRevision_ = revision;
@@ -370,6 +382,7 @@ void FrontPanel::drawPage(Rect r) {
     case Intonation: drawIntonation(r); break;
     case Launchpad: drawLaunchpad(r); break;
     case Ci: drawCi(r); break;
+    case Monitor: monitor_->draw(r); break;
     default: break;
   }
 }

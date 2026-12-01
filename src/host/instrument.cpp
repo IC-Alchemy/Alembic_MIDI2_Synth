@@ -129,21 +129,31 @@ void Instrument::setClock(ClockFn fn) {
   if (fn) clock_ = std::move(fn);
 }
 
-void Instrument::receiveUmp(const Ump& p) {
+void Instrument::toEngine(const Ump& p, uint32_t take) {
+  if (engine_.sendUmp(p, take))
+    engineSent_.fetch_add(1, std::memory_order_relaxed);
+  else
+    engineDropped_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Instrument::receiveUmp(const Ump& in) {
+  // Stamp packets that arrive without a time (the on-screen keyboard) so the
+  // monitor and the recorder see one clock.
+  Ump p = in;
+  if (!p.timeMicros) p.timeMicros = clockMicros();
+  observe(p);
   switch (umpMt(p)) {
     case 0x1:
-      engine_.sendUmp(p);
+      toEngine(in);
       break;
     case 0x2:
     case 0x4: {
       const uint32_t take = recorder_.activeTake();
       if (take && isChannelParameterController(p)) {
-        Ump timed = p;
-        if (!timed.timeMicros) timed.timeMicros = clockMicros();
-        engine_.sendUmp(timed, take);
+        toEngine(p, take);
       } else {
-        engine_.sendUmp(p);
-        if (take) recorder_.capture(p, p.timeMicros ? p.timeMicros : clockMicros());
+        toEngine(in);
+        if (take) recorder_.capture(p, p.timeMicros);
       }
       break;
     }
@@ -165,6 +175,19 @@ void Instrument::receiveSysEx(uint16_t source, uint8_t group, const uint8_t* dat
   }
   if (size && data[size - 1] == 0xF7) --size;
   if (!size) return;
+  {
+    // The monitor and the log show MIDI 1.0 SysEx as the SysEx7 packets it would be in UMP.
+    Midi1ToUmp toUmp;
+    const uint64_t now = clockMicros();
+    auto emit = [&](const Ump& u) {
+      Ump t = u;
+      t.timeMicros = now;
+      observe(t);
+    };
+    toUmp.feed(0xF0, group, source, emit);
+    for (size_t i = 0; i < size; ++i) toUmp.feed(uint8_t(data[i] & 0x7F), group, source, emit);
+    toUmp.feed(0xF7, group, source, emit);
+  }
   std::lock_guard<std::mutex> lock(inboxMutex_);
   inbox_.push_back(Inbound{source, group, std::vector<uint8_t>(data, data + size)});
 }

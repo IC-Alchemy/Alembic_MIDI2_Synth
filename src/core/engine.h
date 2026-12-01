@@ -163,6 +163,24 @@ class Engine {
   float laneOutput(const std::string& moduleId, int port, int lane) const;
   // Effective normalised value on the module's part focus, or NaN when unmodulated.
   float paramModulated(const std::string& moduleId, int paramIndex) const;
+  // True when the module runs on that lane (a global module runs on every lane).
+  bool laneOwnedBy(const std::string& moduleId, int lane) const;
+  // The module's "cutoff" parameter on a lane, modulation included, in its own
+  // units (Hz for the filters). NaN when it has none or doesn't run on that lane.
+  float laneCutoff(const std::string& moduleId, int lane) const;
+
+  // Per-lane voice state for the MIDI monitor, any thread (refreshed with the other views).
+  struct VoiceView {
+    bool active = false, gate = false;
+    int note = 0, channel = 0, part = 0;
+    float velocity = 0, pressure = 0;
+  };
+  VoiceView voiceView(int lane) const;
+  // The newest `n` samples of the master output (mono), oldest first, for a
+  // scope. Any thread; a copy taken while the audio thread writes may tear
+  // across one block, which a scope doesn't mind. Returns the count copied.
+  static constexpr size_t kScopeSize = 4096;
+  size_t copyScope(float* out, size_t n) const;
 
   // Lane introspection for tests (audio thread data, read only when audio is not running).
   struct LaneView {
@@ -341,6 +359,13 @@ class Engine {
   std::atomic<bool> macroCcsView_{true}, clockFollowView_{true};
   std::atomic<double> beatView_{0};
   std::array<std::atomic<uint64_t>, 2> heldNotes_{};
+  struct VoiceSlot {
+    std::atomic<uint32_t> bits{0};  // active | gate << 1 | note << 8 | channel << 16 | part << 20
+    std::atomic<float> velocity{0}, pressure{0};
+  };
+  std::array<VoiceSlot, kMaxLanes> voiceViews_{};
+  std::array<std::atomic<float>, kScopeSize> scope_{};
+  std::atomic<uint32_t> scopeWrite_{0};
   std::atomic<uint64_t> blocks_{0};
 };
 
