@@ -19,13 +19,17 @@ namespace {
 
 constexpr float kPi = 3.14159265f;
 constexpr float kA0 = kPi * 0.75f, kA1 = kPi * 2.25f;  // knob sweep
-constexpr float kPlayCardHead = 38.f, kPlayCardPad = 10.f, kPlayCardGap = 8.f;
-constexpr float kPlayKnobW = 66.f, kPlayKnobH = 83.f;
-constexpr float kPlayChoiceW = 140.f, kPlayChoiceH = 24.f, kPlayChoiceGap = 5.f;
-constexpr float kPlayPlotH = 42.f;
-constexpr float kEnvelopePlayPlotH = 110.f, kEnvelopeFocusPlotH = 124.f;
+constexpr float kPlayCardHead = 28.f, kPlayCardPad = 8.f, kPlayCardGap = 6.f;
+constexpr float kPlayKnobW = 60.f, kPlayKnobH = 74.f;
+constexpr float kPlayKnobRadius = 14.f, kPlayKnobY = 19.f;
+constexpr float kPlayBadgeH = 12.f;  // the source badges under a modulated knob
+constexpr float kPlayChoiceW = 130.f, kPlayChoiceH = 22.f, kPlayChoiceGap = 4.f;
+constexpr float kPlayPlotH = 32.f;
+constexpr float kEnvelopePlayPlotH = 80.f, kEnvelopeFocusPlotH = 124.f;
 constexpr float kEnvelopeKnobW = 50.f, kEnvelopeKnobH = 50.f;
 constexpr float kEnvelopeKnobRadius = 13.f, kEnvelopeKnobY = 19.f;
+constexpr float kRouteDefault = 0.25f;  // depth of a new route
+constexpr float kLinkRowH = 52.f, kLinkDetailH = 64.f;  // rows that hold a scale/invert graph
 
 constexpr const wchar_t* kPageNames[] = {L"Play", L"Presets", L"Intonation", L"Launchpad", L"MIDI-CI", L"Patch",
                                        L"Clip Player"};
@@ -164,12 +168,63 @@ bool isExpressionSource(const std::string& key) {
   return key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0;
 }
 
-Color sourceColor(const std::string& key) {
-  if (key == "note:press") return th::mod;
-  if (key == "note:vel") return th::ok;
-  if (key == "ctl:mod") return th::glass;
-  constexpr Color colors[] = {th::mod, th::glass, th::ok, th::copper, th::ci, th::warn};
-  return colors[hs(key) % std::size(colors)];
+// Each expression source keeps one hue and a short badge everywhere it appears: its row in
+// Sources, the ring segment and badge on every knob it moves, and the link lines.
+struct SourceStyle {
+  const char* key;
+  uint32_t color;
+  const wchar_t* badge;
+  bool bipolar;
+};
+constexpr SourceStyle kSourceStyles[] = {
+    {"note:vel", 0xB5E853, L"VEL", false},      {"note:press", 0xFF6FAE, L"AT", false},
+    {"note:timbre", 0xF2B84B, L"TMB", false},   {"note:mod", 0x6F9BFF, L"PNM", false},
+    {"note:relvel", 0x9AD0A0, L"REL", false},   {"note:rand", 0xC9A2FF, L"RND", true},
+    {"note:pitch", 0xF2D06B, L"KEY", true},     {"note:gate", 0x7FD9A8, L"GATE", false},
+    {"ctl:mod", 0x5FD4E6, L"MW", false},        {"ctl:breath", 0x4FD1C5, L"BR", false},
+    {"ctl:expr", 0xF0915A, L"EXP", false},      {"ctl:press", 0xFF8A8A, L"CAT", false},
+    {"ctl:bend", 0xD9C27A, L"PB", true},        {"ctl:sustain", 0xA9B4C6, L"SUS", false},
+    {"ctl:beat", 0xE6D35C, L"BEAT", false},     {"ctl:run", 0x8E98A8, L"RUN", false},
+};
+
+const SourceStyle* sourceStyle(const std::string& key) {
+  for (const auto& s : kSourceStyles)
+    if (key == s.key) return &s;
+  return nullptr;
+}
+
+// An arc from `a` to `b` in knob units (0..1), in either order.
+void knobArc(Gfx& g, float cx, float cy, float r, float a, float b, Color c, float w) {
+  const float lo = std::clamp(std::min(a, b), 0.f, 1.f), hi = std::clamp(std::max(a, b), 0.f, 1.f);
+  if (hi - lo > 0.002f) g.arc(cx, cy, r, kA0 + (kA1 - kA0) * lo, kA0 + (kA1 - kA0) * hi, c, w);
+}
+
+// Flip arrows (⇅) drawn as lines, so the glyph never depends on a font.
+void drawInvertGlyph(Gfx& g, Rect b, Color c) {
+  const float x0 = b.cx() - 3.f, x1 = b.cx() + 3.f, top = b.cy() - 4.5f, bottom = b.cy() + 4.5f;
+  g.line(x0, bottom, x0, top, c, 1.3f, g.roundCap());
+  g.line(x0, top, x0 - 2.5f, top + 2.5f, c, 1.3f, g.roundCap());
+  g.line(x0, top, x0 + 2.5f, top + 2.5f, c, 1.3f, g.roundCap());
+  g.line(x1, top, x1, bottom, c, 1.3f, g.roundCap());
+  g.line(x1, bottom, x1 - 2.5f, bottom - 2.5f, c, 1.3f, g.roundCap());
+  g.line(x1, bottom, x1 + 2.5f, bottom - 2.5f, c, 1.3f, g.roundCap());
+}
+
+void drawCrossGlyph(Gfx& g, Rect b, Color c) {
+  const float d = 3.5f;
+  g.line(b.cx() - d, b.cy() - d, b.cx() + d, b.cy() + d, c, 1.3f, g.roundCap());
+  g.line(b.cx() - d, b.cy() + d, b.cx() + d, b.cy() - d, c, 1.3f, g.roundCap());
+}
+
+// A small chevron pointing down (open) or right (folded).
+void drawChevron(Gfx& g, float cx, float cy, bool open, Color c) {
+  if (open) {
+    const D2D1_POINT_2F p[3] = {{cx - 3.5f, cy - 1.5f}, {cx + 3.5f, cy - 1.5f}, {cx, cy + 2.5f}};
+    g.fillPolygon(p, 3, c);
+  } else {
+    const D2D1_POINT_2F p[3] = {{cx - 1.5f, cy - 3.5f}, {cx - 1.5f, cy + 3.5f}, {cx + 2.5f, cy}};
+    g.fillPolygon(p, 3, c);
+  }
 }
 
 void scrollArea(Ui& ui, Rect r, float contentH, float& scroll) {
@@ -191,11 +246,11 @@ struct NoteSrc {
   const char* port;
   const wchar_t* label;
 };
-const NoteSrc kNoteSrcs[] = {{"vel", L"Velocity"},        {"press", L"Pressure"},       {"timbre", L"Timbre (slide)"},
+const NoteSrc kNoteSrcs[] = {{"vel", L"Velocity"},        {"press", L"Aftertouch"},     {"timbre", L"Timbre (slide)"},
                              {"mod", L"Per-note mod"},    {"relvel", L"Release velocity"}, {"rand", L"Random per note"},
-                             {"pitch", L"Pitch"},         {"gate", L"Gate"}};
+                             {"pitch", L"Key (pitch)"},   {"gate", L"Gate"}};
 const NoteSrc kCtlSrcs[] = {{"mod", L"Mod wheel"},   {"breath", L"Breath"},  {"expr", L"Expression pedal"},
-                            {"press", L"Channel pressure"}, {"bend", L"Pitch bend"}, {"sustain", L"Sustain pedal"},
+                            {"press", L"Channel aftertouch"}, {"bend", L"Pitch bend"}, {"sustain", L"Sustain pedal"},
                             {"beat", L"Beat ramp"},  {"run", L"Transport running"}};
 
 }  // namespace
@@ -269,7 +324,8 @@ void FrontPanel::armAssignment(const std::string& key) {
 
 void FrontPanel::showRoutes(const std::string& key) {
   setPage(Play);
-  playSourceDetails_ = playRevealSource_ = key;
+  playOpen_[key] = true;
+  playRevealSource_ = key;
 }
 
 bool FrontPanel::escape() {
@@ -281,6 +337,15 @@ bool FrontPanel::escape() {
 }
 
 void FrontPanel::beginFrame() {
+  // What the pointer lit up last frame is what this frame shows.
+  hiSource_ = std::move(hiSourceNext_);
+  hiSourceNext_.clear();
+  hiTarget_ = std::move(hiTargetNext_);
+  hiTargetNext_ = {};
+  hiLinkTo_ = std::move(hiLinkToNext_);
+  hiLinkToNext_ = {};
+  hiFromStrip_ = hiFromStripNext_;
+  hiFromStripNext_ = false;
   const uint64_t revision = inst.patchLoadRevision();
   if (revision != patchRevision_) {
     patchRevision_ = revision;
@@ -291,6 +356,7 @@ void FrontPanel::beginFrame() {
     selectPlayPart({});
     playRevealSource_.clear();
     playRevealModule_.clear();
+    playOpen_.clear();
     history_.clear();
     envelopePreviews_.clear();
   }
@@ -375,6 +441,10 @@ void FrontPanel::drawPage(Rect r) {
 }
 
 void FrontPanel::drawPlay(Rect r) {
+  const Rect page = r;
+  sourceAnchors_.clear();
+  knobAnchors_.clear();
+  cardAnchors_.clear();
   r = r.inset(14, 10);
   Rect bar = cutTop(r, 38, 10);
   ui.panelBox(bar);
@@ -403,8 +473,8 @@ void FrontPanel::drawPlay(Rect r) {
   const auto channels = patch().mixerChannels();
   const float mixerW = std::min(20.f + 84.f * float(channels.size() + 1), r.w * 0.50f);
   const Rect mixer = cutRight(r, mixerW, 12);
-  const float sourceW = std::clamp(r.w * 0.185f, 132.f, 238.f);
-  const float fxW = std::clamp(r.w * 0.276f, 160.f, 400.f);
+  const float sourceW = std::clamp(r.w * 0.2f, 150.f, 272.f);
+  const float fxW = std::clamp(r.w * 0.25f, 160.f, 360.f);
   Rect sources = cutLeft(r, sourceW, 12);
   Rect fx = cutRight(r, fxW, 12);
   Rect sound = r;
@@ -417,6 +487,7 @@ void FrontPanel::drawPlay(Rect r) {
   drawPlayCards(startColumn(sound, L"SOUND", th::copper), false, playSoundScroll_);
   drawPlayCards(startColumn(fx, L"FX", th::glass), true, playFxScroll_);
   drawMixer(mixer, channels);
+  drawPlayLinkOverlay(page);
 }
 
 void FrontPanel::section(Rect& body, std::wstring_view title) {
@@ -830,7 +901,7 @@ PlayCardLayout playCardLayout(const ModuleDef& d, float width) {
   const float available = width - 2 * kPlayCardPad;
   const bool envelope = isEnvelope(d);
   const float knobW = envelope ? kEnvelopeKnobW : kPlayKnobW;
-  const float knobRowH = envelope ? kEnvelopeKnobH + 16.f : kPlayKnobH;  // Play also fits route chips.
+  const float knobRowH = envelope ? kEnvelopeKnobH + kPlayBadgeH + 2.f : kPlayKnobH;  // Play also fits source badges.
   const int knobs = int(std::count_if(d.params.begin(), d.params.end(), knobParam));
   const int choices = int(d.params.size()) - knobs;
   const int knobCols = std::clamp(int(available / knobW), 1, std::max(knobs, 1));
@@ -1020,18 +1091,21 @@ void FrontPanel::drawPlayCard(const PatchModule& m, const ModuleDef& d, Rect r) 
   const auto layout = playCardLayout(d, r.w);
   const float routeH = playRouteDetailsHeight(m);
   Rect head = cutTop(r, kPlayCardHead);
-  gfx.fill(Rect{head.x + 1, head.y + 9, 3, 12}, cat);
+  gfx.fill(Rect{head.x + 1, head.y + 8, 3, 12}, cat);
   const uint64_t tid = id("cardtitle", hs(m.id));
   const bool hov = ui.hit(tid, head);
   if (!d.outputs.empty()) {
     const float meterW = 10.f + 9.f * float(std::min<size_t>(d.outputs.size(), 6));
-    drawOutputs(m, d, cutRight(head, meterW, 4).inset(4, 10));
+    drawOutputs(m, d, cutRight(head, meterW, 4).inset(4, 8));
   }
   cutLeft(head, kPlayCardPad);
-  cutTop(head, 3);
-  gfx.text(W(d.name), cutTop(head, 17), Font::Bold, th::text);
+  // Title and id on one line.
+  const std::wstring title = W(d.name);
+  const float titleW = std::min(gfx.textWidth(title, Font::Bold) + 2.f, head.w);
+  gfx.text(title, Rect{head.x, head.y, titleW, head.h}, Font::Bold, th::text);
   const std::wstring scope = playTargetScope(m);
-  gfx.text(scope.empty() ? W(m.id) : scope + L"  ·  " + W(m.id), cutTop(head, 15), Font::Tiny, th::dim);
+  gfx.text(scope.empty() ? W(m.id) : scope + L"  ·  " + W(m.id),
+           Rect{head.x + titleW + 6, head.y + 1, std::max(0.f, head.w - titleW - 6), head.h}, Font::Tiny, th::faint);
   if (hov) {
     ui.tooltip(W(d.help.empty() ? d.wraps : d.help) + L"  ·  Double-click to show in Patch");
     if (ui.in.dbl) {
@@ -1158,7 +1232,7 @@ void FrontPanel::drawPlayCards(Rect r, bool effects, float& scroll) {
     const ModuleDef* def;
     Rect bounds;
   };
-  const int columns = effects ? 1 : std::clamp(int(view.w / 282.f), 1, 3);
+  const int columns = effects ? 1 : std::clamp(int(view.w / 250.f), 1, 3);
   const float width = (view.w - 6 - kPlayCardGap * float(columns - 1)) / float(columns);
   std::vector<Card> cards;
   for (const auto& m : patch().modules) {
@@ -1200,9 +1274,12 @@ void FrontPanel::drawPlayCards(Rect r, bool effects, float& scroll) {
   scroll = std::clamp(scroll, 0.f, std::max(0.f, contentH - r.h));
   gfx.pushClip(r);
   ui.setHitClip(r);
+  playClip_ = r;
   for (const Card& card : cards) {
     Rect bounds = card.bounds;
     bounds.y -= scroll;
+    // Link lines find a card even when it has scrolled away, and pin to the column's edge.
+    cardAnchors_[card.module] = Anchor{bounds.x + 4.f, bounds.y + kPlayCardHead * 0.5f, 0.f, r};
     if (bounds.b() <= r.y || bounds.y >= r.b()) continue;
     // Assign may add source modules while drawing a card. Keep a stable copy of the destination.
     if (const PatchModule* m = patch().find(card.module)) {
@@ -1228,7 +1305,6 @@ void FrontPanel::selectPlayPart(const std::string& part) {
   playSourcesScroll_ = playSoundScroll_ = playFxScroll_ = 0;
   playRevealModule_.clear();
   playRevealSource_.clear();
-  playSourceDetails_.clear();
   playDetails_ = {};
   escape();
 }
@@ -1295,6 +1371,22 @@ std::vector<FrontPanel::PlayLink> FrontPanel::playLinks(const PortRef& target) c
   for (const auto& cable : p.cables)
     if (cable.to == socket)
       links.push_back({cable.from, cable.to, true, 0.f, connectionGain(p, cable.from, cable.to)});
+  // Inputs this control scales rather than receives: an envelope's "vel" and its "velAmt",
+  // a filter's "cv" and its "cvAmt".
+  const PatchModule* m = p.find(target.module);
+  if (const ModuleDef* d = m ? findModule(m->type) : nullptr) {
+    for (const auto& in : d->inputs) {
+      if (in.paramIndex >= 0 || in.kind == PortKind::Audio || target.port.size() <= in.key.size() ||
+          target.port.rfind(in.key, 0) != 0)
+        continue;
+      for (const auto& cable : p.cables)
+        if (cable.to.module == target.module && cable.to.port == in.key) {
+          PlayLink link{cable.from, cable.to, true, 0.f, connectionGain(p, cable.from, cable.to)};
+          link.scales = true;
+          links.push_back(link);
+        }
+    }
+  }
   return links;
 }
 
@@ -1308,6 +1400,61 @@ std::vector<FrontPanel::PlayLink> FrontPanel::playDestinations(const std::string
     if (playSourceMatches(cable.from, key))
       links.push_back({cable.from, cable.to, true, 0.f, connectionGain(p, cable.from, cable.to)});
   return links;
+}
+
+std::vector<FrontPanel::PlayLink> FrontPanel::playReach(const std::string& key) const {
+  std::vector<PlayLink> out;
+  std::set<std::string> seen{key};
+  const std::function<void(const std::string&, int)> walk = [&](const std::string& from, int via) {
+    for (PlayLink link : playDestinations(from)) {
+      link.via = via;
+      out.push_back(link);
+      if (via >= 2 || !link.cable) continue;
+      // Follow a control signal through a utility (attenuverter, slew, S&H, quantizer).
+      const PatchModule* m = patch().find(link.to.module);
+      const ModuleDef* d = m ? findModule(m->type) : nullptr;
+      if (!d || d->category != "Utility") continue;
+      const PortSpec* in = endpointSpec(d, link.to.port, true);
+      if (!in || in->kind == PortKind::Audio || in->paramIndex >= 0) continue;
+      for (const auto& o : d->outputs) {
+        if (o.kind == PortKind::Audio) continue;
+        const std::string next = "out:" + m->id + "/" + o.key;
+        if (seen.insert(next).second) walk(next, via + 1);
+      }
+    }
+  };
+  walk(key, 0);
+  return out;
+}
+
+std::string FrontPanel::rootSource(const std::string& key, int depth) const {
+  // As far as playReach looks: a source through at most two utilities.
+  if (key.rfind("out:", 0) != 0 || depth > 1) return {};
+  const size_t slash = key.find('/', 4);
+  if (slash == std::string::npos) return {};
+  const PatchModule* m = patch().find(key.substr(4, slash - 4));
+  const ModuleDef* d = m ? findModule(m->type) : nullptr;
+  if (!d || d->category != "Utility") return {};
+  const PortSpec* out = endpointSpec(d, key.substr(slash + 1), false);
+  if (!out || out->kind == PortKind::Audio) return {};
+  std::string root;
+  for (const auto& cable : patch().cables) {
+    if (cable.to.module != m->id) continue;
+    const PortSpec* in = endpointSpec(d, cable.to.port, true);
+    if (!in || in->kind == PortKind::Audio || in->paramIndex >= 0) continue;  // signal inputs only
+    std::string from = keyOf(cable.from);
+    if (!isExpressionSource(from) && from.rfind("macro:", 0) != 0) from = rootSource(from, depth + 1);
+    // Anything else feeding it (an LFO, a second source) means it isn't one source's.
+    if (from.empty() || (!root.empty() && root != from)) return {};
+    root = from;
+  }
+  return root;
+}
+
+std::string FrontPanel::displayKey(const PlayLink& link) const {
+  const std::string key = keyOf(link.from);
+  const std::string root = rootSource(key);
+  return root.empty() ? key : root;
 }
 
 void FrontPanel::removePlayLink(const PlayLink& link) {
@@ -1356,25 +1503,355 @@ void FrontPanel::revealPlayTarget(const PortRef& target) {
 
 void FrontPanel::drawPlayAssignment(Rect r) {
   if (armed_.empty() && playEditSource_.module.empty()) {
-    gfx.text(L"Select a source, then touch a knob", r, Font::Small, th::dim, HA::R);
+    gfx.text(L"Point at a source to see what it moves  ·  Click it, then click knobs to assign", r, Font::Small,
+             th::dim, HA::R);
     return;
   }
   const bool editing = !playEditSource_.module.empty();
   const std::string key = editing ? keyOf(playEditSource_) : armed_;
-  const Color color = sourceColor(key);
+  const Color color = srcColor(key);
   const std::wstring source = editing ? playSourceLabel(playEditSource_) : sourceLabel(key);
   gfx.fillRound(r, 5, alpha(color, 0.12f));
   gfx.strokeRound(r, 5, alpha(color, 0.45f));
   const bool done = ui.button(id("play-assignment-done"), cutRight(r, 62, 8).inset(3), L"Done");
-  gfx.text((editing ? L"Editing " : L"Assigning ") + source + L"  ·  Drag for depth",
+  gfx.text((editing ? L"Editing " : L"Assigning ") + source +
+               (editing ? L"  ·  Drag the knob for depth" : L"  ·  Click knobs to add, drag for depth"),
            r.inset(10, 0), Font::Small, th::text);
   if (done) escape();
 }
 
+// ------------------------------------------------------------------ scale and invert
+Color FrontPanel::srcColor(const std::string& key) const {
+  if (const SourceStyle* s = sourceStyle(key)) return rgb(s->color);
+  if (key.rfind("macro:", 0) == 0) return th::copper;
+  if (key.rfind("out:", 0) == 0) {
+    const size_t slash = key.find('/', 4);
+    if (const PatchModule* m = patch().find(key.substr(4, slash - 4)))
+      if (const ModuleDef* d = findModule(m->type)) return th::category(d->category);
+  }
+  return th::mod;
+}
+
+std::wstring FrontPanel::sourceBadge(const std::string& key) const {
+  if (const SourceStyle* s = sourceStyle(key)) return s->badge;
+  if (key.rfind("macro:", 0) == 0) return L"M" + std::to_wstring(std::atoi(key.c_str() + 6) + 1);
+  if (key.rfind("out:", 0) == 0) {
+    std::wstring badge;
+    for (size_t i = 4; i < key.size() && key[i] != '/' && badge.size() < 4; ++i)
+      if (std::isalnum(static_cast<unsigned char>(key[i])))
+        badge += wchar_t(std::toupper(static_cast<unsigned char>(key[i])));
+    if (!badge.empty()) return badge;
+  }
+  return L"MOD";
+}
+
+bool FrontPanel::sourceBipolar(const std::string& key) const {
+  if (const SourceStyle* s = sourceStyle(key)) return s->bipolar;
+  if (key.rfind("out:", 0) != 0) return false;
+  const size_t slash = key.find('/', 4);
+  if (slash == std::string::npos) return false;
+  const PatchModule* m = patch().find(key.substr(4, slash - 4));
+  const ModuleDef* d = m ? findModule(m->type) : nullptr;
+  if (!d || !isModulator(*d)) return false;
+  // Modulators swing both ways unless the output says otherwise.
+  const int o = d->outputIndex(key.substr(slash + 1));
+  return o >= 0 && d->outputs[size_t(o)].kind == PortKind::Cv &&
+         d->outputs[size_t(o)].name.find("Uni") == std::string::npos;
+}
+
+bool FrontPanel::linkAdjustable(const PlayLink& link) const {
+  if (!link.cable) return true;
+  const PatchModule* m = patch().find(link.to.module);
+  const PortSpec* spec = endpointSpec(m ? findModule(m->type) : nullptr, link.to.port, true);
+  return spec && spec->kind != PortKind::Audio;
+}
+
+float FrontPanel::linkGain(const PlayLink& link) const {
+  if (link.cable) return endpointAmount(patch(), link.from, false);
+  for (const auto& mod : patch().mods)
+    if (mod.from == link.from && mod.to == link.to) return routeGain(patch(), mod);
+  return 0.f;
+}
+
+void FrontPanel::setLinkAmount(const PlayLink& link, float effective) {
+  const float gain = linkGain(link);
+  if (std::fabs(gain) < 1e-3f) return;  // muted on the Patch page; nothing here can reach it
+  const float amount = std::clamp(effective / gain, -1.f, 1.f);
+  if (!link.cable) {
+    Patch& p = engine().edit();
+    const auto route = std::find_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& mod) {
+      return mod.from == link.from && mod.to == link.to;
+    });
+    if (route != p.mods.end() && route->depth != amount) {
+      route->depth = amount;
+      host.deferCommit();
+    }
+    return;
+  }
+  // A cable's amount lives on the input it plugs into (one cable per input).
+  if (linkAdjustable(link)) engine().setPortAmount(link.to.module, link.to.port, true, amount);
+}
+
+bool FrontPanel::transferControl(uint64_t wid, Rect r, float& amount, float def, float limit, float live,
+                                 bool bipolar, Color color, bool enabled) {
+  limit = std::clamp(std::fabs(limit), 0.f, 1.f);
+  const bool hov = ui.hit(wid, r) && enabled;
+  bool changed = false;
+  if (enabled) {
+    if (ui.pressedOn(wid)) linkDragStart_ = amount;
+    if (ui.isActive(wid) && ui.in.down) {
+      const float dy = ui.dragStartY - ui.in.my;
+      float v = std::clamp(linkDragStart_ + dy / (ui.in.shift ? 500.f : 90.f), -limit, limit);
+      if (!ui.in.shift) {
+        v = std::round(v * 100.f) / 100.f;
+        if (std::fabs(v) < 0.02f) v = 0.f;  // a soft detent at zero
+      }
+      if (std::fabs(dy) > 1.f && v != amount) {
+        amount = v;
+        changed = true;
+      }
+    }
+    if (hov && ui.in.dbl) {
+      amount = def;
+      changed = true;
+    }
+    if (hov && ui.in.ctrl && ui.in.wheel != 0) {
+      amount = std::clamp(amount + ui.in.wheel * (ui.in.shift ? 0.005f : 0.05f), -limit, limit);
+      ui.in.wheel = 0;
+      changed = true;
+    }
+    if (hov || ui.isActive(wid)) ui.cursor = IDC_SIZENS;
+  }
+
+  // x is the source (left = 0, or -1 when it swings both ways), y what it adds: up raises
+  // the control, down lowers it. The slope is the scale; a falling line is inverted.
+  const bool active = ui.isActive(wid);
+  const Color c = enabled ? color : th::faint;
+  gfx.fillRound(r, 3, active ? mix(th::inset, color, 0.14f) : hov ? th::panelHi : th::inset);
+  gfx.strokeRound(r, 3, active ? alpha(color, 0.9f) : hov ? alpha(color, 0.6f) : th::border);
+  const Rect in = r.inset(3.f, 2.5f);
+  const float mid = in.cy(), half = in.h * 0.5f;
+  gfx.line(in.x, mid, in.r(), mid, alpha(th::faint, 0.6f), 1.f);
+  if (in.h >= 30.f) {  // guides at +/-50%, so the amount reads without the number
+    gfx.line(in.x, mid - half * 0.5f, in.r(), mid - half * 0.5f, alpha(th::faint, 0.22f), 1.f, gfx.dashed());
+    gfx.line(in.x, mid + half * 0.5f, in.r(), mid + half * 0.5f, alpha(th::faint, 0.22f), 1.f, gfx.dashed());
+  }
+  if (bipolar) gfx.line(in.cx(), in.y, in.cx(), in.b(), alpha(th::faint, 0.35f), 1.f);
+  const float a = std::clamp(amount, -1.f, 1.f);
+  const D2D1_POINT_2F start{in.x, bipolar ? mid + a * half : mid}, end{in.r(), mid - a * half};
+  if (bipolar) {
+    const D2D1_POINT_2F left[3] = {{in.x, mid}, start, {in.cx(), mid}};
+    const D2D1_POINT_2F right[3] = {{in.cx(), mid}, end, {in.r(), mid}};
+    gfx.fillPolygon(left, 3, alpha(c, 0.24f));
+    gfx.fillPolygon(right, 3, alpha(c, 0.24f));
+  } else {
+    const D2D1_POINT_2F area[3] = {start, end, {in.r(), mid}};
+    gfx.fillPolygon(area, 3, alpha(c, 0.24f));
+  }
+  gfx.line(start.x, start.y, end.x, end.y, c, in.h >= 30.f ? 2.f : 1.6f, gfx.roundCap());
+  if (enabled && std::isfinite(live)) {
+    const float v = bipolar ? std::clamp(live, -1.f, 1.f) : std::clamp(live, 0.f, 1.f);
+    const float px = bipolar ? in.cx() + v * in.w * 0.5f : in.x + v * in.w;
+    gfx.fillCircle(px, mid - a * v * half, in.h >= 30.f ? 3.f : 2.2f, th::text);
+  }
+  return changed;
+}
+
+Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, uint64_t site) {
+  const std::string key = keyOf(link.from);
+  const std::string shown = displayKey(link);
+  const Color color = srcColor(shown);
+  const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port) ^
+                        (site * 0x9E3779B97F4A7C15ull);
+  const float gain = linkGain(link);
+  const bool muted = std::fabs(gain) < 1e-3f;
+  const bool adjustable = linkAdjustable(link) && !muted;
+  bool lit = false;
+
+  const Rect remove = cutRight(row, 16, 1);
+  const uint64_t removeId = id("link-remove", salt);
+  const bool removeHot = ui.hit(removeId, remove);
+  ui.pressedOn(removeId);
+  if (removeHot) {
+    gfx.fillRound(remove.inset(0, std::max(0.f, (remove.h - 16.f) * 0.5f)), 3, alpha(th::bad, 0.18f));
+    ui.cursor = IDC_HAND;
+    ui.tooltip(link.cable ? L"Unplug this cable" : L"Remove this modulation");
+    lit = true;
+  }
+  drawCrossGlyph(gfx, remove, removeHot ? th::bad : th::faint);
+  const bool removeClicked = ui.clickedOn(removeId);
+
+  const Rect invert = cutRight(row, 18, 2);
+  const uint64_t invertId = id("link-invert", salt);
+  const bool invertHot = ui.hit(invertId, invert) && adjustable;
+  if (adjustable) ui.pressedOn(invertId);
+  const bool inverted = link.effective < 0;
+  if (invertHot) {
+    gfx.fillRound(invert.inset(0, std::max(0.f, (invert.h - 18.f) * 0.5f)), 3, alpha(color, 0.2f));
+    ui.cursor = IDC_HAND;
+    ui.tooltip(inverted ? L"Inverted: the control falls as the source rises. Click to flip back."
+                        : L"Invert: make the control fall as the source rises");
+    lit = true;
+  }
+  drawInvertGlyph(gfx, invert, !adjustable ? th::ghost : inverted ? color : invertHot ? th::text : th::faint);
+
+  const float graphW = large ? 72.f : 56.f, graphH = large ? 60.f : 48.f;
+  const Rect graphCell = cutRight(row, graphW, 3);
+  const Rect graph{graphCell.x, graphCell.cy() - graphH * 0.5f, graphW, graphH};
+  float amount = link.effective;
+  const PatchModule* source = patch().find(link.from.module);
+  const float live = sourceValue(key, source ? patch().partOf(*source) : playPart_);
+  const uint64_t graphId = id("link-graph", salt);
+  // A reset puts the route back at its starting depth, or the cable's input at full.
+  const float reset = (link.cable ? 1.f : kRouteDefault) * gain;
+  const bool changed =
+      transferControl(graphId, graph, amount, reset, gain, live, sourceBipolar(key), color, adjustable);
+  if (adjustable && (ui.isHot(graphId) || ui.isActive(graphId))) {
+    lit = true;
+    ui.tooltip(std::wstring(amount < 0 ? L"Inverted, " : L"Scale ") + fmt(L"%+.0f%%", amount * 100) +
+               L"  ·  Drag up/down (Shift fine)  ·  Double-click resets");
+  } else if (!adjustable && ui.isHot(graphId)) {
+    ui.tooltip(muted ? L"Muted: an amount on the Patch page is at 0%" : L"Audio cables pass at full level");
+  }
+
+  const Rect number = cutRight(row, large ? 36.f : 31.f, 2);
+  const Color numberColor = amount == 0.f ? th::faint : inverted ? mix(color, th::text, 0.35f) : th::dim;
+  gfx.text(fmt(L"%+.0f%%", amount * 100), number, Font::MonoSmall, numberColor, HA::R);
+
+  if (lit) {
+    hiSourceNext_ = shown;
+    hiLinkToNext_ = link.to;
+  }
+  if (changed) setLinkAmount(link, amount);
+  if (ui.clickedOn(invertId) && adjustable) setLinkAmount(link, -link.effective);
+  if (removeClicked) removePlayLink(link);
+  return row;
+}
+
+std::wstring FrontPanel::linkTargetLabel(const PlayLink& link, std::wstring* module) const {
+  const PatchModule* dst = patch().find(link.to.module);
+  const ModuleDef* d = dst ? findModule(dst->type) : nullptr;
+  if (!d) return W(link.to.port);
+  const PortSpec* port = link.cable ? endpointSpec(d, link.to.port, true) : nullptr;
+  const int index = link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
+  if (module) {
+    // The card's title, or its id when two cards in the part share a title.
+    int same = 0;
+    for (const auto& m : patch().modules)
+      if (m.type == dst->type && patch().partOf(m) == patch().partOf(*dst)) ++same;
+    *module = same > 1 ? W(dst->id) : W(d->name);
+  }
+  if (index >= 0) return W(d->params[size_t(index)].name);
+  return W(port ? port->name : link.to.port);
+}
+
+bool FrontPanel::linkTargetAnchor(const PlayLink& link, Anchor& out) const {
+  const PatchModule* dst = patch().find(link.to.module);
+  const ModuleDef* d = dst ? findModule(dst->type) : nullptr;
+  if (!d) return false;
+  std::string param;
+  if (!link.cable) {
+    param = link.to.port;
+  } else if (const PortSpec* port = endpointSpec(d, link.to.port, true)) {
+    if (port->paramIndex >= 0) {
+      param = d->params[size_t(port->paramIndex)].key;
+    } else {
+      // An input with its own amount knob (an envelope's "vel" and its "velAmt").
+      for (const auto& spec : d->params)
+        if (knobParam(spec) && spec.key.size() > port->key.size() && spec.key.rfind(port->key, 0) == 0) {
+          param = spec.key;
+          break;
+        }
+    }
+  }
+  if (!param.empty()) {
+    const auto knob = knobAnchors_.find(link.to.module + "/" + param);
+    if (knob != knobAnchors_.end()) {
+      out = knob->second;
+      return true;
+    }
+  }
+  const auto card = cardAnchors_.find(link.to.module);
+  if (card == cardAnchors_.end()) return false;
+  out = card->second;
+  return true;
+}
+
+void FrontPanel::drawPlayLinkOverlay(Rect area) {
+  const std::string key = !hiSource_.empty() ? hiSource_ : armed_;
+  const bool fromTarget = key.empty() && !hiTarget_.module.empty();
+  const std::vector<PlayLink> links = !key.empty() ? playReach(key)
+                                      : fromTarget  ? playLinks(hiTarget_)
+                                                    : std::vector<PlayLink>{};
+  if (links.empty()) return;
+  // Off-screen ends pin to the edge of the area they scroll in, with an arrow.
+  const auto pin = [](Anchor& a) {
+    if (a.clip.h <= 0) return 0;
+    if (a.y < a.clip.y + 6) {
+      a.y = a.clip.y + 6;
+      a.r = 0;
+      return -1;
+    }
+    if (a.y > a.clip.b() - 6) {
+      a.y = a.clip.b() - 6;
+      a.r = 0;
+      return 1;
+    }
+    return 0;
+  };
+  gfx.pushClip(area);
+  const float phase = float(std::fmod(ui.time * 0.8, 1.0));
+  for (size_t i = 0; i < links.size(); ++i) {
+    const PlayLink& link = links[i];
+    if (!fromTarget && i + 1 < links.size() && links[i + 1].via > link.via) continue;  // a utility on the way
+    std::string sourceKey = fromTarget ? displayKey(link) : key;
+    if (fromTarget && sourceAnchors_.count(sourceKey) == 0 && macroAnchors_.count(sourceKey) == 0)
+      sourceKey = keyOf(link.from);
+    const bool macro = sourceKey.rfind("macro:", 0) == 0;
+    const bool strip = macro && (hiFromStrip_ || sourceAnchors_.count(sourceKey) == 0);
+    const auto& anchors = strip ? macroAnchors_ : sourceAnchors_;
+    const auto found = anchors.find(sourceKey);
+    Anchor s, t;
+    if (found == anchors.end() || !linkTargetAnchor(link, t)) continue;
+    s = found->second;
+    pin(s);
+    const int edge = pin(t);
+    const Color c = srcColor(sourceKey);
+    const bool emphasis = fromTarget || link.to == hiLinkTo_;
+
+    const D2D1_POINT_2F p0{s.x, strip ? s.y - s.r : s.y};
+    const float reach = std::clamp(std::hypot(t.x - p0.x, t.y - p0.y) * 0.42f, 28.f, 180.f);
+    const D2D1_POINT_2F c1 = strip ? D2D1_POINT_2F{p0.x, p0.y - reach} : D2D1_POINT_2F{p0.x + reach, p0.y};
+    // Arrive on the knob's ring from the side the line comes from.
+    const float angle = std::atan2(c1.y - t.y, c1.x - t.x);
+    const D2D1_POINT_2F end{t.x + std::cos(angle) * t.r, t.y + std::sin(angle) * t.r};
+    const D2D1_POINT_2F c2{end.x + std::cos(angle) * reach * 0.8f, end.y + std::sin(angle) * reach * 0.8f};
+    gfx.bezier(p0, c1, c2, end, alpha(c, emphasis ? 0.22f : 0.12f), emphasis ? 7.f : 5.f);
+    // Through a utility: dashed, since an attenuverter or slew shapes it on the way.
+    gfx.bezier(p0, c1, c2, end, alpha(c, emphasis ? 0.9f : 0.6f), emphasis ? 1.8f : 1.3f,
+               link.via > 0 ? gfx.dashed() : nullptr);
+    gfx.bezier(p0, c1, c2, end, mix(c, th::text, 0.4f), emphasis ? 2.6f : 2.f, gfx.flow(phase));
+    gfx.fillCircle(p0.x, p0.y, 3.f, c);
+    if (t.r > 0) {
+      gfx.strokeCircle(t.x, t.y, t.r + 1.5f, alpha(c, 0.95f), 1.6f);
+    } else {
+      gfx.fillCircle(end.x, end.y, 3.f, c);
+      if (edge != 0) {
+        const float dir = float(edge);
+        const D2D1_POINT_2F arrow[3] = {
+            {end.x - 5.f, end.y - dir * 2.f}, {end.x + 5.f, end.y - dir * 2.f}, {end.x, end.y + dir * 5.f}};
+        gfx.fillPolygon(arrow, 3, c);
+      }
+    }
+  }
+  gfx.popClip();
+}
+
+// ------------------------------------------------------------------ Play sources
 void FrontPanel::drawPlaySources(Rect r) {
   r = r.inset(8, 4);
   const uint64_t lfoId = id("play-add-lfo");
-  if (ui.button(lfoId, cutTop(r, 26, 9), L"+ Add LFO")) addPlayLfo();
+  if (ui.button(lfoId, cutTop(r, 24, 8), L"+ Add LFO")) addPlayLfo();
   if (ui.isHot(lfoId)) ui.tooltip(L"Add an LFO to this part and select it for assignment");
   if (r.h <= 0) return;
 
@@ -1391,8 +1868,11 @@ void FrontPanel::drawPlaySources(Rect r) {
       if (m && p.partOf(*m) == playPart_) groups[1].push_back(std::move(source));
     }
   }
-  constexpr std::string_view firstInputs[] = {"note:press", "note:vel", "ctl:mod", "note:timbre", "ctl:expr"};
+  // The expressive inputs first; the note's own wiring (pitch, gate) last, folded.
+  constexpr std::string_view firstInputs[] = {"note:vel", "note:press", "ctl:mod", "note:timbre", "ctl:expr"};
+  const auto wiring = [](const std::string& key) { return key == "note:pitch" || key == "note:gate"; };
   auto priority = [&](const Src& src) {
+    if (wiring(src.key)) return std::ptrdiff_t(100);
     return std::find(std::begin(firstInputs), std::end(firstInputs), src.key) - std::begin(firstInputs);
   };
   std::stable_sort(groups[0].begin(), groups[0].end(), [&](const Src& a, const Src& b) {
@@ -1403,118 +1883,200 @@ void FrontPanel::drawPlaySources(Rect r) {
     return rank(a) < rank(b);
   });
 
-  std::map<std::string, int> counts;
-  auto count = [&](const auto& links) {
-    for (const auto& link : links) {
-      const std::string key = keyOf(link.from);
-      if (playSourceMatches(link.from, key)) ++counts[key];
+  // Sources that move something lead their group, with what they move listed under them,
+  // including what they reach through an attenuverter or slew.
+  std::map<std::string, std::vector<PlayLink>> destinations;
+  std::array<size_t, 3> routed{};
+  for (size_t group = 0; group < groups.size(); ++group) {
+    auto& list = groups[group];
+    for (const auto& src : list) destinations[src.key] = playReach(src.key);
+    const auto split = std::stable_partition(list.begin(), list.end(), [&](const Src& src) {
+      return !destinations[src.key].empty() && !wiring(src.key);
+    });
+    routed[group] = size_t(split - list.begin());
+  }
+  // The sources that reach the control under the pointer.
+  std::set<std::string> lit;
+  if (!hiTarget_.module.empty())
+    for (const auto& link : playLinks(hiTarget_)) {
+      lit.insert(keyOf(link.from));
+      lit.insert(displayKey(link));
     }
-  };
-  count(p.mods);
-  count(p.cables);
 
-  constexpr const wchar_t* titles[] = {L"PERFORMANCE", L"PATCH SOURCES", L"MACROS"};
-  constexpr size_t initial[] = {5, 3, 3};
+  constexpr const wchar_t* titles[] = {L"EXPRESSION", L"MODULATORS", L"MACROS"};
+  constexpr size_t spare[] = {4, 3, 0};  // unused sources shown before "more"
   // Revealing a source from a macro or device opens its group and scrolls it into view.
   for (size_t group = 0; group < groups.size() && !playRevealSource_.empty(); ++group) {
     const auto& list = groups[group];
     const auto found = std::find_if(list.begin(), list.end(), [&](const Src& s) { return s.key == playRevealSource_; });
-    if (found != list.end() && size_t(found - list.begin()) >= initial[group]) playShowAllSources_[group] = true;
+    if (found == list.end()) continue;
+    if (size_t(found - list.begin()) >= routed[group] + spare[group]) playShowAllSources_[group] = true;
   }
+
   gfx.pushClip(r);
   ui.setHitClip(r);
   Rect body = r.inset(0, 2);
   body.w -= 8;  // scroll indicator
   body.y -= playSourcesScroll_;
+  const auto visibleIn = [&](const Rect& row) { return row.b() > r.y && row.y < r.b(); };
   for (size_t group = 0; group < groups.size(); ++group) {
     const auto& list = groups[group];
-    gfx.text(titles[group], cutTop(body, 21), Font::Header, th::dim);
-    if (list.empty()) gfx.text(L"No patch sources", cutTop(body, 24), Font::Small, th::faint);
-    const size_t visible = playShowAllSources_[group] ? list.size() : std::min(initial[group], list.size());
-    for (size_t n = 0; n < visible; ++n) {
-      const auto& src = list[n];
+    gfx.text(titles[group], cutTop(body, 20), Font::Header, th::dim);
+    if (list.empty()) gfx.text(L"No modulators in this part yet", cutTop(body, 22), Font::Small, th::faint);
+    const size_t shown = playShowAllSources_[group] ? list.size() : std::min(list.size(), routed[group] + spare[group]);
+    for (size_t n = 0; n < shown; ++n) {
+      const Src& src = list[n];
+      const std::string& key = src.key;
+      const auto& links = destinations[key];
+      const bool hasLinks = !links.empty();
+      size_t moves = 0;  // controls it moves, not counting the utilities on the way
+      for (size_t i = 0; i < links.size(); ++i)
+        if (i + 1 == links.size() || links[i + 1].via <= links[i].via) ++moves;
+      const auto folded = playOpen_.find(key);
+      const bool open = hasLinks && (folded != playOpen_.end() ? folded->second
+                                                                : !wiring(key) && rootSource(key).empty());
+      const Color color = srcColor(key);
       Rect row = cutTop(body, 24, 2);
-      if (src.key == playRevealSource_) {
+      sourceAnchors_[key] = Anchor{row.r() - 2.f, row.cy(), 0.f, r};
+      if (key == playRevealSource_) {
         if (row.y < r.y || row.b() > r.b()) playSourcesScroll_ = row.y + playSourcesScroll_ - r.y;
         playRevealSource_.clear();
       }
-      if (row.b() > r.y && row.y < r.b()) {
-        const int targets = counts[src.key];
-        const Color color = sourceColor(src.key);
-        Rect links = cutRight(row, 28, 4);
-        const uint64_t srcId = id("play-source", hs(src.key));
+      if (visibleIn(row)) {
+        const uint64_t srcId = id("play-source", hs(key));
         const bool hov = ui.hit(srcId, row);
         ui.pressedOn(srcId);
         if (ui.clickedOn(srcId)) {
-          if (armed_ == src.key) escape();
-          else armAssignment(src.key);
+          if (armed_ == key) escape();
+          else armAssignment(key);
         }
-        const bool selected = armed_ == src.key;
-        gfx.fillRound(row, 4, selected ? alpha(color, 0.2f) : hov ? th::panelHi : th::inset);
-        gfx.strokeRound(row, 4, selected ? color : th::border);
-        gfx.fillCircle(row.x + 9, row.cy(), 2.8f, color);
-        gfx.text(src.label, {row.x + 17, row.y, row.w - 65, row.h}, Font::Small, selected ? th::text : th::dim);
-        const float live = sourceValue(src.key, playPart_);
-        const std::wstring value = !std::isfinite(live) ? L"—" :
-            src.key == "note:pitch" ? fmt(L"%+.2f", live) : fmt(L"%.0f%%", live * 100);
-        gfx.text(value, {row.r() - 46, row.y, 39, row.h}, Font::MonoSmall, th::dim, HA::R);
+        const bool armed = armed_ == key;
+        const bool bright = armed || hasLinks;
+        if (hov) hiSourceNext_ = key;
+        const bool glow = hov || hiSource_ == key || lit.count(key) != 0;
+        gfx.fillRound(row, 4, armed ? alpha(color, 0.24f) : glow ? th::panelHi : hasLinks ? th::inset : alpha(th::inset, 0.5f));
+        gfx.strokeRound(row, 4, armed ? color : glow ? alpha(color, 0.75f) : alpha(th::border, hasLinks ? 1.f : 0.6f));
+        gfx.fillRound(Rect{row.x + 3, row.y + 5, 3, row.h - 10}, 1.5f, bright ? color : alpha(color, 0.35f));
+
+        const std::wstring badge = sourceBadge(key);
+        const Rect pill{row.x + 11, row.cy() - 7, std::max(24.f, gfx.textWidth(badge, Font::Tiny) + 9.f), 14};
+        gfx.fillRound(pill, 3, alpha(color, bright ? 0.3f : 0.12f));
+        gfx.text(badge, pill, Font::Tiny, bright ? th::text : th::dim, HA::C);
+
+        Rect label{pill.r() + 7, row.y, row.r() - pill.r() - 11, row.h};
+        if (hasLinks) {
+          // Fold control: how many controls it moves, and whether they're listed.
+          const Rect fold = cutRight(label, 30, 2);
+          const uint64_t foldId = id("play-fold", hs(key));
+          const bool foldHot = ui.hit(foldId, fold);
+          ui.pressedOn(foldId);
+          if (foldHot) {
+            gfx.fillRound(fold.inset(1, 4), 3, alpha(color, 0.18f));
+            ui.cursor = IDC_HAND;
+            ui.tooltip(open ? L"Hide what it moves" : L"Show what it moves");
+          }
+          gfx.text(std::to_wstring(moves), Rect{fold.x, fold.y, fold.w - 13, fold.h}, Font::MonoSmall,
+                   th::text, HA::R);
+          drawChevron(gfx, fold.r() - 7, fold.cy(), open, foldHot ? th::text : th::dim);
+          if (ui.clickedOn(foldId)) playOpen_[key] = !open;
+        }
+        gfx.text(src.label, Rect{label.x, label.y, label.w, label.h - 3}, Font::Small, bright ? th::text : th::dim);
+        // Live level, under the name.
+        const float live = sourceValue(key, playPart_);
+        const Rect meter{label.x, row.b() - 6, std::max(0.f, label.w - 4), 2};
+        gfx.fill(meter, alpha(th::ghost, 0.8f));
+        if (std::isfinite(live)) {
+          if (sourceBipolar(key)) {
+            const float v = std::clamp(key == "note:pitch" ? live / 4.f : live, -1.f, 1.f) * meter.w * 0.5f;
+            gfx.fill(Rect{meter.cx() + std::min(0.f, v), meter.y, std::fabs(v), meter.h}, color);
+          } else {
+            gfx.fill(Rect{meter.x, meter.y, meter.w * std::clamp(live, 0.f, 1.f), meter.h}, color);
+          }
+        }
         if (hov) {
           ui.cursor = IDC_HAND;
-          ui.tooltip(src.label + L" · Click to assign");
-        }
-        if (targets) {
-          const uint64_t listId = id("play-destinations", hs(src.key));
-          if (ui.button(listId, links, std::to_wstring(targets), playSourceDetails_ == src.key))
-            playSourceDetails_ = playSourceDetails_ == src.key ? std::string() : src.key;
-          if (ui.isHot(listId)) ui.tooltip(L"Show the controls this source changes");
+          const std::wstring value = !std::isfinite(live) ? L"not in the patch yet"
+                                     : key == "note:pitch" ? fmt(L"%+.2f oct", live)
+                                                           : fmt(L"%.0f%%", live * 100);
+          const std::wstring reach = hasLinks ? L"  ·  moves " + std::to_wstring(moves) +
+                                                    (moves == 1 ? L" control" : L" controls")
+                                              : L"";
+          ui.tooltip(src.label + L" " + value + reach + (armed ? L"  ·  Click to finish" : L"  ·  Click to assign"));
         }
       }
-      if (playSourceDetails_ != src.key) continue;
-      for (const auto& link : playDestinations(src.key)) {
-        const PatchModule* dst = patch().find(link.to.module);
-        if (!dst) continue;
-        const ModuleDef* d = findModule(dst->type);
-        if (!d) continue;
-        const PortSpec* port = link.cable ? endpointSpec(d, link.to.port, true) : nullptr;
-        const int index = link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
-        const std::string name = index >= 0 ? d->params[size_t(index)].name : (port ? port->name : link.to.port);
-        const std::wstring scope = playTargetScope(*dst, index >= 0 ? d->params[size_t(index)].key : std::string());
-        Rect dest = cutTop(body, 32, 3).inset(3, 0);
-        if (dest.b() <= r.y || dest.y >= r.b()) continue;
-        const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
-        const Rect remove = cutRight(dest, 25, 4);
-        gfx.fillRound(dest, 4, th::panelHi);
-        const uint64_t destId = id("play-reveal-target", salt);
-        const bool canReveal = index >= 0 &&
-                               (d->category != "I/O" || isEffect(*d) || d->type == "io.voice");
-        if (canReveal) {
-          const bool hov = ui.hit(destId, dest);
+      if (open) {
+        for (size_t i = 0; i < links.size(); ++i) {
+          const PlayLink& link = links[i];
+          Rect dest = cutTop(body, kLinkRowH, i + 1 == links.size() ? 0.f : 2.f);
+          if (!visibleIn(dest)) continue;
+          // A wire from the source down to each thing it moves; what it reaches through a
+          // utility hangs off the utility's row.
+          const float indent = 10.f * float(link.via);
+          const float wire = row.x + 7.5f + indent;
+          const bool selected = hiSource_ == key && hiLinkTo_ == link.to;
+          const Color wireColor = alpha(color, selected ? 0.95f : link.via ? 0.3f : 0.45f);
+          // A level's wire runs on while a later row sits at that level before the tree
+          // climbs above it.
+          const auto continues = [&](int level) {
+            for (size_t j = i + 1; j < links.size(); ++j)
+              if (links[j].via <= level) return links[j].via == level;
+            return false;
+          };
+          gfx.line(wire, dest.y - 2.f, wire, continues(link.via) ? dest.b() + 1.f : dest.cy(), wireColor, 1.2f);
+          gfx.line(wire, dest.cy(), wire + 7.f, dest.cy(), wireColor, 1.2f);
+          for (int level = 0; level < link.via; ++level)
+            if (continues(level)) {
+              const float x = row.x + 7.5f + 10.f * float(level);
+              gfx.line(x, dest.y - 2.f, x, dest.b() + 1.f, alpha(color, 0.45f), 1.2f);
+            }
+          Rect line = dest;
+          cutLeft(line, 17 + indent);
+          const Rect labelArea = drawLinkControls(link, line, false, hs("sources:" + key) + i);
+
+          const PatchModule* dst = patch().find(link.to.module);
+          const ModuleDef* d = dst ? findModule(dst->type) : nullptr;
+          std::wstring module;
+          // A utility the source passes through heads the rows it leads to.
+          const bool hub = i + 1 < links.size() && links[i + 1].via > link.via;
+          std::wstring name = linkTargetLabel(link, &module);
+          if (hub) name = L"through";
+          const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
+          const uint64_t destId = id("play-reveal-target", salt);
+          const PortSpec* port = link.cable && d ? endpointSpec(d, link.to.port, true) : nullptr;
+          const int index = !d ? -1 : link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
+          const bool canReveal = d && index >= 0 && (d->category != "I/O" || isEffect(*d) || d->type == "io.voice");
+          const bool hov = ui.hit(destId, labelArea);
           ui.pressedOn(destId);
           if (hov) {
-            ui.cursor = IDC_HAND;
-            gfx.strokeRound(dest, 4, th::borderHi);
-            ui.tooltip(L"Go to " + W(link.to.module) + L" · " + W(name));
+            hiSourceNext_ = key;
+            hiLinkToNext_ = link.to;
+            gfx.fillRound(labelArea, 3, th::panelHi);
+            if (canReveal) ui.cursor = IDC_HAND;
+            ui.tooltip(module + L" · " + name + (canReveal ? L"  ·  Click to show it" : L""));
           }
-          if (ui.clickedOn(destId)) {
+          if (canReveal && ui.clickedOn(destId)) {
             escape();
             revealPlayTarget({link.to.module, d->params[size_t(index)].key});
             if (!link.cable) playEditSource_ = link.from;
           }
+          const Rect text = labelArea.inset(4, 0);
+          gfx.text(name, Rect{text.x, text.cy() - 14.f, text.w, 14.f}, Font::Small,
+                   selected || hov ? th::text : mix(th::dim, th::text, 0.5f));
+          gfx.text(module, Rect{text.x, text.cy() + 1.f, text.w, 13.f}, Font::Tiny, th::faint);
         }
-        gfx.text(W(link.to.module) + L" · " + W(name), {dest.x + 6, dest.y, dest.w - 12, 16}, Font::Small, th::text);
-        const std::wstring amount = (link.cable ? L"Cable " : L"") +
-                                    fmt(L"%+.0f%%", 100 * (link.cable ? link.effective : link.depth));
-        gfx.text(scope.empty() ? amount : scope + L" · " + amount, {dest.x + 6, dest.y + 16, dest.w - 12, 16},
-                 Font::Tiny, th::dim);
-        if (ui.button(id("play-remove-destination", salt), remove.inset(0, 3), L"×")) removePlayLink(link);
       }
+      cutTop(body, open ? 6.f : 0.f);
     }
-    if (list.size() > initial[group]) {
-      const std::wstring label = playShowAllSources_[group] ? L"Show fewer" : L"Show all " + std::to_wstring(list.size());
-      if (ui.button(id("play-more-sources", group), cutTop(body, 20, 4), label))
-        playShowAllSources_[group] = !playShowAllSources_[group];
+    // Sources past "more" anchor their lines on the button that reveals them.
+    const bool expandable = list.size() > routed[group] + spare[group];
+    if (expandable) {
+      const size_t hidden = list.size() - shown;
+      const std::wstring label = playShowAllSources_[group] ? L"Show fewer" : L"Show " + std::to_wstring(hidden) + L" more";
+      const Rect more = cutTop(body, 20, 4);
+      for (size_t n = shown; n < list.size(); ++n) sourceAnchors_[list[n].key] = Anchor{more.r() - 2.f, more.cy(), 0.f, r};
+      if (ui.button(id("play-more-sources", group), more, label)) playShowAllSources_[group] = !playShowAllSources_[group];
     }
-    cutTop(body, 5);
+    cutTop(body, 8);
   }
   ui.clearHitClip();
   gfx.popClip();
@@ -1533,6 +2095,7 @@ bool FrontPanel::dragPlayRoute(uint64_t wid, Rect hit, const PortRef& target, co
     assignMoved_ = false;
     playDragSource_ = playDragTarget_ = {};
     const auto existing = std::find_if(links.begin(), links.end(), [&](const PlayLink& link) {
+      if (link.scales) return false;  // feeds an input this knob scales; a route is separate
       return editing ? link.from == playEditSource_ : playSourceMatches(link.from, armed_);
     });
     if (existing != links.end() && existing->cable) {
@@ -1543,7 +2106,7 @@ bool FrontPanel::dragPlayRoute(uint64_t wid, Rect hit, const PortRef& target, co
       playDragDepth_ = existing->depth;
     } else if (assigning) {
       const std::string* scope = page_ == Play ? &playPart_ : nullptr;
-      const int added = addRoute(armed_, target.module, spec.key, 0.25f, scope);
+      const int added = addRoute(armed_, target.module, spec.key, kRouteDefault, scope);
       if (added >= 0 && size_t(added) < patch().mods.size()) {
         playDragSource_ = patch().mods[size_t(added)].from;
         playDragTarget_ = target;
@@ -1579,26 +2142,46 @@ void FrontPanel::drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int 
   const uint64_t salt = hs(m.id + "/" + spec.key);
   const uint64_t wid = id("play-knob", salt);
   const bool envelope = isEnvelope(d);
-  const float rad = envelope ? kEnvelopeKnobRadius : 16.f;
-  const float cx = cell.cx(), cy = cell.y + (envelope ? kEnvelopeKnobY : 22.f);
+  const float rad = envelope ? kEnvelopeKnobRadius : kPlayKnobRadius;
+  const float cx = cell.cx(), cy = cell.y + (envelope ? kEnvelopeKnobY : kPlayKnobY);
   const Color baseColor = envelope ? th::category(d.category) : th::glass;
   float value = engine().param(m.id, spec.key);
   float norm = spec.toNorm(value);
   auto links = playLinks(target);
+  knobAnchors_[m.id + "/" + spec.key] = Anchor{cx, cy, rad + 4.f, playClip_};
   const auto activeLink = [&](const PlayLink& link) {
+    if (link.scales) return false;
     return playDetails_ == target && !playEditSource_.module.empty() ? link.from == playEditSource_
         : !armed_.empty() && playSourceMatches(link.from, armed_);
   };
   const bool editKnob = playDetails_ == target && !playEditSource_.module.empty();
   const bool canAssign = spec.modulatable && !armed_.empty();
+
+  // A source lit elsewhere on the page (pointed at, or being assigned) haloes what it moves.
+  const std::string& litKey = !hiSource_.empty() ? hiSource_ : armed_;
+  const auto litBy = [&](const PlayLink& link) {
+    return !litKey.empty() && (playSourceMatches(link.from, litKey) || displayKey(link) == litKey);
+  };
+  // A source reached through a utility wears its source's badge, marked with "›".
+  const auto badgeOf = [&](const PlayLink& link) {
+    const std::string shown = displayKey(link);
+    return (link.effective < 0 ? std::wstring(L"\x2212") : std::wstring()) + sourceBadge(shown) +
+           (shown != keyOf(link.from) ? L"\x203A" : L"");
+  };
+  if (std::any_of(links.begin(), links.end(), litBy)) {
+    const Color c = srcColor(litKey);
+    gfx.fillCircle(cx, cy, rad + 7.f, alpha(c, 0.12f));
+    gfx.strokeCircle(cx, cy, rad + 7.f, alpha(c, 0.7f), 1.4f);
+  }
+
   const Rect hit{cx - rad - 3, cy - rad - 3, 2 * rad + 6, 2 * rad + 6};
   if (dragPlayRoute(wid, hit, target, spec, links)) {
     const bool hov = ui.isHot(wid);
-    const Color color = sourceColor(editKnob ? keyOf(playEditSource_) : armed_);
+    const Color color = srcColor(editKnob ? keyOf(playEditSource_) : armed_);
     gfx.fillCircle(cx, cy, rad, hov ? th::panelHi : th::inset);
     gfx.arc(cx, cy, rad - 2, kA0, kA1, th::ghost, 3);
     gfx.arc(cx, cy, rad - 2, kA0, kA0 + (kA1 - kA0) * norm, baseColor, 2);
-    gfx.strokeCircle(cx, cy, rad + 5, alpha(color, hov || editKnob ? 0.8f : 0.35f));
+    gfx.strokeCircle(cx, cy, rad + 7, alpha(color, hov || editKnob ? 0.8f : 0.35f));
   } else {
     const auto drag = envelope ? KnobDrag::Envelope : KnobDrag::Standard;
     if (ui.knob(wid, cx, cy, rad, norm, spec.toNorm(spec.def), baseColor, false, ui.in.ctrl, drag)) {
@@ -1608,52 +2191,107 @@ void FrontPanel::drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int 
   }
 
   if (!links.empty()) {
-    const auto selected = std::find_if(links.begin(), links.end(), activeLink);
-    const bool selectedLink = selected != links.end();
-    const PlayLink& lead = selectedLink ? *selected : links.front();
-    const std::string key = keyOf(lead.from);
-    const Color color = sourceColor(key);
-    float up = 0, down = 0;
+    // One ring, a segment per source in its own colour. Amounts stack clockwise from the
+    // knob's value; inverted ones stack anticlockwise.
+    const float ring = rad + 4.f;
+    const bool focused = std::any_of(links.begin(), links.end(), activeLink);
+    gfx.arc(cx, cy, ring, kA0, kA1, alpha(th::ghost, 0.7f), 2.5f);
+    float up = norm, down = norm;
     for (const auto& link : links) {
-      if (selectedLink && &link != &lead) continue;
-      (link.effective < 0 ? down : up) += link.effective;
+      if (link.scales) continue;  // it scales an input; it doesn't add to this value
+      const bool faded = (!litKey.empty() && !litBy(link)) || (focused && !activeLink(link));
+      const Color c = alpha(srcColor(displayKey(link)), faded ? 0.3f : 1.f);
+      if (link.effective >= 0) {
+        knobArc(gfx, cx, cy, ring, up, up + link.effective, c, 2.5f);
+        up += link.effective;
+      } else {
+        knobArc(gfx, cx, cy, ring, down + link.effective, down, c, 2.5f);
+        down += link.effective;
+      }
     }
-    const auto angle = [](float v) { return kA0 + (kA1 - kA0) * std::clamp(v, 0.f, 1.f); };
-    const float lo = angle(norm + down), hi = angle(norm + up);
-    if (hi - lo > 0.001f) gfx.arc(cx, cy, rad + 5, lo, hi, alpha(color, selectedLink ? 0.95f : 0.67f), 2.5f);
     const float live = engine().paramModulated(m.id, index);
     if (std::isfinite(live)) {
-      const float a = angle(live);
-      gfx.fillCircle(cx + std::cos(a) * (rad + 5), cy + std::sin(a) * (rad + 5), 3.2f, th::text);
+      const float a = kA0 + (kA1 - kA0) * std::clamp(live, 0.f, 1.f);
+      gfx.fillCircle(cx + std::cos(a) * ring, cy + std::sin(a) * ring, 2.8f, th::text);
     }
-    if (playDragTarget_ == target && ui.isActive(wid) && ui.in.down && selectedLink && !lead.cable)
-      gfx.text(fmt(L"%+.0f%%", lead.depth * 100), {cx - 25, cy - 9, 50, 18}, Font::MonoSmall, th::text, HA::C);
-    const uint64_t chip = id("play-route-chip", salt);
-    Rect label{cell.x + 3, cell.b() - 19, cell.w - 6, 16};
-    const bool hov = ui.hit(chip, label);
-    ui.pressedOn(chip);
-    gfx.fillRound(label, 3, alpha(color, hov || playDetails_ == target ? 0.29f : 0.13f));
-    gfx.strokeRound(label, 3, alpha(color, 0.5f));
-    if (links.size() > 1) {
-      const Rect overflow = cutRight(label, 20);
-      gfx.text(L"+" + std::to_wstring(links.size() - 1), overflow, Font::Tiny, th::text, HA::C);
+    const auto selected = std::find_if(links.begin(), links.end(), activeLink);
+    if (playDragTarget_ == target && ui.isActive(wid) && ui.in.down && selected != links.end() && !selected->cable)
+      gfx.text(fmt(L"%+.0f%%", selected->depth * 100), {cx - 25, cy - 9, 50, 18}, Font::MonoSmall, th::text, HA::C);
+
+    // Badges: which sources move this knob. Click one to scale or invert it.
+    std::vector<float> widths;
+    for (const auto& link : links) widths.push_back(std::max(18.f, gfx.textWidth(badgeOf(link), Font::Tiny) + 7.f));
+    const float room = cell.w - 4.f;
+    size_t fit = 0;
+    float total = 0;
+    for (size_t i = 0; i < widths.size(); ++i) {
+      const float more = i + 1 < widths.size() ? 20.f : 0.f;  // leave room for "+n"
+      if (total + widths[i] + (i ? 2.f : 0.f) + more > room && i > 0) break;
+      total += widths[i] + (i ? 2.f : 0.f);
+      fit = i + 1;
     }
-    std::wstring compactName = sourceLabel(key);
-    if (key.rfind("macro:", 0) == 0) {
-      const int macro = std::atoi(key.c_str() + 6);
-      if (macro >= 0 && macro < kMacroCount && !patch().macroNames[size_t(macro)].empty())
-        compactName = W(patch().macroNames[size_t(macro)]);
+    const bool overflow = fit < links.size();
+    if (overflow) total += 20.f;
+    float x = cx - total * 0.5f;
+    const float y = cell.b() - kPlayBadgeH - 2.f;
+    const bool open = playDetails_ == target;
+    for (size_t i = 0; i < fit; ++i) {
+      const PlayLink& link = links[i];
+      const std::string key = displayKey(link);
+      const Color c = srcColor(key);
+      const Rect pill{x, y, widths[i], kPlayBadgeH};
+      x += widths[i] + 2.f;
+      const uint64_t badgeId =
+          id("play-badge", salt ^ hs(link.from.module + "/" + link.from.port + ">" + link.to.port));
+      const bool hov = ui.hit(badgeId, pill);
+      ui.pressedOn(badgeId);
+      const bool chosen = open && (link.cable ? false : link.from == playEditSource_);
+      gfx.fillRound(pill, 3, alpha(c, hov || chosen ? 0.5f : litBy(link) ? 0.4f : 0.22f));
+      if (hov || chosen) gfx.strokeRound(pill, 3, c);
+      if (link.scales) {
+        gfx.fillRound(pill, 3, th::panelHi);  // an input it scales: outlined, not filled
+        gfx.strokeRound(pill, 3, alpha(c, hov || chosen ? 1.f : 0.7f));
+      }
+      gfx.text(badgeOf(link), pill, Font::Tiny, th::text, HA::C);
+      if (hov) {
+        hiSourceNext_ = key;
+        hiLinkToNext_ = link.to;
+        ui.cursor = IDC_HAND;
+        std::wstring tip = playSourceLabel(link.from);
+        if (key != keyOf(link.from)) tip = sourceLabel(key) + L" through " + tip;
+        if (link.scales) tip += L" into " + linkTargetLabel(link) + L", which this knob scales";
+        ui.tooltip(tip + fmt(L"  %+.0f%%", link.effective * 100) + (link.effective < 0 ? L" (inverted)" : L"") +
+                   L"  ·  Click to scale or invert");
+      }
+      if (ui.clickedOn(badgeId)) {
+        const bool close = open && (link.cable ? playEditSource_.module.empty() : link.from == playEditSource_);
+        escape();
+        playDetails_ = close ? PortRef{} : target;
+        if (!close && !link.cable) playEditSource_ = link.from;
+      }
     }
-    gfx.text(compactName, label.inset(4, 0), Font::Tiny, th::text, HA::C);
-    if (hov) {
-      ui.cursor = IDC_HAND;
-      ui.tooltip(playSourceLabel(lead.from) + L" · Show assignments");
+    if (overflow) {
+      const Rect pill{x, y, 18.f, kPlayBadgeH};
+      const uint64_t moreId = id("play-badge-more", salt);
+      const bool hov = ui.hit(moreId, pill);
+      ui.pressedOn(moreId);
+      gfx.fillRound(pill, 3, hov ? th::borderHi : th::ghost);
+      gfx.text(L"+" + std::to_wstring(links.size() - fit), pill, Font::Tiny, th::text, HA::C);
+      if (hov) {
+        ui.cursor = IDC_HAND;
+        ui.tooltip(L"Show every source on this control");
+      }
+      if (ui.clickedOn(moreId)) {
+        escape();
+        playDetails_ = open ? PortRef{} : target;
+      }
     }
-    if (ui.clickedOn(chip) || ui.rightClickedOn(wid)) {
-      const bool close = playDetails_ == target;
+    if (ui.isHot(wid)) hiTargetNext_ = target;
+    if (ui.rightClickedOn(wid)) {
+      const bool close = open;
       escape();
       playDetails_ = close ? PortRef{} : target;
-      if (!close && !lead.cable) playEditSource_ = lead.from;
+      if (!close && !links.front().cable) playEditSource_ = links.front().from;
     }
   }
   const std::wstring scope = m.type == "io.final" ? playTargetScope(m, spec.key) : L"";
@@ -1662,21 +2300,23 @@ void FrontPanel::drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int 
   } else {
     const std::wstring label = scope.size() == 6 && scope.rfind(L"Part ", 0) == 0 ?
         W(spec.name) + L" · P" + scope.substr(5) : W(spec.name);
-    gfx.text(label, {cell.x, cell.y + 43, cell.w, 13}, Font::Small, th::text, HA::C);
-    gfx.text(paramText(d, spec, value), {cell.x, cell.y + 55, cell.w, 12}, Font::Tiny, th::dim, HA::C);
+    gfx.text(label, {cell.x, cell.y + 38, cell.w, 12}, Font::Small, th::text, HA::C);
+    gfx.text(paramText(d, spec, value), {cell.x, cell.y + 50, cell.w, 11}, Font::Tiny, th::dim, HA::C);
   }
   if (ui.isHot(wid)) {
     const wchar_t* action = editKnob || canAssign ? L" · Drag for depth" :
         envelope ? L" · Shift-drag for fine · Double-click to reset" : L" · Double-click to reset";
     const std::wstring scopedName = scope.empty() ? W(spec.name) : W(spec.name) + L" · " + scope;
-    ui.tooltip(scopedName + L" · " + paramText(d, spec, value) + action);
+    std::wstring tip = scopedName + L" · " + paramText(d, spec, value) + action;
+    if (!links.empty()) tip += L" · Right-click to scale or invert its modulation";
+    ui.tooltip(tip);
   }
 }
 
 float FrontPanel::playRouteDetailsHeight(const PatchModule& m) const {
   if (playDetails_.module != m.id) return 0;
   const auto links = playLinks(playDetails_);
-  return links.empty() ? 0.f : 30.f + 29.f * float(links.size());
+  return links.empty() ? 0.f : 30.f + (kLinkDetailH + 2.f) * float(links.size());
 }
 
 void FrontPanel::drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, Rect r) {
@@ -1688,51 +2328,60 @@ void FrontPanel::drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, 
   gfx.fillRound(r, 4, th::inset);
   gfx.strokeRound(r, 4, th::border);
   Rect row = r.inset(6, 4);
-  Rect header = cutTop(row, 20, 3);
-  if (ui.button(id("play-close-routes", hs(m.id)), cutRight(header, 46, 4), L"Close")) {
+  Rect header = cutTop(row, 20, 4);
+  const Rect close = cutRight(header, 20, 0);
+  const uint64_t closeId = id("play-close-routes", hs(m.id));
+  const bool closeHot = ui.hit(closeId, close);
+  ui.pressedOn(closeId);
+  if (closeHot) {
+    gfx.fillRound(close, 3, th::panelHi);
+    ui.cursor = IDC_HAND;
+    ui.tooltip(L"Close");
+  }
+  drawCrossGlyph(gfx, close, closeHot ? th::text : th::dim);
+  gfx.text(W(d.params[size_t(param)].name), cutLeft(header, gfx.textWidth(W(d.params[size_t(param)].name), Font::Label) + 2),
+           Font::Label, th::text);
+  gfx.text(L"   scale  ·  invert", header, Font::Tiny, th::faint);
+  if (ui.clickedOn(closeId)) {
     playDetails_ = {};
     escape();
     return;
   }
-  gfx.text(W(d.params[size_t(param)].name) + L" modulation", header, Font::Label, th::text);
   for (const auto& link : links) {
-    Rect line = cutTop(row, 25, 4);
-    const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
-    const Color color = sourceColor(keyOf(link.from));
-    const Rect remove = cutRight(line, 25, 4);
-    const Rect amount = cutRight(line, 70, 5);
-    const std::wstring label = playSourceLabel(link.from);
-    if (link.cable) {
-      gfx.text(label, line.inset(4, 0), Font::Small, th::text);
-      gfx.text(L"Cable " + fmt(L"%+.0f%%", link.effective * 100), amount, Font::Tiny, th::dim, HA::R);
-    } else {
-      const uint64_t sourceId = id("play-edit-route", salt);
-      if (ui.chip(sourceId, line, label, playEditSource_ == link.from, color)) {
-        escape();
-        playEditSource_ = link.from;
-      }
-      if (ui.isHot(sourceId)) ui.tooltip(label + L" · Select and drag the knob to change depth");
-      const uint64_t depthId = id("play-route-depth", salt);
-      const std::wstring depth = fmt(L"%+.0f%%", link.depth * 100);
-      float norm = (link.depth + 1.f) * 0.5f;
-      if (ui.slider(depthId, amount, norm, 0.5f, L"", depth, color)) {
-        Patch& p = engine().edit();
-        const auto route = std::find_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& mod) {
-          return mod.from == link.from && mod.to == link.to;
-        });
-        if (route != p.mods.end()) {
-          route->depth = norm * 2.f - 1.f;
-          host.deferCommit();
-        }
-      }
-      if (ui.isHot(depthId)) {
-        const std::wstring effective = fmt(L"%+.0f%% effective", link.effective * 100);
-        ui.tooltip(L"Drag for signed depth · " + effective);
+    Rect line = cutTop(row, kLinkDetailH, 2);
+    const std::string key = keyOf(link.from);
+    const Color color = srcColor(displayKey(link));
+    const bool selected = !link.cable && playEditSource_ == link.from;
+    gfx.fillRound(line, 4, selected ? alpha(color, 0.14f) : th::panelHi);
+    if (selected) gfx.strokeRound(line, 4, alpha(color, 0.6f));
+    const Rect rest =
+        drawLinkControls(link, line.inset(4, 0), true, hs("details:" + playDetails_.module + "/" + playDetails_.port));
+    const std::wstring badge = sourceBadge(displayKey(link)) + (displayKey(link) != key ? L"\x203A" : L"");
+    const Rect pill{rest.x, line.cy() - 7, std::max(24.f, gfx.textWidth(badge, Font::Tiny) + 9.f), 14};
+    gfx.fillRound(pill, 3, alpha(color, 0.3f));
+    gfx.text(badge, pill, Font::Tiny, th::text, HA::C);
+    const Rect labelArea{pill.r() + 6, line.y, std::max(0.f, rest.r() - pill.r() - 6), line.h};
+    std::wstring label = playSourceLabel(link.from);
+    if (displayKey(link) != key) label = sourceLabel(displayKey(link)) + L" through " + label;
+    if (link.scales) label += L" into " + linkTargetLabel(link);
+    else if (link.cable) label += L" (cable)";
+    const uint64_t sourceId =
+        id("play-edit-route", hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port));
+    const bool hov = ui.hit(sourceId, labelArea);
+    ui.pressedOn(sourceId);
+    if (hov) {
+      hiSourceNext_ = displayKey(link);
+      hiLinkToNext_ = link.to;
+      if (!link.cable) {
+        ui.cursor = IDC_HAND;
+        ui.tooltip(label + L"  ·  Select, then drag the knob for depth");
       }
     }
-    const uint64_t removeId = id("play-remove-route", salt);
-    if (ui.button(removeId, remove, L"×")) removePlayLink(link);
-    if (ui.isHot(removeId)) ui.tooltip(link.cable ? L"Unplug this cable" : L"Remove this assignment");
+    gfx.text(label, labelArea, Font::Small, selected || hov ? th::text : th::dim);
+    if (!link.cable && ui.clickedOn(sourceId)) {
+      escape();
+      playEditSource_ = link.from;
+    }
   }
 }
 
@@ -1740,6 +2389,7 @@ void FrontPanel::drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, 
 void FrontPanel::drawMacros(Rect r) {
   const Patch& p = patch();
   const int hardwareBank = engine().macroPage();
+  macroAnchors_.clear();  // only the bank on screen can anchor a link line
   Rect controls = cutLeft(r, 244, 12);
   gfx.text(L"MACROS", cutTop(controls, 14, 3), Font::Header, th::dim);
 
@@ -1777,6 +2427,10 @@ void FrontPanel::drawMacros(Rect r) {
   const float cy = r.y + (r.h - 27.f) * 0.5f;
   const float radius = std::clamp(cy - r.y - 2.f, 14.f, 20.f);
   const Color arc = live ? th::copper : mix(th::copper, th::dim, 0.35f);
+  // Macros that move the control under the pointer.
+  std::set<std::string> lit;
+  if (page_ == Play && !hiTarget_.module.empty())
+    for (const auto& link : playLinks(hiTarget_)) lit.insert(keyOf(link.from));
   for (int k = 0; k < knobsPerBank; ++k) {
     const int i = bank * knobsPerBank + k;
     const Rect cell{r.x + w * float(k), r.y, w, r.h};
@@ -1785,6 +2439,15 @@ void FrontPanel::drawMacros(Rect r) {
     const bool waiting = live && !engine().macroPickedUp(i);
     float value = engine().macro(i);
     if (armed_ == key) gfx.strokeCircle(cell.cx(), cy, radius + 4, th::mod, 2);
+    else if (page_ == Play && (hiSource_ == key || lit.count(key)))
+      gfx.strokeCircle(cell.cx(), cy, radius + 4, alpha(th::copper, 0.9f), 1.6f);
+    if (page_ == Play) {
+      macroAnchors_[key] = Anchor{cell.cx(), cy, radius + 4.f, Rect{}};
+      if (ui.isHot(wid) || ui.isActive(wid)) {
+        hiSourceNext_ = key;
+        hiFromStripNext_ = true;
+      }
+    }
     if (ui.knob(wid, cell.cx(), cy, radius, value, 0, arc, waiting)) inst.setMacro(i, value);
 
     const std::string& name = p.macroNames[size_t(i)];

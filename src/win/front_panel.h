@@ -12,6 +12,9 @@
 // Knobs show modulation as a ring: the faint arc is the range the routes can
 // reach, the bright arc and dot are where the parameter is right now (the
 // focus voice). In Play, select a source and touch a knob to assign it.
+// Play's ring has one segment per source in that source's colour, with its
+// badge under the knob; pointing at a source or knob draws lines between them,
+// and each link has a transfer graph that scales it and inverts it.
 //
 // Control thread only: it reads the engine's live views and edits the patch.
 
@@ -19,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -84,6 +88,13 @@ class FrontPanel {
     PortRef from, to;
     bool cable = false;
     float depth = 0.f, effective = 0.f;
+    int via = 0;         // steps through utilities (an attenuverter, a slew) from the source
+    bool scales = false; // a cable into an input this control scales (velocity -> Vel Amt)
+  };
+  // Where a source or destination sits on screen this frame, for the link lines.
+  struct Anchor {
+    float x = 0, y = 0, r = 0;
+    ui::Rect clip;  // the scrolled area it lives in; off-screen anchors pin to its edge
   };
 
   Engine& engine();
@@ -141,9 +152,37 @@ class FrontPanel {
   std::wstring playSourceLabel(const PortRef& from) const;
   std::vector<PlayLink> playLinks(const PortRef& target) const;
   std::vector<PlayLink> playDestinations(const std::string& key) const;
+  // A source's destinations, then what it reaches through utilities it feeds (up to two
+  // steps), each right after the link that leads to it.
+  std::vector<PlayLink> playReach(const std::string& key) const;
+  // The expression source or macro behind a utility's output, or "" (none or several).
+  std::string rootSource(const std::string& key, int depth = 0) const;
+  // How a link presents itself: its source, or the source behind the utility it comes from.
+  std::string displayKey(const PlayLink& link) const;
   void removePlayLink(const PlayLink& link);
   void addPlayLfo();
   void revealPlayTarget(const PortRef& target);
+
+  // Scale and invert. A link's amount is its effective gain, -1..1: the sign inverts the
+  // source, the size scales it. Routes keep it in their depth, cables in the input's amount.
+  ui::Color srcColor(const std::string& key) const;
+  std::wstring sourceBadge(const std::string& key) const;
+  bool sourceBipolar(const std::string& key) const;
+  bool linkAdjustable(const PlayLink& link) const;
+  // What its amount is multiplied by on the way: the route's port amounts, or a cable's
+  // output amount. The graph can reach +/- this much.
+  float linkGain(const PlayLink& link) const;
+  void setLinkAmount(const PlayLink& link, float effective);
+  // The transfer graph: the source (x) against what it adds (y). Drag up/down to scale,
+  // through zero to invert. Returns true when `amount` changed.
+  bool transferControl(uint64_t wid, ui::Rect r, float& amount, float def, float limit, float live, bool bipolar,
+                       ui::Color color, bool enabled);
+  // [amount][graph][invert][remove] right-aligned in `row`. Returns what is left for a label.
+  // `site` tells apart the places one link is drawn (its source's list, a knob's panel).
+  ui::Rect drawLinkControls(const PlayLink& link, ui::Rect row, bool large, uint64_t site);
+  std::wstring linkTargetLabel(const PlayLink& link, std::wstring* module = nullptr) const;
+  bool linkTargetAnchor(const PlayLink& link, Anchor& out) const;
+  void drawPlayLinkOverlay(ui::Rect area);
 
   // Other views.
   void drawPresets(ui::Rect r);
@@ -177,9 +216,19 @@ class FrontPanel {
   };
   std::map<uint64_t, MixerMeterView> mixerMeters_;
   std::array<bool, 3> playShowAllSources_{};
-  std::string playRevealModule_, playRevealSource_, playSourceDetails_;
+  std::string playRevealModule_, playRevealSource_;
+  std::map<std::string, bool> playOpen_;  // sources whose destination list is unfolded (or folded)
   PortRef playDetails_, playEditSource_, playDragSource_, playDragTarget_;
   float playDragDepth_ = 0;
+  float linkDragStart_ = 0;
+
+  // Hover linking: the source or modulated control under the pointer lights up its links
+  // across the page. Set while drawing one frame, shown on the next.
+  std::string hiSource_, hiSourceNext_;
+  PortRef hiTarget_, hiTargetNext_, hiLinkTo_, hiLinkToNext_;
+  bool hiFromStrip_ = false, hiFromStripNext_ = false;
+  std::map<std::string, Anchor> sourceAnchors_, macroAnchors_, knobAnchors_, cardAnchors_;
+  ui::Rect playClip_;  // the column the cards being drawn scroll in
 
   std::string armed_;           // source key for Assign
   std::string assignDrag_;      // module/param being depth-dragged while armed
