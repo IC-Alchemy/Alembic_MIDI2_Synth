@@ -26,26 +26,45 @@ inline const float* rightIn(const ProcessArgs& a) { return a.connected[1] ? a.in
 
 // Control fades, not audio filtering: preserve transients and make the transition
 // duration independent of block size. Do not restart an unchanged target each block.
+// A linear ramp for effect and mixer controls (5 ms by default). Each sample is
+// computed from where the ramp started, not by adding a step per sample: a
+// float step summed a few hundred times drifts by several 1e-6, enough to
+// overshoot the target line of a fade.
 struct FxControl {
-  rpdsp::LinearSmoother ramp;
+  float cur = 0, from = 0, to = 0;
+  int length = 1, pos = 0, total = 0;
   bool primed = false;
   void prepare(float sr, float milliseconds = 5.f) {
-    ramp.prepare(sr, milliseconds);
+    const float rate = sr > 1.f ? sr : rpdsp::kDefaultSampleRate;
+    length = std::max(1, static_cast<int>((std::max(0.f, milliseconds) * 0.001f) * rate));
     reset();
   }
   void reset() { primed = false; }
   void hold(float value) {
-    ramp.reset(value);
+    cur = from = to = value;
+    pos = total = 0;
     primed = true;
   }
+  // A new target starts a full-length ramp from the current value; repeating
+  // the target leaves a ramp in progress alone.
   void setTarget(float value) {
-    if (!primed) hold(value);
-    else if (value != ramp.target()) ramp.setTarget(value);
+    if (!primed) {
+      hold(value);
+    } else if (value != to) {
+      from = cur;
+      to = value;
+      pos = 0;
+      total = length;
+    }
   }
-  float next() { return ramp.next(); }
-  bool settledAt(float value) const {
-    return primed && !ramp.isSmoothing() && ramp.current() == value;
+  float next() {
+    if (pos < total) {
+      ++pos;
+      cur = pos == total ? to : from + (to - from) * (float(pos) / float(total));
+    }
+    return cur;
   }
+  bool settledAt(float value) const { return primed && pos >= total && cur == value; }
 };
 
 // Contain a broken upstream signal before it can poison compressor/meter state.
