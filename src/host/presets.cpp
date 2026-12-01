@@ -386,6 +386,34 @@ std::vector<Patch> factoryPatches() {
   presetdetail::addPressurePresets(v);
   // 98..105: the monophonic Future Bass bank (presets_future_bass.cpp).
   presetdetail::addFutureBassPresets(v);
+
+  // Desktop Moog bass: a saw pair through the nonlinear zero-delay ladder,
+  // driven hard, with a snappy envelope on cutoff and resonance just under
+  // self-oscillation so the squelch rides the envelope.
+  v.push_back(B("Ladder Squelch", "Bass")
+                  .mode(VoiceMode::Legato)
+                  .glide(0.04f)
+                  .m("saw1", "osc.bspline", {{"oct", -1}})
+                  .m("saw2", "osc.bspline", {{"oct", -1}, {"fine", -8}})
+                  .m("mix", "util.mix", {{"a", 0.5f}, {"b", 0.5f}})
+                  .m("fenv", "env.adsr", {{"a", 0.001f}, {"d", 0.22f}, {"s", 0.1f}, {"r", 0.12f}, {"velAmt", 0.5f}})
+                  .m("flt", "filt.moog", {{"cutoff", 320}, {"res", 0.82f}, {"cvAmt", 4.5f}, {"track", 0.4f},
+                                          {"drive", 2.5f}, {"comp", 0.6f}})
+                  .m("env", "env.adsr", {{"a", 0.002f}, {"d", 0.4f}, {"s", 0.7f}, {"r", 0.1f}})
+                  .m("amp", "util.vca")
+                  .m("voice", "io.voice", {{"level", 0.8f}, {"spread", 0}})
+                  .c("saw1.out", "mix.a")
+                  .c("saw2.out", "mix.b")
+                  .c("mix.out", "flt.in")
+                  .c("fenv.env", "flt.cv")
+                  .c("flt.out", "amp.in")
+                  .c("env.env", "amp.cv")
+                  .c("amp.out", "voice.in")
+                  .knob(0, "Squelch", 0.5f, {{"flt.res", 0.25f}})
+                  .knob(1, "Drive", 0.5f, {{"flt.drive", 0.35f}})
+                  .knob(2, "Cutoff", 0.5f, {{"flt.cutoff", 0.4f}})
+                  .out("voice", {})
+                  .done());
   return v;
 }
 

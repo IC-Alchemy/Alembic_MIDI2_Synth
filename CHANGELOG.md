@@ -13,6 +13,12 @@ Everything so far. The first release will be 0.1.0, the version in
 ### Added
 - Polyphonic modular engine with 70 patchable rpDSP modules, per-voice and
   global modules, and feedback cables.
+- Desktop Moog Ladder (`filt.moog`): a nonlinear transistor-ladder model
+  with tanh in every stage, solved implicitly each step (no unit delay in
+  the feedback), cascaded half-band 2x/4x/8x oversampling, and cutoff and
+  resonance read every sample for audio-rate filter FM. The rpDSP ladder
+  (`filt.ladder`) is unchanged, so existing patches sound the same. New
+  factory preset "Ladder Squelch" uses it.
 - Per-note MIDI 2.0: pitch bend, pressure, timbre and per-note controllers.
   MIDI 1.0 and MPE are up-converted to the same model.
 - Visible MIDI routing: Note In modules, several side by side on their own
