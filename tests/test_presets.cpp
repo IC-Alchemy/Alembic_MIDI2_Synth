@@ -274,7 +274,7 @@ TEST(multi_presets_have_the_expected_parts_and_mixer_channels) {
       {"Strange Attractors", {"garden", "symbiote", "double", "orrery", "prism", "storm", "spectral", "morph"}},
   };
   const auto presets = factoryPatches();
-  CHECK(presets.size() == 106);
+  CHECK(presets.size() == 107);
   if (presets.size() < 90) return;
   const auto& note = *findModule("io.note");
   const auto& mixer = *findModule("io.final");

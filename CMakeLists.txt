@@ -115,6 +115,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_midi_clip.cpp
     tests/test_midi_file.cpp
     tests/test_midi_recorder.cpp
+    tests/test_moog_ladder.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)

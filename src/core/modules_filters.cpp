@@ -4,6 +4,7 @@
 #include <array>
 
 #include "core/modules_common.h"
+#include "core/moog_ladder_desktop.h"
 #include "rpdsp/DSPFunctions.h"
 #include "rpdsp/effects.h"
 #include "rpdsp/filter.h"
@@ -54,6 +55,54 @@ struct Ladder final : ModuleDsp {
       f.setFreq(cutoffAt(a, s, len));
       f.setRes(std::clamp(a.p[4] + subMean(a.in[3], s, len), 0.f, 1.8f));
       for (int n = s; n < s + len; ++n) a.out[0][n] = f.process(a.in[0][n]);
+    }
+  }
+};
+
+// --- filt.moog: DesktopMoogLadder -------------------------------------------------------
+// Controls are read every sample (audio-rate filter FM). Only the knobs are
+// smoothed (~5 ms, cutoff in octaves), so patched CV keeps its full bandwidth.
+struct MoogDesktop final : ModuleDsp {
+  alembic::dsp::DesktopMoogLadder f;
+  float sr = 48000;
+  int os = 4;
+  float knobOct = 0, knobRes = 0, knobDrive = 1;
+  float smooth = 1;
+  bool primed = false;
+  static int factorFor(float p) { return p < 0.5f ? 2 : p < 1.5f ? 4 : 8; }
+  void prepare(float s) override {
+    sr = s;
+    smooth = rateForSeconds(0.005f, sr);
+    f.prepare(sr, os);
+    primed = false;
+  }
+  void reset() override {
+    f.reset();
+    primed = false;
+  }
+  void process(ProcessArgs& a) override {
+    const int want = factorFor(a.p[7]);
+    if (want != os) {
+      os = want;
+      f.setOversampling(os);
+    }
+    f.setMode(static_cast<alembic::dsp::DesktopMoogLadder::Mode>(std::clamp(int(a.p[3]), 0, 5)));
+    f.setCompensation(a.p[6]);
+    const float oct = std::log2(std::max(a.p[0], 1.f));
+    if (!primed) {
+      knobOct = oct;
+      knobRes = a.p[4];
+      knobDrive = a.p[5];
+      primed = true;
+    }
+    for (int n = 0; n < a.frames; ++n) {
+      knobOct += (oct - knobOct) * smooth;
+      knobRes += (a.p[4] - knobRes) * smooth;
+      knobDrive += (a.p[5] - knobDrive) * smooth;
+      f.setDrive(knobDrive);
+      const float cvOct = a.in[1][n] * a.p[1] + a.p[2] * a.in[2][n];
+      const float fc = exp2Fast(std::clamp(knobOct + cvOct, 2.f, 15.f));
+      a.out[0][n] = f.process(a.in[0][n], fc, knobRes + a.in[3][n]);
     }
   }
 };
@@ -286,6 +335,20 @@ void registerFilters(std::vector<ModuleDef>& r) {
     r.push_back(def<Ladder>("filt.ladder", "Ladder", F, "LadderFilter",
                             "4x oversampled ladder with six responses, drive and self-oscillation.", Rate::Voice,
                             filterInputs(), {Out("out", "Out")}, params));
+  }
+  {
+    auto params = cutoffParams(1200);
+    params.push_back(PE("mode", "Mode", {"LP24", "LP12", "BP24", "BP12", "HP24", "HP12"}, 0));
+    params.push_back(P("res", "Resonance", 0, 1.2f, 0.3f));
+    params.push_back(P("drive", "Drive", 0.1f, 8, 1, Curve::Exp));
+    params.push_back(P("comp", "Bass compensation", 0, 1, 0.5f));
+    params.push_back(PE("quality", "Oversampling", {"2x", "4x", "8x"}, 1));
+    params.back().modulatable = false;
+    r.push_back(def<MoogDesktop>(
+        "filt.moog", "Desktop Moog Ladder", F, "DesktopMoogLadder",
+        "Nonlinear zero-delay-feedback transistor ladder, half-band oversampled, audio-rate cutoff. "
+        "Resonance 1 self-oscillates at the cutoff.",
+        Rate::Voice, filterInputs(), {Out("out", "Out")}, params));
   }
   {
     auto params = cutoffParams(1500);
