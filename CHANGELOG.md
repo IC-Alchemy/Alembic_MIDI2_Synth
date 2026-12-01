@@ -35,7 +35,8 @@ Everything so far. The first release will be 0.1.0, the version in
 ### Changed
 - Envelope retriggers, velocity changes and level, pan and mute changes ramp
   instead of stepping, so repeated and stolen notes start without a click.
-- Most filtered factory presets use the Moog ladder filter.
+- Most filtered factory presets, including every Pico2Seq voice, use the Moog
+  ladder filter.
 - The Rhythm Sequencer's pitch controls are labelled Sample & Hold.
 
 [Unreleased]: https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/commits/main
