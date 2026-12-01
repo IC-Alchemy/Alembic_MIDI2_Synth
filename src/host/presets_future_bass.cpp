@@ -18,7 +18,7 @@ B bass(const char* name, float subWave, const char* mid, float midLevel, float g
   b.poly(1).mode(VoiceMode::Mono).glide(glide).tempo(140.f)
       .m("note", "io.note")
       .m("sub", "osc.basic", {{"wave", subWave}})
-      .m("subLP", "filt.svf", {{"cutoff", 245.f}, {"res", 0.30f}})
+      .m("subLP", "filt.ladder", {{"cutoff", 245.f}, {"res", 0.30f}})
       .m("lowCut", "filt.svf", {{"cutoff", 145.f}, {"res", 0.30f}})
       .m("midHP", "filt.svf", {{"cutoff", 175.f}, {"res", 0.30f}})
       .m("sum", "util.mix", {{"a", 0.80f}, {"b", midLevel}})

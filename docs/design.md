@@ -91,11 +91,22 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
 
 ## Modulation and performance
 
-- Parameter input cables and mod routes add the source's block mean to the
-  smoothed base parameter in its normalized range. The signal is scaled by
-  the signed amounts at the source and destination sockets. Mod routes also
-  apply their saved depth. A voice source on a global parameter uses the mean
-  over sounding voices.
+- Parameter input cables and mod routes add to the smoothed base parameter
+  in its normalized range. Continuous sources retain their block mean; Gate
+  sources retain each sample's value and timing. The signal is scaled by the
+  signed amounts at the source and destination sockets, and routes also apply
+  their saved depth. Continuous voice sources on global parameters use the mean
+  over sounding voices. Gate sources instead use the strongest absolute sample,
+  retaining its sign: overlapping gates do not amplify and release tails do not
+  dilute them. Cross-part voice destinations retain the source's focus lane.
+- Gate-modulated destinations process spans of identical effective parameters.
+  Continuous input averages, control-rate clocks and gain ramps retain their
+  original block window across spans. Existing anti-click smoothing still acts
+  on parameter targets; for hard audio gating use a sample-rate VCA CV input.
+  Control-rate algorithms (such as Wander and the sequencer transport) retain
+  their own update cadence. Gate-valued waveforms declared as CV remain CV.
+- Dark Reverb has no freeze input or parameter. Legacy saved freeze settings
+  and routes are removed by patch sanitization; mix and width retain their keys.
 - The engine publishes live views for the UI every fourth block, through
   atomics: each output's mean and peak for the *focus* voice (a gated lane,
   newest first), and each modulated parameter's current normalised value.

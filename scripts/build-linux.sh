@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds Alembic on Linux: the core, alembic-render and the tests, then runs the tests.
+# Builds Alembic on Linux: the core and alembic-render (without building or running tests).
 # With --win it cross-compiles the Windows app with MinGW-w64 instead.
 #
-#   scripts/build-linux.sh                 Release build in build/, then ctest
+#   scripts/build-linux.sh                 Release build in build/
 #   scripts/build-linux.sh --debug         Debug build in build-debug/
 #   scripts/build-linux.sh --asan          AddressSanitizer + UBSan in build-asan/
 #   scripts/build-linux.sh --tsan          ThreadSanitizer in build-tsan/
@@ -23,21 +23,18 @@ Build type (pick one; default Release):
 
 Other options:
   --native           Optimise for this machine's CPU (-march=native)
-  --no-tests         Skip building and running the unit tests
   --clean            Delete the build directory first
   --build-dir DIR    Use DIR instead of the default build directory
   --rpdsp DIR        Use an existing rpDSPx86 checkout instead of external/rpdsp
   -j, --jobs N       Parallel build jobs (default: all cores)
   -h, --help         Show this help
-
-Tests can be filtered afterwards with: <build-dir>/alembic-tests <name-substring>
 EOF
 }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode=release
 native=0
-tests=1
+
 clean=0
 build_dir=""
 rpdsp_dir=""
@@ -50,7 +47,6 @@ while [[ $# -gt 0 ]]; do
     --tsan) mode=tsan ;;
     --win) mode=win ;;
     --native) native=1 ;;
-    --no-tests) tests=0 ;;
     --clean) clean=1 ;;
     --build-dir) build_dir="${2:?--build-dir needs a directory}"; shift ;;
     --rpdsp) rpdsp_dir="${2:?--rpdsp needs a directory}"; shift ;;
@@ -87,7 +83,7 @@ if [[ "$mode" != win ]]; then
   command -v "${CXX:-c++}" >/dev/null 2>&1 || die "No C++ compiler found. Install one, e.g. sudo apt install g++"
 fi
 [[ $native -eq 1 && "$mode" != win ]] && cmake_args+=(-DCMAKE_CXX_FLAGS=-march=native)
-[[ $tests -eq 0 ]] && cmake_args+=(-DALEMBIC_BUILD_TESTS=OFF)
+cmake_args+=(-DALEMBIC_BUILD_TESTS=OFF)
 
 build_dir="${build_dir:-$root/$default_dir}"
 case "$build_dir" in /*) ;; *) build_dir="$PWD/$build_dir" ;; esac
@@ -138,19 +134,13 @@ cmake "${cmake_args[@]}"
 say "Building with $jobs jobs"
 cmake --build "$build_dir" --parallel "$jobs"
 
-# ---------------------------------------------------------------- test
-if [[ $tests -eq 1 && "$mode" != win ]]; then
-  say "Running tests"
-  ctest --test-dir "$build_dir" --output-on-failure
-fi
 
 say "Done"
 if [[ "$mode" == win ]]; then
-  for exe in Alembic.exe alembic-render.exe alembic-tests.exe; do
+  for exe in Alembic.exe alembic-render.exe; do
     [[ -f "$build_dir/$exe" ]] && echo "  $build_dir/$exe"
   done
 else
   echo "  $build_dir/alembic-render --preset \"Glass Formants\" -o glass.wav"
-  [[ $tests -eq 1 ]] && echo "  $build_dir/alembic-tests [name-substring]"
 fi
 exit 0

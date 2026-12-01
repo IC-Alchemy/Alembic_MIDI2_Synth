@@ -752,7 +752,7 @@ void addLibraryPresets(std::vector<Patch>& v) {
   // tuned comb, which blooms into an amp-feedback string a twelfth up.
   // An envelope follower on the bloom pulls the comb's feedback down, so the
   // patch regulates itself: loud passages tighten, tails open into drones.
-  // Pressure feeds the bloom; the sustain pedal freezes the cathedral.
+  // Pressure feeds the bloom.
   v.push_back(B("Feedback Cathedral", "Experimental")
                   .poly(6)
                   .m("note", "io.note")
@@ -787,7 +787,6 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .c("flt.out", "gate.in")
                   .c("env.env", "gate.cv")
                   .c("gate.out", "voice.in")
-                  .c("ctl.sustain", "verb.freeze")
                   .knob(0, "Bloom", 0.5f, {{"bloom.bloom", 0.3f}})
                   .knob(1, "Resonance", 0.5f, {{"comb.fb", 0.1f}})
                   .knob(2, "Self-control", 0.5f, {{"tame.scale", -0.08f}})

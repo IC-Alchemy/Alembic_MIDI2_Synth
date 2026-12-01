@@ -103,6 +103,10 @@ if(ALEMBIC_BUILD_TESTS)
   add_executable(alembic-tests
     tests/test_main.cpp
     tests/test_modules.cpp
+    tests/test_fx_smoothing.cpp
+    tests/test_filter_spans.cpp
+    tests/test_modulation_spans.cpp
+    tests/test_gate_modulation.cpp
     tests/test_engine.cpp
     tests/test_parts.cpp
     tests/test_preset_merge.cpp

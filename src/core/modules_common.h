@@ -95,34 +95,32 @@ struct Edge {
   }
 };
 
-// A gain that moves from last block's value to this block's across the block.
-// Parameters (and mod routes into them) change once per 32-sample block, so a
-// level, pan or mix jump would otherwise land as a step in the audio: a click.
-// begin() gives the value at the block's first sample and the per-sample step;
-// the step is 0 when nothing moved, so still blocks pay for one compare. The
-// first block after reset() starts at the target (a voice that was silent has
-// nothing to ramp from).
+// A block-length anti-click ramp that survives gate-driven processing spans.
+// Repeating a target must not restart or shorten the ramp. Startup snaps.
 struct GainRamp {
-  float cur = 0;
+  float cur = 0, target = 0, step = 0;
+  int remaining = 0;
   bool primed = false;
-  void reset() { primed = false; }
-  // Returns the step; `start` is the gain for sample 0 (the ramp ends on the
-  // target at the last sample).
-  // Pin the gain without a ramp (a channel that is skipped while silent).
+  void reset() { primed = false; remaining = 0; }
   void hold(float v) {
-    cur = v;
+    cur = target = v;
+    remaining = 0;
     primed = true;
   }
-  bool silentAt(float target) const { return primed && cur == 0.f && target == 0.f; }
-  float begin(float target, int frames, float& start) {
-    if (!primed) {
-      cur = target;
-      primed = true;
+  bool silentAt(float value) const { return primed && cur == 0.f && value == 0.f; }
+  void setTarget(float value, int frames) {
+    if (!primed) hold(value);
+    if (value == target) return;
+    target = value;
+    remaining = std::max(1, frames);
+    step = (target - cur) / float(remaining);
+  }
+  float next() {
+    if (remaining > 0) {
+      cur += step;
+      if (--remaining == 0) cur = target;
     }
-    const float step = (target - cur) / float(frames);
-    start = cur + step;
-    cur = target;
-    return step;
+    return cur;
   }
 };
 
@@ -161,6 +159,12 @@ inline float blockMean(const float* x, int n) {
   float s = 0;
   for (int i = 0; i < n; ++i) s += x[i];
   return n > 0 ? s / float(n) : 0.f;
+}
+
+// Continuous controls retain their original averaging window when a gate
+// modulation edge divides a DSP call into shorter spans.
+inline float blockInputMean(const ProcessArgs& a, int port) {
+  return blockMean(a.fullInput(port), a.fullFrames());
 }
 
 // One-pole coefficient (0..1, bigger = faster) for a time constant in seconds.

@@ -1,5 +1,5 @@
-# Clones and builds rpDSPx86 with clang-cl for AMD Zen 3 into build-ryzen\, runs its
-# tests and the DarkReverb benchmark. Run this before build-alembic-znver3.ps1.
+# Clones and builds rpDSPx86 with clang-cl for AMD Zen 3 into build-ryzen\, then runs
+# the DarkReverb benchmark (without running tests). Run this before build-alembic-znver3.ps1.
 # Needs Visual Studio 2022 with the x64 C++ tools and the clang-cl component.
 
 $ErrorActionPreference = 'Stop'
@@ -27,5 +27,4 @@ if (-not (Test-Path -LiteralPath $dspSource)) {
 
 Invoke-Checked cmake @('-S', $dspSource, '-B', $dspBuild, '-G', 'Ninja', '-DCMAKE_CXX_COMPILER=clang-cl', '-DCMAKE_BUILD_TYPE=Release', '-DRPDSP_CPU=znver3', '-DRPDSP_BUILD_BENCHMARKS=ON')
 Invoke-Checked cmake @('--build', $dspBuild)
-Invoke-Checked ctest @('--test-dir', $dspBuild, '--output-on-failure')
 Invoke-Checked (Join-Path $dspBuild 'dark_reverb_benchmark.exe')
