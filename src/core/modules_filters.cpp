@@ -14,9 +14,9 @@
 namespace alembic::mods {
 namespace {
 
-// Filters update their coefficients every kSub samples from the mean of the
-// cutoff CV over that span: smooth enough for fast envelopes, cheap enough for
-// sixteen voices.
+// CV windows stay anchored to the logical block even when gate-modulated
+// parameters split processing inside a cell. Parameters follow each span;
+// the biquad keeps its slew on the original control ticks for stability.
 constexpr int kSub = 8;
 
 // Shared cutoff law: base Hz * 2^(cv * cvAmt + keyTrack * notePitch).
@@ -28,13 +28,16 @@ std::vector<ParamSpec> cutoffParams(float defHz) {
   return {P("cutoff", "Cutoff", 20, 20000, defHz, Curve::Exp, "Hz"), P("cvAmt", "CV amount", -8, 8, 4, Curve::Linear, "oct"),
           P("track", "Key track", 0, 1, 0)};
 }
-inline float subMean(const float* x, int start, int len) {
-  float s = 0;
-  for (int i = 0; i < len; ++i) s += x[start + i];
-  return s / float(len);
+inline int subFrames(const ProcessArgs& a, int start) {
+  return std::min(kSub - (a.blockOffset + start) % kSub, a.frames - start);
 }
-inline float cutoffAt(const ProcessArgs& a, int start, int len) {
-  const float oct = subMean(a.in[1], start, len) * a.p[1] + a.p[2] * subMean(a.in[2], start, len);
+inline float subMean(const ProcessArgs& a, int port, int start) {
+  const int cell = (a.blockOffset + start) / kSub * kSub;
+  const int len = std::min(kSub, a.fullFrames() - cell);
+  return blockMean(a.fullInput(port) + cell, len);
+}
+inline float cutoffAt(const ProcessArgs& a, int start) {
+  const float oct = subMean(a, 1, start) * a.p[1] + a.p[2] * subMean(a, 2, start);
   return clampHz(a.p[0] * exp2Fast(oct), a.sampleRate);
 }
 
@@ -50,11 +53,12 @@ struct Ladder final : ModuleDsp {
     f.setMode(static_cast<rpdsp::LadderFilter::Mode>(int(a.p[3])));
     f.setInputDrive(a.p[5]);
     f.setPassbandGain(a.p[6]);
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      f.setFreq(cutoffAt(a, s, len));
-      f.setRes(std::clamp(a.p[4] + subMean(a.in[3], s, len), 0.f, 1.8f));
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      f.setFreq(cutoffAt(a, s));
+      f.setRes(std::clamp(a.p[4] + subMean(a, 3, s), 0.f, 1.8f));
       for (int n = s; n < s + len; ++n) a.out[0][n] = f.process(a.in[0][n]);
+      s += len;
     }
   }
 };
@@ -116,15 +120,16 @@ struct Svf final : ModuleDsp {
   }
   void reset() override { f.reset(); }
   void process(ProcessArgs& a) override {
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      f.setCutoffResonance(cutoffAt(a, s, len), std::clamp(a.p[3] + subMean(a.in[3], s, len), 0.f, 0.98f));
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      f.setCutoffResonance(cutoffAt(a, s), std::clamp(a.p[3] + subMean(a, 3, s), 0.f, 0.98f));
       for (int n = s; n < s + len; ++n) {
         const auto y = f.process(a.in[0][n]);
         a.out[0][n] = y.lowpass;
         a.out[1][n] = y.bandpass;
         a.out[2][n] = y.highpass;
       }
+      s += len;
     }
   }
 };
@@ -136,7 +141,7 @@ struct Biquad final : ModuleDsp {
   float logFc = -1, logQ = -100;
   void prepare(float sr) override {
     f.prepare(sr);
-    f.reset();
+    reset();
   }
   void reset() override {
     f.reset();
@@ -144,15 +149,20 @@ struct Biquad final : ModuleDsp {
     logQ = -100;
   }
   void process(ProcessArgs& a) override {
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      const float target = std::log2(std::clamp(cutoffAt(a, s, len), 10.f, a.sampleRate * 0.4f));
-      logFc = logFc < 0 ? target : logFc + std::clamp(target - logFc, -0.25f, 0.25f);
-      f.setCutoff(std::exp2(logFc));
-      const float qT = std::log2(std::clamp(a.p[3] * exp2Fast(subMean(a.in[3], s, len) * 2.f), 0.1f, 20.f));
-      logQ = logQ < -50 ? qT : logQ + std::clamp(qT - logQ, -0.25f, 0.25f);
-      f.setQ(std::exp2(logQ));
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      // Gate edges inside a cell take effect at the next control tick, never
+      // adding another 0.25-octave slew step within the same eight samples.
+      if ((a.blockOffset + s) % kSub == 0) {
+        const float target = std::log2(std::clamp(cutoffAt(a, s), 10.f, a.sampleRate * 0.4f));
+        logFc = logFc < 0 ? target : logFc + std::clamp(target - logFc, -0.25f, 0.25f);
+        f.setCutoff(std::exp2(logFc));
+        const float qT = std::log2(std::clamp(a.p[3] * exp2Fast(subMean(a, 3, s) * 2.f), 0.1f, 20.f));
+        logQ = logQ < -50 ? qT : logQ + std::clamp(qT - logQ, -0.25f, 0.25f);
+        f.setQ(std::exp2(logQ));
+      }
       for (int n = s; n < s + len; ++n) a.out[0][n] = f.process(a.in[0][n]);
+      s += len;
     }
   }
 };
@@ -171,15 +181,16 @@ struct OnePole final : ModuleDsp {
     hp.reset();
   }
   void process(ProcessArgs& a) override {
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      const float fc = cutoffAt(a, s, len);
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      const float fc = cutoffAt(a, s);
       lp.setCutoff(fc);
       hp.setCutoff(fc);
       for (int n = s; n < s + len; ++n) {
         a.out[0][n] = lp.process(a.in[0][n]);
         a.out[1][n] = hp.process(a.in[0][n]);
       }
+      s += len;
     }
   }
 };
@@ -190,11 +201,12 @@ struct Diode final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = st[1] = 0; }
   void process(ProcessArgs& a) override {
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      const float w = std::clamp(rpdsp::kTwoPi * cutoffAt(a, s, len) / a.sampleRate, 0.f, 0.89f);
-      const float res = std::clamp(a.p[3] + subMean(a.in[3], s, len), 0.f, 1.f);
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      const float w = std::clamp(rpdsp::kTwoPi * cutoffAt(a, s) / a.sampleRate, 0.f, 0.89f);
+      const float res = std::clamp(a.p[3] + subMean(a, 3, s), 0.f, 1.f);
       for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_diodesvf(a.in[0][n], w, res, st);
+      s += len;
     }
   }
 };
@@ -209,11 +221,12 @@ struct Vowel final : ModuleDsp {
   }
   void reset() override { st[0] = st[1] = st[2] = st[3] = 0; }
   void process(ProcessArgs& a) override {
-    for (int s = 0; s < a.frames; s += kSub) {
-      const int len = std::min(kSub, a.frames - s);
-      const float v = std::clamp(a.p[0] + subMean(a.in[1], s, len) * 4.f, 0.f, 4.f);
+    for (int s = 0; s < a.frames;) {
+      const int len = subFrames(a, s);
+      const float v = std::clamp(a.p[0] + subMean(a, 1, s) * 4.f, 0.f, 4.f);
       const auto c = rpdsp::make_filt_vowel_coefficients(v, sr);
       for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_vowel(a.in[0][n], c, st) * a.p[1];
+      s += len;
     }
   }
 };
@@ -229,10 +242,10 @@ struct Comb final : ModuleDsp {
     allpass.reset();
   }
   void process(ProcessArgs& a) override {
-    const float hz = std::max(10.f, hzFromVoct(blockMean(a.in[1], a.frames) + a.p[0] / 12.f));
+    const float hz = std::max(10.f, hzFromVoct(blockInputMean(a, 1) + a.p[0] / 12.f));
     const size_t d = size_t(std::clamp(a.sampleRate / hz, 2.f, float(kCombCapacity - 1)));
     comb.setDelaySamples(d);
-    comb.setFeedback(std::clamp(a.p[1] + blockMean(a.in[2], a.frames), -0.99f, 0.99f));
+    comb.setFeedback(std::clamp(a.p[1] + blockInputMean(a, 2), -0.99f, 0.99f));
     allpass.setDelaySamples(std::max<size_t>(1, size_t(float(d) * a.p[3])));
     allpass.setFeedback(a.p[2]);
     const float mix = a.p[4];
@@ -248,7 +261,7 @@ struct Drive final : ModuleDsp {
   rpdsp::Waveshaper ws;
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
-    ws.setDrive(std::max(0.1f, a.p[0] * exp2Fast(blockMean(a.in[1], a.frames) * 2.f)));
+    ws.setDrive(std::max(0.1f, a.p[0] * exp2Fast(blockInputMean(a, 1) * 2.f)));
     ws.setOutputGain(a.p[1]);
     for (int n = 0; n < a.frames; ++n) a.out[0][n] = ws.process(a.in[0][n]);
   }

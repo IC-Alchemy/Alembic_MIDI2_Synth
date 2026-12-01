@@ -58,13 +58,13 @@ void addPressurePresets(std::vector<Patch>& v) {
   v.push_back(opal.done());
 
   // Two breathy formants converge on an open vowel, then smear into tape echoes.
-  auto choir = pressurePad("Antenna Choir", "air.lp", 0.48f, 1.7f, 0.72f, 0.55f);
+  auto choir = pressurePad("Antenna Choir", "air.out", 0.48f, 1.7f, 0.72f, 0.55f);
   choir.m("alto", "osc.formant", {{"formant", 340.f}, {"decay", 0.9978f}, {"fine", -7.f}})
       .m("soprano", "osc.formant", {{"formant", 1280.f}, {"decay", 0.9972f}, {"fine", 6.f}})
       .m("chest", "osc.basic", {{"wave", 1.f}})
       .m("breath", "mod.randcubic", {{"rate", 0.57f}, {"depth", 0.008f}})
       .m("choir", "util.mix", {{"a", 0.62f}, {"b", 0.39f}, {"c", 0.22f}})
-      .m("air", "filt.svf", {{"cutoff", 2650.f}, {"res", 0.18f}, {"track", 0.25f}})
+      .m("air", "filt.ladder", {{"cutoff", 3312.5f}, {"track", 0.25f}, {"res", 0.224f}, {"drive", 1.27f}, {"pbg", 0.5f}})
       .m("delay", "fx.tape", {{"ms", 516.f}, {"wow", 0.37f}, {"fb", 0.38f}, {"mix", 0.19f}})
       .m("verb", "fx.dark", {{"decay", 10.f}, {"damp", 4250.f}, {"lowcut", 170.f}, {"mix", 0.46f}})
       .c("breath.out", "alto.fm")
@@ -163,12 +163,12 @@ void addPressurePresets(std::vector<Patch>& v) {
   v.push_back(ash.done());
 
   // Asymmetric reverse-sync pulses drift across the stereo field and scatter into grains.
-  auto paper = pressurePad("Paper Satellites", "paper.lp", 0.20f, 0.88f, 0.52f, 0.34f, true);
+  auto paper = pressurePad("Paper Satellites", "paper.out", 0.20f, 0.88f, 0.52f, 0.34f, true);
   paper.m("reverse", "osc.revsync", {{"ratio", 1.7f}})
       .m("orbit", "mod.lfo", {{"rate", 0.34f}, {"shape", 1.f}, {"depth", 0.48f}, {"spread", 1.f}})
       .m("fiber", "osc.pdmorph", {{"fine", -9.f}, {"shape", 0.17f}})
       .m("layers", "util.mix", {{"a", 0.43f}, {"b", 0.47f}})
-      .m("paper", "filt.svf", {{"cutoff", 1750.f}, {"track", 0.35f}, {"res", 0.25f}})
+      .m("paper", "filt.ladder", {{"cutoff", 2187.5f}, {"track", 0.35f}, {"res", 0.255f}, {"drive", 1.38f}, {"pbg", 0.5f}})
       .m("grains", "fx.grain", {{"spread", 0.67f}, {"mix", 0.52f}})
       .m("delay", "fx.bbd", {{"ms", 389.f}, {"fb", 0.22f}, {"mix", 0.22f}})
       .m("verb", "fx.dark", {{"decay", 7.1f}, {"damp", 5000.f}, {"lowcut", 170.f}, {"mix", 0.41f}})
@@ -185,13 +185,13 @@ void addPressurePresets(std::vector<Patch>& v) {
   v.push_back(paper.done());
 
   // An octave-down core balances a ring-modulated fifth and an allpass bloom.
-  auto umbra = pressurePad("Umbra Tide", "lowpass.lp", 0.68f, 1.9f, 0.52f, 0.31f);
+  auto umbra = pressurePad("Umbra Tide", "lowpass.out", 0.68f, 1.9f, 0.52f, 0.31f);
   umbra.m("sub", "osc.basic", {{"oct", -1.f}, {"wave", 1.f}})
       .m("moon", "osc.basic", {{"wave", 1.f}})
       .m("fifth", "osc.basic", {{"semi", 7.f}, {"fine", 4.f}})
       .m("ring", "shape.ring", {{"bias", 0.24f}, {"gain", 0.92f}})
       .m("tide", "util.mix", {{"a", 0.65f}, {"b", 0.33f}, {"c", 0.21f}})
-      .m("lowpass", "filt.svf", {{"cutoff", 820.f}, {"res", 0.34f}, {"track", 0.6f}, {"cvAmt", 1.3f}})
+      .m("lowpass", "filt.ladder", {{"cutoff", 1025}, {"cvAmt", 1.3f}, {"track", 0.6f}, {"res", 0.296f}, {"drive", 1.43f}, {"pbg", 0.5f}})
       .m("swarm", "fx.swarm", {{"color", 0.36f}, {"regen", 0.69f}, {"mix", 0.32f}})
       .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 675.f}, {"ratio", 1.32f}, {"fb", 0.47f}, {"mix", 0.35f}})
       .m("verb", "fx.dark", {{"decay", 11.f}, {"damp", 3300.f}, {"lowcut", 105.f}, {"mix", 0.48f}, {"width", 1.28f}})

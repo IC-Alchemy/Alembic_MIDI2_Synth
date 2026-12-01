@@ -92,9 +92,7 @@ struct Node {
   std::array<bool, kMaxParams> continuous{};
   bool primed = false;
   std::vector<NodeMod> mods;
-  std::array<float, kMaxParams> modAcc{};
   std::array<bool, kMaxParams> modded{};  // has at least one route
-  std::array<float, kMaxParams> laneParams{};
   std::array<std::array<float, kBlock>, kMaxPorts> scratch{};
 };
 
@@ -790,49 +788,87 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
     }
     for (int k = nd.nOut; k < kMaxPorts; ++k) a.out[k] = junk.data();
 
-    auto applyMods = [&](int lane) -> const float* {
-      if (nd.mods.empty()) return nd.natural.data();
-      for (int i = 0; i < nd.nParam; ++i) nd.modAcc[size_t(i)] = 0;
+    std::array<std::array<float, kMaxParams>, kBlock> modParams;
+    auto prepareMods = [&](int lane) {
+      // Snapshot the entire modulation timeline before rendering the destination:
+      // self-routes and graph feedback must not read partially overwritten output.
+      const bool gates = std::any_of(nd.mods.begin(), nd.mods.end(), [&](const NodeMod& m) {
+        return m.src.inst->def->outputs[size_t(m.src.port)].kind == PortKind::Gate &&
+               m.depth * (m.input >= 0 ? inputAmount[size_t(m.input)] : 1.f) != 0.f;
+      });
+      const int count = gates ? frames : 1;
+      for (int n = 0; n < count; ++n) modParams[size_t(n)].fill(0.f);
       for (const auto& m : nd.mods) {
         const float depth = m.depth * (m.input >= 0 ? inputAmount[size_t(m.input)] : 1.f);
         if (depth == 0.f) continue;
         Instance& s = *m.src.inst;
-        float v = 0;
-        if (s.rate == Rate::Global) {
-          v = blockMeanOf(s.outPtr(0, m.src.port), frames);
-        } else if (nd.voice) {
-          if (s.part == inst.part) {
-            v = blockMeanOf(s.outPtr(lane - s.firstLane, m.src.port), frames);
-          } else if (audioSource(m.src)) {
-            voiceMix(m.src, modMix.data());
-            v = blockMeanOf(modMix.data(), frames);
-          } else {
-            v = blockMeanOf(voiceFocus(m.src), frames);
-          }
-        } else {  // voice source onto a global parameter: mean over sounding lanes
-          int cnt = 0;
-          for (int l = s.firstLane; l < s.laneEnd(); ++l)
-            if (lanes_[size_t(l)]->active) {
-              v += blockMeanOf(s.outPtr(l - s.firstLane, m.src.port), frames);
-              ++cnt;
+        if (s.def->outputs[size_t(m.src.port)].kind == PortKind::Gate) {
+          for (int n = 0; n < count; ++n) {
+            float v = 0;
+            if (s.rate == Rate::Global) {
+              v = s.outPtr(0, m.src.port)[n];
+            } else if (nd.voice) {
+              v = s.part == inst.part ? s.outPtr(lane - s.firstLane, m.src.port)[n]
+                                     : voiceFocus(m.src)[n];
+            } else {
+              // Any-voice gate, without overlap gain or release-tail dilution.
+              // Keep signed/fractional socket amounts, already applied upstream.
+              for (int l = s.firstLane; l < s.laneEnd(); ++l) {
+                if (!lanes_[size_t(l)]->active) continue;
+                const float x = s.outPtr(l - s.firstLane, m.src.port)[n];
+                if (std::fabs(x) > std::fabs(v)) v = x;
+              }
             }
-          v = cnt ? v / float(cnt) : 0.f;
+            modParams[size_t(n)][size_t(m.param)] += depth * v;
+          }
+        } else {
+          float v = 0;
+          if (s.rate == Rate::Global) {
+            v = blockMeanOf(s.outPtr(0, m.src.port), frames);
+          } else if (nd.voice) {
+            if (s.part == inst.part) {
+              v = blockMeanOf(s.outPtr(lane - s.firstLane, m.src.port), frames);
+            } else if (audioSource(m.src)) {
+              voiceMix(m.src, modMix.data());
+              v = blockMeanOf(modMix.data(), frames);
+            } else {
+              v = blockMeanOf(voiceFocus(m.src), frames);
+            }
+          } else {  // Continuous voice sources retain their mean over sounding lanes.
+            int cnt = 0;
+            for (int l = s.firstLane; l < s.laneEnd(); ++l)
+              if (lanes_[size_t(l)]->active) {
+                v += blockMeanOf(s.outPtr(l - s.firstLane, m.src.port), frames);
+                ++cnt;
+              }
+            v = cnt ? v / float(cnt) : 0.f;
+          }
+          for (int n = 0; n < count; ++n) modParams[size_t(n)][size_t(m.param)] += depth * v;
         }
-        nd.modAcc[size_t(m.param)] += depth * v;
       }
       const bool show = viewTick && (!nd.voice || lane == part.focusLane);
-      for (int i = 0; i < nd.nParam; ++i) {
-        const float acc = nd.modAcc[size_t(i)];
-        nd.laneParams[size_t(i)] = (acc == 0.f) ? nd.natural[size_t(i)]
-                                                : d.params[size_t(i)].fromNorm(nd.norm[size_t(i)] + acc);
-        if (show && nd.modded[size_t(i)]) {
-          const float effective = nd.continuous[size_t(i)]
-                                      ? std::clamp(nd.norm[size_t(i)] + acc, 0.f, 1.f)
-                                      : d.params[size_t(i)].toNorm(nd.laneParams[size_t(i)]);
-          inst.paramNorm[size_t(i)].store(effective, std::memory_order_relaxed);
+      for (int n = 0; n < count;) {
+        int end = n + 1;
+        while (end < count && std::equal(modParams[size_t(n)].begin(),
+                                        modParams[size_t(n)].begin() + nd.nParam,
+                                        modParams[size_t(end)].begin())) ++end;
+        // A held gate normally has one constant run; avoid repeating expensive
+        // normalized-to-natural conversions for every sample of that run.
+        for (int i = 0; i < nd.nParam; ++i) {
+          const float acc = modParams[size_t(n)][size_t(i)];
+          float& value = modParams[size_t(n)][size_t(i)];
+          value = acc == 0.f ? nd.natural[size_t(i)] : d.params[size_t(i)].fromNorm(nd.norm[size_t(i)] + acc);
+          if (show && end == count && nd.modded[size_t(i)]) {
+            const float effective = nd.continuous[size_t(i)]
+                                        ? std::clamp(nd.norm[size_t(i)] + acc, 0.f, 1.f)
+                                        : d.params[size_t(i)].toNorm(value);
+            inst.paramNorm[size_t(i)].store(effective, std::memory_order_relaxed);
+          }
         }
+        for (int j = n + 1; j < end; ++j) modParams[size_t(j)] = modParams[size_t(n)];
+        n = end;
       }
-      return nd.laneParams.data();
+      return count;
     };
 
     auto processLane = [&](int lane) {
@@ -865,10 +901,53 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
         a.in[k] = signal;
       }
       for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(localLane, k);
-      a.p = applyMods(lane);
+      const int count = nd.mods.empty() ? 1 : prepareMods(lane);
+      a.p = nd.mods.empty() ? nd.natural.data() : modParams[0].data();
       const Lane* voice = nd.voice ? lanes_[size_t(lane)].get() : nullptr;
       a.lane = voice ? &voice->info : nullptr;
-      inst.dsp[size_t(localLane)]->process(a);
+      const auto sameParams = [&](int x, int y) {
+        return std::equal(modParams[size_t(x)].begin(), modParams[size_t(x)].begin() + nd.nParam,
+                          modParams[size_t(y)].begin());
+      };
+      int end = 1;
+      while (end < count && sameParams(0, end)) ++end;
+      if (end == count) {
+        inst.dsp[size_t(localLane)]->process(a);
+      } else {
+        // Preserve full-block control windows, including self-connected inputs.
+        std::array<std::array<float, kBlock>, kMaxPorts> inputs;
+        for (int k = 0; k < nd.nIn; ++k) std::copy_n(a.in[k], frames, inputs[size_t(k)].data());
+        for (int start = 0; start < frames;) {
+          ProcessArgs span = a;
+          span.blockFrames = frames;
+          span.blockOffset = start;
+          span.frames = end - start;
+          span.p = modParams[size_t(start)].data();
+          for (int k = 0; k < kMaxPorts; ++k) {
+            span.blockIn[k] = k < nd.nIn ? inputs[size_t(k)].data() : a.in[k];
+            span.in[k] = span.blockIn[k] + start;
+            span.out[k] = a.out[k] + start;
+          }
+          GlobalInfo global = *a.global;
+          global.beatPosition += double(start) * global.tempoBpm / (60.0 * a.sampleRate);
+          if (global.lastPitchBlock) global.lastPitchBlock += start;
+          if (global.anyGateBlock) global.anyGateBlock += start;
+          span.global = &global;
+          LaneInfo info;
+          if (a.lane) {
+            info = *a.lane;
+            info.triggered = info.triggered && start == 0;
+            if (info.pitchBlock) info.pitchBlock += start;
+            if (info.pressureBlock) info.pressureBlock += start;
+            if (info.timbreBlock) info.timbreBlock += start;
+            span.lane = &info;
+          }
+          inst.dsp[size_t(localLane)]->process(span);
+          start = end;
+          end = start + 1;
+          while (end < frames && sameParams(start, end)) ++end;
+        }
+      }
       const bool releasing = voice && part.mode != VoiceMode::Drone && (!voice->gate || voice->pendingOff);
       for (int k = 0; k < nd.nOut; ++k) {
         // Muting a tap must not end a still-decaying voice.

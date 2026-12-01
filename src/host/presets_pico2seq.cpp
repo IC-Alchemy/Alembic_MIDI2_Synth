@@ -2,8 +2,12 @@
 // commit cdd5854), rebuilt as Alembic patches in the bank's original order.
 //
 // A Pico2Seq voice is one fixed chain:
-//   source -> VCA (ADSR) -> overdrive -> main filter (ladder or SVF, swept
-//   2^(octaves * env) above its resting cutoff) -> SVF high-pass -> level.
+//   source -> VCA (ADSR) -> overdrive -> main filter (swept 2^(octaves * env)
+//   above its resting cutoff) -> SVF high-pass -> level.
+// The firmware runs eight of these voices through its SVF. Here every main
+// filter is the Moog ladder. On those eight the low-passes open their cutoff
+// a quarter and the band-passes use the 12 dB ladder mode, resonance is mapped
+// by peak height, and drive keeps the level within about 1 dB of the SVF.
 // Its sequencer lanes become macros here. The resting cutoff is the preset's
 // lane centre and the envelope sweep is the 2 octaves a lane at 0.5 gives.
 // Overdrive drive maps 0..1 to 1..4 as in the firmware, times its input gain.
@@ -16,7 +20,7 @@ namespace alembic::presetdetail {
 
 namespace {
 
-enum class Flt { None, Ladder, Svf };
+enum class Flt { None, Ladder };
 
 // The shared Pico2Seq chain after the source.
 struct Chain {
@@ -28,6 +32,7 @@ struct Chain {
   int mode = 0;               // LP24, LP12, BP24, BP12, HP24, HP12
   float cutoff = 400, res = 0.2f, ladderDrive = 1.8f, pbg = 0.23f;
   float envOct = 2;           // filter envelope sweep, octaves
+  float resDepth = 0.3f;      // Resonance macro depth
   float hpHz = 80, hpRes = 0.1f;
   float level = 0.5f;         // io.voice level
 };
@@ -55,9 +60,6 @@ void chain(B& b, const char* src, const Chain& c, int k = 0) {
     b.m("flt", "filt.ladder", {{"cutoff", c.cutoff}, {"cvAmt", c.envOct}, {"mode", float(c.mode)}, {"res", c.res},
                                {"drive", c.ladderDrive}, {"pbg", c.pbg}});
     to("flt", "in", "out");
-  } else if (c.flt == Flt::Svf) {
-    b.m("flt", "filt.svf", {{"cutoff", c.cutoff}, {"cvAmt", c.envOct}, {"res", std::min(c.res, 0.98f)}});
-    to("flt", "in", c.mode >= 4 ? "hp" : (c.mode >= 2 ? "bp" : "lp"));
   }
   if (c.flt != Flt::None && c.envelope) b.c("env.env", "flt.cv");
   if (c.hpHz > 20.f || c.hpRes > 0.01f) {
@@ -68,7 +70,7 @@ void chain(B& b, const char* src, const Chain& c, int k = 0) {
   b.c(prev.c_str(), "voice.in");
   if (c.flt != Flt::None) {
     b.knob(k, "Cutoff", 0.5f, {{"flt.cutoff", 0.5f}});
-    b.knob(k + 1, "Resonance", 0.5f, {{"flt.res", 0.3f}});
+    b.knob(k + 1, "Resonance", 0.5f, {{"flt.res", c.resDepth}});
     if (c.envelope) b.knob(k + 2, "Env amount", 0.5f, {{"flt.cvAmt", 0.25f}});
   }
 }
@@ -189,7 +191,7 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     chain(b, "mix.out", c);
     v.push_back(b.out("voice", {}).done());
   }
-  // Bass: sine an octave down under a triangle, SVF growl, overdrive.
+  // Bass: sine an octave down under a triangle, ladder growl, overdrive.
   {
     B b("Bass", "Pico2Seq");
     b.mode(VoiceMode::Legato)
@@ -202,7 +204,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     Chain c;
     c.a = 0.01f, c.d = 0.3f, c.s = 0.85f, c.r = 0.5f;
     c.od = true, c.odDrive = 0.76f, c.odGain = 0.95f;
-    c.flt = Flt::Svf, c.mode = 1, c.cutoff = 320, c.res = 0.45f;
+    c.flt = Flt::Ladder, c.mode = 1, c.cutoff = 400, c.res = 0.35f,
+    c.pbg = 0.5f, c.ladderDrive = 1.53f, c.resDepth = 0.1f;
     c.hpHz = 45, c.hpRes = 0.2f, c.level = 0.6f;
     chain(b, "mix.out", c);
     v.push_back(b.out("voice", {}).done());
@@ -229,7 +232,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     b.poly(8).m("sq", "osc.bspline", {{"wave", 1}, {"pw", 0.45f}});
     Chain c;
     c.a = 0.02f, c.d = 0.4f, c.s = 0, c.r = 0.25f;
-    c.flt = Flt::Svf, c.mode = 2, c.res = 0.6f;
+    c.flt = Flt::Ladder, c.mode = 3, c.cutoff = 400, c.res = 0.43f,
+    c.pbg = 0.5f, c.ladderDrive = 0.53f, c.resDepth = 0.1f;
     c.hpHz = 150, c.level = 0.7f;
     chain(b, "sq.out", c);
     v.push_back(b.out("voice", {}).done());
@@ -248,7 +252,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
         .c("saw3.out", "mix.c");
     Chain c;
     c.a = 0.4f, c.d = 0.2f, c.s = 0.5f, c.r = 0.5f;
-    c.flt = Flt::Svf, c.mode = 1, c.res = 0.3f;
+    c.flt = Flt::Ladder, c.mode = 1, c.cutoff = 500, c.res = 0.28f,
+    c.pbg = 0.5f, c.ladderDrive = 0.91f, c.resDepth = 0.1f;
     c.hpHz = 140, c.hpRes = 0.08f, c.level = 0.5f;
     chain(b, "mix.out", c);
     v.push_back(b.out("voice", {}).done());
@@ -259,7 +264,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     b.poly(8).m("noise", "osc.noise");
     Chain c;
     c.a = 0.005f, c.d = 0.08f, c.s = 0, c.r = 0.07f;
-    c.flt = Flt::Svf, c.mode = 0, c.res = 0.4f;
+    c.flt = Flt::Ladder, c.mode = 0, c.cutoff = 500, c.res = 0.32f,
+    c.pbg = 0.5f, c.ladderDrive = 1.39f, c.resDepth = 0.1f;
     c.hpHz = 200, c.level = 1.0f;
     chain(b, "noise.white", c);
     v.push_back(b.out("voice", {}).done());
@@ -279,7 +285,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     Chain c;
     c.a = 0.004f, c.d = 0.22f, c.s = 0.35f, c.r = 0.12f;
     c.od = true, c.odDrive = 0.45f, c.odGain = 0.9f;
-    c.flt = Flt::Svf, c.mode = 1, c.cutoff = 420, c.res = 0.6f;
+    c.flt = Flt::Ladder, c.mode = 1, c.cutoff = 525, c.res = 0.43f,
+    c.pbg = 0.5f, c.ladderDrive = 1.53f, c.resDepth = 0.1f;
     c.hpHz = 25, c.hpRes = 0, c.level = 0.55f;
     chain(b, "mix.out", c);
     v.push_back(b.out("voice", {}).done());
@@ -299,7 +306,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     Chain c;
     c.a = 0.002f, c.d = 0.16f, c.s = 0.25f, c.r = 0.09f;
     c.od = true, c.odDrive = 0.55f, c.odGain = 1.0f;
-    c.flt = Flt::Svf, c.mode = 2, c.cutoff = 320, c.res = 0.7f;
+    c.flt = Flt::Ladder, c.mode = 3, c.cutoff = 320, c.res = 0.51f,
+    c.pbg = 0.5f, c.ladderDrive = 0.45f, c.resDepth = 0.1f;
     c.hpHz = 25, c.hpRes = 0, c.level = 1.0f;
     chain(b, "mix.out", c);
     v.push_back(b.out("voice", {}).done());
@@ -315,7 +323,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     b.poly(8).m("hs", "osc.hypersaw", {{"detune", 0.2f}, {"mix", 0.5f}});
     Chain c;
     c.a = 0.012f, c.d = 0.3f, c.s = 0.8f, c.r = 0.25f;
-    c.flt = Flt::Svf, c.mode = 0, c.res = 0.35f;
+    c.flt = Flt::Ladder, c.mode = 0, c.cutoff = 500, c.res = 0.3f,
+    c.pbg = 0.5f, c.ladderDrive = 1.18f, c.resDepth = 0.1f;
     c.hpHz = 180, c.level = 1.2f;
     chain(b, "hs.out", c);
     b.knob(3, "Detune", 0.5f, {{"hs.detune", 0.35f}}).knob(4, "Mix", 0.5f, {{"hs.mix", 0.5f}});
@@ -339,7 +348,8 @@ void addPico2SeqPresets(std::vector<Patch>& v) {
     Chain c;
     c.a = 0.003f, c.d = 0.5f, c.s = 0.55f, c.r = 0.45f;
     c.od = true, c.odDrive = 0.4f, c.odGain = 0.8f;
-    c.flt = Flt::Svf, c.mode = 0, c.cutoff = 1000, c.res = 0.72f, c.envOct = 1.5f;
+    c.flt = Flt::Ladder, c.mode = 0, c.cutoff = 1250, c.res = 0.53f,
+    c.pbg = 0.5f, c.ladderDrive = 1.8f, c.resDepth = 0.1f, c.envOct = 1.5f;
     c.hpHz = 220, c.level = 0.4f;
     chain(b, "mix.out", c);
     b.knob(3, "Color", 0.5f, {{"swarm.color", 0.5f}})

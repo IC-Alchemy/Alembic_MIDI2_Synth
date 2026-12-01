@@ -699,7 +699,9 @@ void FrontPanel::paramKnob(const PatchModule& m, const ModuleDef& d, int index, 
 void FrontPanel::drawFocusedKnobCell(const PatchModule& m, const ModuleDef& d, int index, Rect cell) {
   const ParamSpec& spec = d.params[size_t(index)];
   const bool envelope = isEnvelope(d);
-  const bool level = (d.type == "io.out" || d.type == "io.final") && spec.unit == "dB";
+  // Faders for the output levels; the Final Output's compressor dB controls stay knobs.
+  const bool level = (d.type == "io.out" || d.type == "io.final") && spec.unit == "dB" &&
+                     (spec.key == "vol" || spec.key.rfind("lvl", 0) == 0);
   float value;
   if (level) {
     value = drawMixerLevel(m, d, index, {cell.cx() - 21.f, cell.y + 10.f, 42.f, 31.f}, th::glass);

@@ -26,15 +26,19 @@ struct Ks final : ModuleDsp {
   Edge gate;
   void prepare(float sr) override {
     v.prepare(sr);
-    v.reset();
+    reset();
   }
-  void reset() override { v.reset(); }
+  void reset() override {
+    v.reset();
+    gate = {};
+  }
   void process(ProcessArgs& a) override {
-    // Releasing the key mutes the string (like lifting a damper), by `mute`.
-    const bool held = blockMean(a.in[1], a.frames) > 0.5f || gate.high;
-    v.setDecay(held ? a.p[0] : a.p[0] + (0.85f - a.p[0]) * a.p[3]);
+    const float releaseDecay = a.p[0] + (0.85f - a.p[0]) * a.p[3];
     for (int n = 0; n < a.frames; ++n) {
-      if (gate.step(a.in[1][n]) > 0) v.pluck(std::max(20.f, pitchHz(a, n, a.p[2])), std::clamp(a.in[2][n], 0.05f, 1.f) * a.p[1]);
+      const int edge = gate.step(a.in[1][n]);
+      // Apply release damping on the gate edge, not at a block boundary.
+      if (n == 0 || edge != 0) v.setDecay(gate.high ? a.p[0] : releaseDecay);
+      if (edge > 0) v.pluck(std::max(20.f, pitchHz(a, n, a.p[2])), std::clamp(a.in[2][n], 0.05f, 1.f) * a.p[1]);
       a.out[0][n] = v.process();
     }
   }
@@ -48,26 +52,28 @@ struct PluckedString final : ModuleDsp {
   void prepare(float rate) override {
     sr = rate;
     v.prepare(rate);
+    reset();
   }
   void reset() override {
     v.reset();
+    gate = {};
     damper = 1;
   }
   void process(ProcessArgs& a) override {
     // Releasing the key damps the string (Release mute), as on the KS voice.
     // The loop's low-frequency content can outlast the shortened T60, so the
     // output also fades at the release rate.
-    const bool held = blockMean(a.in[1], a.frames) > 0.5f || gate.high;
     const float releaseT60 = a.p[0] <= 0.12f ? a.p[0] : a.p[0] + (0.12f - a.p[0]) * a.p[7];
-    v.setDecayTimeSeconds(held ? a.p[0] : releaseT60);
-    const float fade = (held || a.p[7] <= 0.f) ? 1.f : std::pow(10.f, -3.f / (std::max(0.05f, releaseT60) * sr));
-    v.setBrightness(std::clamp(a.p[1] + blockMean(a.in[3], a.frames), 0.f, 1.f));
+    const float fade = a.p[7] <= 0.f ? 1.f : std::pow(10.f, -3.f / (std::max(0.05f, releaseT60) * sr));
+    v.setBrightness(std::clamp(a.p[1] + blockInputMean(a, 3), 0.f, 1.f));
     v.setPickPosition(a.p[2]);
     v.setPickHardness(a.p[3]);
     v.setStiffness(a.p[4]);
     v.setDetuneCents(a.p[5]);
     for (int n = 0; n < a.frames; ++n) {
-      if (gate.step(a.in[1][n]) > 0) {
+      const int edge = gate.step(a.in[1][n]);
+      if (n == 0 || edge != 0) v.setDecayTimeSeconds(gate.high ? a.p[0] : releaseT60);
+      if (edge > 0) {
         v.pluck(std::max(20.f, pitchHz(a, n, 0)), std::clamp(a.in[2][n], 0.05f, 1.f) * a.p[6]);
         damper = 1;
       }
@@ -83,13 +89,15 @@ struct ExtendedKs final : ModuleDsp {
   Edge gate;
   void prepare(float sr) override {
     v.prepare(sr);
-    v.reset();
+    reset();
   }
-  void reset() override { v.reset(); }
+  void reset() override {
+    v.reset();
+    gate = {};
+  }
   void process(ProcessArgs& a) override {
-    const bool held = blockMean(a.in[1], a.frames) > 0.5f || gate.high;
-    v.setDecay(held ? a.p[0] : a.p[0] + (0.85f - a.p[0]) * a.p[10]);
-    v.setBrightness(std::clamp(a.p[1] + blockMean(a.in[3], a.frames), 0.f, 1.f));
+    const float releaseDecay = a.p[0] + (0.85f - a.p[0]) * a.p[10];
+    v.setBrightness(std::clamp(a.p[1] + blockInputMean(a, 3), 0.f, 1.f));
     v.setPickPosition(a.p[2]);
     v.setExcitation(static_cast<rpdsp::ExtendedKarplusStrongVoice<kStringCapacity>::Excitation>(int(a.p[3])));
     v.setExcitationTone(a.p[4]);
@@ -98,7 +106,9 @@ struct ExtendedKs final : ModuleDsp {
     v.setBodyFrequency(a.p[7]);
     v.setBodyAmount(a.p[8]);
     for (int n = 0; n < a.frames; ++n) {
-      if (gate.step(a.in[1][n]) > 0) v.pluck(std::max(20.f, pitchHz(a, n, 0)), std::clamp(a.in[2][n], 0.05f, 1.f) * a.p[9]);
+      const int edge = gate.step(a.in[1][n]);
+      if (n == 0 || edge != 0) v.setDecay(gate.high ? a.p[0] : releaseDecay);
+      if (edge > 0) v.pluck(std::max(20.f, pitchHz(a, n, 0)), std::clamp(a.in[2][n], 0.05f, 1.f) * a.p[9]);
       a.out[0][n] = v.process();
     }
   }
@@ -110,6 +120,11 @@ struct Strike {
   Edge gate;
   int remaining = 0;
   float amp = 0;
+  void reset() {
+    gate = {};
+    remaining = 0;
+    amp = 0;
+  }
   float next(const ProcessArgs& a, int n, bool enabled, int gateIdx, int velIdx) {
     if (gate.step(a.in[gateIdx][n]) > 0 && enabled) {
       remaining = 3;
@@ -127,21 +142,27 @@ struct Strike {
 struct Braid final : ModuleDsp {
   float st[4] = {};
   Strike strike;
+  GainRamp gain;
   void prepare(float) override { reset(); }
-  void reset() override { st[0] = st[1] = st[2] = st[3] = 0; }
+  void reset() override {
+    st[0] = st[1] = st[2] = st[3] = 0;
+    strike.reset();
+    gain.reset();
+  }
   void process(ProcessArgs& a) override {
     const float sr = a.sampleRate;
-    const float f1 = std::clamp(hzFromVoct(blockMean(a.in[1], a.frames)), 10.f, sr * 0.249f);
+    const float f1 = std::clamp(hzFromVoct(blockInputMean(a, 1)), 10.f, sr * 0.249f);
     const float f2 = std::clamp(f1 * a.p[0], 10.f, sr * 0.249f);
     const float g1 = std::clamp(std::tan(rpdsp::kPi * f1 / sr), 0.f, 1.f);
     const float g2 = std::clamp(std::tan(rpdsp::kPi * f2 / sr), 0.f, 1.f);
     const float t60 = a.p[1];
     const float loss = std::clamp(1.f - std::exp(std::log(0.001f) / (t60 * sr)), 0.00001f, 1.f);
-    const float couple = std::clamp(a.p[2] + blockMean(a.in[4], a.frames) * 0.1f, -0.1f, 0.1f);
+    const float couple = std::clamp(a.p[2] + blockInputMean(a, 4) * 0.1f, -0.1f, 0.1f);
     const bool click = a.p[4] > 0.5f;
+    gain.setTarget(a.p[3], a.fullFrames());
     for (int n = 0; n < a.frames; ++n) {
       const float x = a.in[0][n] * 0.1f + strike.next(a, n, click, 2, 3) * 0.2f;
-      a.out[0][n] = rpdsp::res_braid(x, g1, g2, loss, couple, st) * a.p[3];
+      a.out[0][n] = rpdsp::res_braid(x, g1, g2, loss, couple, st) * gain.next();
     }
   }
 };
@@ -150,14 +171,20 @@ struct Braid final : ModuleDsp {
 struct Tension final : ModuleDsp {
   float st[3] = {};
   Strike strike;
+  GainRamp gain;
   void prepare(float) override { reset(); }
-  void reset() override { st[0] = st[1] = st[2] = 0; }
+  void reset() override {
+    st[0] = st[1] = st[2] = 0;
+    strike.reset();
+    gain.reset();
+  }
   void process(ProcessArgs& a) override {
     const bool click = a.p[3] > 0.5f;
+    gain.setTarget(a.p[2], a.fullFrames());
     for (int n = 0; n < a.frames; ++n) {
       const float w = std::clamp(rpdsp::kTwoPi * hzFromVoct(a.in[1][n]) / a.sampleRate, 0.f, 1.19f);
       const float x = a.in[0][n] * 0.2f + strike.next(a, n, click, 2, 3) * 4.f;
-      a.out[0][n] = rpdsp::res_tension(x, w, a.p[0], a.p[1], st) * a.p[2];
+      a.out[0][n] = rpdsp::res_tension(x, w, a.p[0], a.p[1], st) * gain.next();
     }
   }
 };
@@ -182,8 +209,14 @@ struct TriggeredVoice final : ModuleDsp {
   Edge gate;
   int preset = -1;
   bool seeded = false;
-  void prepare(float sr) override { v.prepare(sr); }
-  void reset() override { v.reset(); }
+  void prepare(float sr) override {
+    v.prepare(sr);
+    reset();
+  }
+  void reset() override {
+    v.reset();
+    gate = {};
+  }
   void process(ProcessArgs& a) override {
     const int want = int(a.p[0]);
     if (want != preset) {
@@ -208,7 +241,7 @@ struct TriggeredVoice final : ModuleDsp {
       v.setNoiseSeed(laneSeed(a, 23));
       seeded = true;
     }
-    v.setFilterCutoff(a.p[1] * exp2Fast(blockMean(a.in[3], a.frames) * 4.f));
+    v.setFilterCutoff(a.p[1] * exp2Fast(blockInputMean(a, 3) * 4.f));
     v.setFilterResonance(a.p[2]);
     v.setNoiseLevel(a.p[3]);
     v.setGain(a.p[4]);
