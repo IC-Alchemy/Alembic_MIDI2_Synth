@@ -286,6 +286,10 @@ void configureEffect(Fixture& f) {
     f.set("base", 30.f);
   }
   if (type == "fx.swarm") f.set("regen", 0.f);
+  // At the default size the first tap is ~146 samples late, after the window
+  // where the crossfade test compares dry and wet; size 0 puts every tap one
+  // sample back.
+  if (type == "fx.diffuse") f.set("size", 0.f);
 }
 }  // namespace
 

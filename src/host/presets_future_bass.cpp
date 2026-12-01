@@ -34,7 +34,7 @@ B bass(const char* name, float subWave, const char* mid, float midLevel, float g
       .c("lowCut.hp", "midHP.in")
       .c("midHP.hp", "sum.b")
       .c("sub.out", "subLP.in")
-      .c("subLP.lp", "sum.a")
+      .c("subLP.out", "sum.a")
       .c("sum.out", "voice.in")
       .c("env.env", "voice.level")
       .c("voice.l", "out.l")
