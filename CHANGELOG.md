@@ -11,6 +11,17 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
+- Monitor page (F3), ported from MIDI2Sound: the last 20,000 incoming UMP
+  packets with time, source, type, group, channel, decoded fields and raw
+  words; category filters, pause, clear and auto-scroll. Live state shows
+  packet statistics, group and channel activity, the engine's voice lanes
+  (note, velocity, envelopes, pressure, filter cutoff), per-channel bend and
+  pressure, controller values, and a scope and peak meters on the master
+  output. MIDI threads feed it through a lock-free queue.
+- MIDI logs (ported from MIDI2Sound's logger): REC on the Monitor page writes
+  every incoming packet to `%APPDATA%\Alembic\Logs\midi_<date>_<time>.csv`
+  from a background writer thread; EXPORT saves the packets the monitor
+  shows (current filters) as CSV.
 - Polyphonic modular engine with 70 patchable rpDSP modules, per-voice and
   global modules, and feedback cables.
 - Desktop Moog Ladder (`filt.moog`): a nonlinear transistor-ladder model

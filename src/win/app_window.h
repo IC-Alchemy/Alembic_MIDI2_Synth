@@ -39,6 +39,8 @@ struct AppServices {
   MidiClipPlayer* clip = nullptr;
   // Where finished takes are saved (%APPDATA%\Alembic\Recordings).
   std::filesystem::path recordingsDir;
+  // Where the Monitor page's REC writes CSV logs (%APPDATA%\Alembic\Logs).
+  std::filesystem::path logsDir;
   // Switch devices; main stops/starts audio and saves the choice.
   std::function<bool(const std::wstring& id, std::wstring* error)> switchAudio;
   std::function<bool(const std::wstring& id, std::wstring* error)> switchMidi;

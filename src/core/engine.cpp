@@ -51,10 +51,18 @@ struct Instance {
   std::array<std::atomic<float>, kMaxPorts> outPeak{};   // peak |x| of the same
   std::unique_ptr<std::atomic<float>[]> laneMean;        // lanes x outCount block means
   std::array<std::atomic<float>, kMaxParams> paramNorm{}; // effective normalised value; NaN = not modulated
+  // The "cutoff" parameter per lane, effective value in its natural units (the MIDI monitor's voice table).
+  int cutoffParam = -1;
+  std::unique_ptr<std::atomic<float>[]> laneCutoff;
   void initViews() {
     const size_t n = size_t(lanes) * size_t(std::max(1, outCount));
     laneMean.reset(new std::atomic<float>[n]);
     for (size_t i = 0; i < n; ++i) laneMean[i].store(0.f, std::memory_order_relaxed);
+    cutoffParam = def ? def->paramIndex("cutoff") : -1;
+    if (cutoffParam >= 0) {
+      laneCutoff.reset(new std::atomic<float>[size_t(lanes)]);
+      for (int i = 0; i < lanes; ++i) laneCutoff[size_t(i)].store(0.f, std::memory_order_relaxed);
+    }
     for (auto& v : outMean) v.store(0.f, std::memory_order_relaxed);
     for (auto& v : outPeak) v.store(0.f, std::memory_order_relaxed);
     clearParamViews();
@@ -534,6 +542,42 @@ float Engine::laneOutput(const std::string& moduleId, int port, int lane) const 
   return i->laneMean[size_t(l) * size_t(i->outCount) + size_t(port)].load(std::memory_order_relaxed);
 }
 
+bool Engine::laneOwnedBy(const std::string& moduleId, int lane) const {
+  const Instance* i = viewInstance(moduleId);
+  return i && (i->rate == Rate::Global || i->ownsLane(lane));
+}
+
+float Engine::laneCutoff(const std::string& moduleId, int lane) const {
+  const Instance* i = viewInstance(moduleId);
+  if (!i || !i->laneCutoff) return std::numeric_limits<float>::quiet_NaN();
+  if (i->rate == Rate::Voice && !i->ownsLane(lane)) return std::numeric_limits<float>::quiet_NaN();
+  const int l = i->rate == Rate::Voice ? lane - i->firstLane : 0;
+  return i->laneCutoff[size_t(l)].load(std::memory_order_relaxed);
+}
+
+Engine::VoiceView Engine::voiceView(int lane) const {
+  VoiceView v;
+  if (lane < 0 || lane >= kMaxLanes) return v;
+  const VoiceSlot& s = voiceViews_[size_t(lane)];
+  const uint32_t bits = s.bits.load(std::memory_order_relaxed);
+  v.active = (bits & 1u) != 0;
+  v.gate = (bits & 2u) != 0;
+  v.note = int((bits >> 8) & 0x7F);
+  v.channel = int((bits >> 16) & 0xF);
+  v.part = int((bits >> 20) & 0xFF);
+  v.velocity = s.velocity.load(std::memory_order_relaxed);
+  v.pressure = s.pressure.load(std::memory_order_relaxed);
+  return v;
+}
+
+size_t Engine::copyScope(float* out, size_t n) const {
+  n = std::min(n, kScopeSize);
+  const uint32_t w = scopeWrite_.load(std::memory_order_acquire);
+  for (size_t i = 0; i < n; ++i)
+    out[i] = scope_[(w - uint32_t(n) + uint32_t(i)) & uint32_t(kScopeSize - 1)].load(std::memory_order_relaxed);
+  return n;
+}
+
 float Engine::paramModulated(const std::string& moduleId, int paramIndex) const {
   const Instance* i = viewInstance(moduleId);
   if (!i || paramIndex < 0 || paramIndex >= kMaxParams) return std::numeric_limits<float>::quiet_NaN();
@@ -695,6 +739,18 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
     uint64_t best = 0;
     bool bestGated = false;
     uint32_t gatedMask = 0, activeMask = 0;
+    if (viewTick) {
+      for (int i = 0; i < kMaxLanes; ++i) {
+        const Lane& ln = *lanes_[size_t(i)];
+        VoiceSlot& v = voiceViews_[size_t(i)];
+        const bool on = i < laneCount_ && ln.active;
+        v.bits.store((on ? 1u : 0u) | (on && ln.gate ? 2u : 0u) | (uint32_t(ln.note & 0x7F) << 8) |
+                         (uint32_t(ln.address.channel & 0xF) << 16) | (uint32_t(ln.part & 0xFF) << 20),
+                     std::memory_order_relaxed);
+        v.velocity.store(ln.velocity, std::memory_order_relaxed);
+        v.pressure.store(ln.info.pressure, std::memory_order_relaxed);
+      }
+    }
     for (int i = 0; i < laneCount_; ++i) {
       const Lane& ln = *lanes_[size_t(i)];
       if (!ln.active) continue;
@@ -903,6 +959,10 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
       for (int k = 0; k < nd.nOut; ++k) a.out[k] = inst.outPtr(localLane, k);
       const int count = nd.mods.empty() ? 1 : prepareMods(lane);
       a.p = nd.mods.empty() ? nd.natural.data() : modParams[0].data();
+      if (viewTick && inst.laneCutoff) {  // the Monitor page shows where the block ended
+        const float* last = nd.mods.empty() ? nd.natural.data() : modParams[size_t(count - 1)].data();
+        inst.laneCutoff[size_t(localLane)].store(last[inst.cutoffParam], std::memory_order_relaxed);
+      }
       const Lane* voice = nd.voice ? lanes_[size_t(lane)].get() : nullptr;
       a.lane = voice ? &voice->info : nullptr;
       const auto sameParams = [&](int x, int y) {
@@ -974,6 +1034,7 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
   const float gain = masterMuted() ? 0.f : masterGain() * channelVolume_ * channelVolume_;
   const float pan = masterPan();
   const float targetL = gain * std::min(1.f, 1.f - pan), targetR = gain * std::min(1.f, 1.f + pan);
+  const uint32_t scopeAt = scopeWrite_.load(std::memory_order_relaxed);
   if (!plan.outputs.empty()) {
     const auto& [l, r] = plan.outputs.front();
     const float stepL = (targetL - gainSmoothedL_) / float(frames);
@@ -984,6 +1045,8 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
       left[i] = sampleL * gainSmoothedL_;
       right[i] = sampleR * gainSmoothedR_;
       masterMeter_.process(left[i], right[i]);
+      scope_[(scopeAt + uint32_t(i)) & uint32_t(kScopeSize - 1)].store(0.5f * (left[i] + right[i]),
+                                                                       std::memory_order_relaxed);
     };
     if (plan.outputs.size() == 1) {
       for (int i = 0; i < frames; ++i) write(i, l[i], r[i]);
@@ -1001,7 +1064,10 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
   } else {
     std::fill(left, left + frames, 0.f);
     std::fill(right, right + frames, 0.f);
+    for (int i = 0; i < frames; ++i)
+      scope_[(scopeAt + uint32_t(i)) & uint32_t(kScopeSize - 1)].store(0.f, std::memory_order_relaxed);
   }
+  scopeWrite_.store(scopeAt + uint32_t(frames), std::memory_order_release);
   gainSmoothedL_ = targetL;
   gainSmoothedR_ = targetR;
   masterMeterFrames_ += frames;

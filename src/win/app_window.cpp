@@ -32,6 +32,7 @@
 #include "win/front_panel.h"
 #include "win/gfx.h"
 #include "win/midi_io.h"
+#include "win/monitor_view.h"
 #include "win/ui.h"
 
 namespace alembic::win {
@@ -421,6 +422,7 @@ struct AppWindow::Impl {
     h.noteInSource = [this](const PatchModule& m, Rect r) { noteInSourcePicker(m, r, 2); };
     h.addPreset = [this](int index) { return addPresetToPatch(index); };
     h.savePreset = [this] { savePreset(); };
+    h.logsDir = sv.logsDir;
     front = std::make_unique<FrontPanel>(ui, inst, std::move(h));
   }
 
@@ -635,6 +637,8 @@ struct AppWindow::Impl {
     }
     // The picker is modal. Present Clip Player first so a shortcut from
     // another view shows the transport behind the dialog.
+    if (front->page() == FrontPanel::Monitor && SUCCEEDED(hr) && front->monitorView().takeExportRequest())
+      exportMonitorLog();
     if (front->page() != FrontPanel::Clip) {
       clipDialog = ClipDialog::None;
     } else if (drawingClip && SUCCEEDED(hr)) {
@@ -842,6 +846,35 @@ struct AppWindow::Impl {
     std::filesystem::path path(file);
     CoTaskMemFree(file);
     loadClip(path);
+  }
+
+  // The Monitor page's EXPORT: pick a file, then write what the list shows.
+  void exportMonitorLog() {
+    ComPtr<IFileSaveDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+      say(L"Couldn’t open the save dialog.");
+      return;
+    }
+    const COMDLG_FILTERSPEC filters[] = {{L"CSV (*.csv)", L"*.csv"}};
+    dialog->SetTitle(L"Export MIDI Log");
+    dialog->SetFileTypes(UINT(std::size(filters)), filters);
+    dialog->SetDefaultExtension(L"csv");
+    dialog->SetFileName(MonitorView::exportFileName().c_str());
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options)))
+      dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR);
+    const HRESULT shown = dialog->Show(hwnd);
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    ComPtr<IShellItem> item;
+    PWSTR file = nullptr;
+    if (FAILED(shown) || FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &file))) {
+      say(L"Couldn’t open the save dialog.");
+      return;
+    }
+    const std::filesystem::path path(file);
+    CoTaskMemFree(file);
+    std::wstring error;
+    if (!front->monitorView().exportTo(path, &error)) say(error, 6);
   }
 
   void saveClipAs() {

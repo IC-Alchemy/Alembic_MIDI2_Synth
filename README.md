@@ -55,6 +55,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 | Intonation | F6 | Tuning, tonic, A4 from 415 to 466 Hz, scales, Launchpad link |
 | Launchpad | F7 | Scale and pad settings for the Launchpad firmware |
 | MIDI-CI | F8 | Responder state, discovered devices, message log |
+| Monitor | F3 | Every incoming MIDI 1.0 / 2.0 packet decoded and filterable, plus live voices, controllers and the output scope. REC logs every packet to CSV in `%APPDATA%\Alembic\Logs`; EXPORT saves what the list shows |
 | Patch | F9 | Modules and cables |
 | Clip Player | F10 | Play, seek, record and save MIDI files |
 

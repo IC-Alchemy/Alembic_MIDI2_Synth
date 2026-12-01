@@ -9,6 +9,7 @@
 //  - audio thread: engine().process().
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -23,6 +24,8 @@
 #include "ci/sysex7.h"
 #include "core/engine.h"
 #include "core/intonation.h"
+#include "core/midi_log.h"
+#include "core/midi_monitor.h"
 #include "core/midi_recorder.h"
 #include "host/presets.h"
 #include "host/remote_devices.h"
@@ -63,6 +66,15 @@ class Instrument : public ci::Delegate {
   void receiveSysEx(uint16_t source, uint8_t group, const uint8_t* data, size_t size);
   // A MIDI endpoint closed or the selection changed.
   void forgetSource(uint16_t source);
+
+  // The MIDI monitor's feed: every packet receiveUmp and receiveSysEx see
+  // (SysEx as SysEx7 UMP), timestamped. Lock-free; the control thread drains it.
+  monitor::Tap& monitorTap() { return *monitorTap_; }
+  // The CSV log of the same packets (start / stop from the control thread).
+  MidiLog& midiLog() { return *midiLog_; }
+  // Packets handed to the engine's input queue, and those it had no room for.
+  uint64_t engineEventsSent() const { return engineSent_.load(std::memory_order_relaxed); }
+  uint64_t engineEventsDropped() const { return engineDropped_.load(std::memory_order_relaxed); }
 
   // --- control thread ---
   // The MIDI inputs now open: display name (UTF-8) and Ump::source. Each Note In
@@ -143,8 +155,17 @@ class Instrument : public ci::Delegate {
   void applyIntonation(const intonation::Setting& s);
   void syncIntonation();
 
+  void toEngine(const Ump& p, uint32_t take = 0);
+  void observe(const Ump& p) {
+    monitorTap_->push(p);
+    midiLog_->log(p);
+  }
+
   ci::Identity identity_;
   Engine engine_;
+  std::unique_ptr<monitor::Tap> monitorTap_ = std::make_unique<monitor::Tap>();
+  std::unique_ptr<MidiLog> midiLog_ = std::make_unique<MidiLog>();
+  std::atomic<uint64_t> engineSent_{0}, engineDropped_{0};
   PresetBank presets_;
   std::unique_ptr<ci::Responder> ci_;
   std::unique_ptr<RemoteDevices> devices_;
