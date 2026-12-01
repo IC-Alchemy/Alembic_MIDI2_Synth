@@ -384,7 +384,7 @@ constexpr int kAliasBandHz = 20160;  // 0.42 * 48000: stage 0 passband edge
 std::vector<float> aliasInput() {
   std::vector<float> x(96000);
   for (size_t n = 0; n < x.size(); ++n)
-    x[n] = float(0.5 * std::sin(2.0 * kPi * double((long long(kAliasF0) * long long(n)) % 48000) / 48000.0));
+    x[n] = float(0.5 * std::sin(2.0 * kPi * double((static_cast<long long>(kAliasF0) * static_cast<long long>(n)) % 48000) / 48000.0));
   return x;
 }
 
