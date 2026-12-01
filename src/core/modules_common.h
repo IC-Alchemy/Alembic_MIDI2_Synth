@@ -95,6 +95,51 @@ struct Edge {
   }
 };
 
+// A block-length anti-click ramp that survives gate-driven processing spans.
+// Repeating a target must not restart or shorten the ramp. Startup snaps.
+struct GainRamp {
+  float cur = 0, target = 0, step = 0;
+  int remaining = 0;
+  bool primed = false;
+  void reset() { primed = false; remaining = 0; }
+  void hold(float v) {
+    cur = target = v;
+    remaining = 0;
+    primed = true;
+  }
+  bool silentAt(float value) const { return primed && cur == 0.f && value == 0.f; }
+  void setTarget(float value, int frames) {
+    if (!primed) hold(value);
+    if (value == target) return;
+    target = value;
+    remaining = std::max(1, frames);
+    step = (target - cur) / float(remaining);
+  }
+  float next() {
+    if (remaining > 0) {
+      cur += step;
+      if (--remaining == 0) cur = target;
+    }
+    return cur;
+  }
+};
+
+// Velocity scale for an envelope (1 - amt + amt * velocity), eased over ~2 ms
+// while the envelope is up. A note struck again on a voice that is still
+// sounding (a repeated note, a stolen voice, a legato change) brings a new
+// velocity mid-envelope; scaled straight away that is a step in level. From
+// silence it snaps, so a fresh note's level is exact from its first sample.
+struct EasedVelocity {
+  float g = -1, k = 0.01f;
+  void prepare(float sampleRate) { k = 1.f - std::exp(-1.f / (0.002f * sampleRate)); }
+  void reset() { g = -1; }
+  float next(float target, float envLevel) {
+    if (g < 0 || envLevel <= 1e-4f) g = target;
+    else g += (target - g) * k;
+    return g;
+  }
+};
+
 // Fast 2^x for pitch maths (accurate to ~1e-4 relative, plenty for oscillators
 // driven per sample). Falls back to std::exp2 out of range.
 inline float exp2Fast(float x) {
@@ -114,6 +159,12 @@ inline float blockMean(const float* x, int n) {
   float s = 0;
   for (int i = 0; i < n; ++i) s += x[i];
   return n > 0 ? s / float(n) : 0.f;
+}
+
+// Continuous controls retain their original averaging window when a gate
+// modulation edge divides a DSP call into shorter spans.
+inline float blockInputMean(const ProcessArgs& a, int port) {
+  return blockMean(a.fullInput(port), a.fullFrames());
 }
 
 // One-pole coefficient (0..1, bigger = faster) for a time constant in seconds.

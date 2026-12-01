@@ -134,20 +134,31 @@ struct HypersawOsc final : ModuleDsp {
   rpdsp::Hypersaw osc;
   Edge gate;
   bool seeded = false;
-  void prepare(float sr) override { osc.prepare(sr); }
-  void reset() override { osc.reset(); }
+  void prepare(float sr) override {
+    osc.prepare(sr);
+    gate = {};
+  }
+  void reset() override {
+    osc.reset();
+    gate = {};
+  }
   void process(ProcessArgs& a) override {
     if (!seeded) {
       osc.reseed(laneSeed(a, 7));
       osc.trigger();
       seeded = true;
     }
-    if (gate.step(a.in[3][0]) > 0 && a.p[kTuneParams + 2] > 0.5f) osc.trigger();
-    osc.setDetune(std::clamp(a.p[kTuneParams] + blockMean(a.in[2], a.frames), 0.f, 1.f));
+    osc.setDetune(std::clamp(a.p[kTuneParams] + blockInputMean(a, 2), 0.f, 1.f));
     osc.setMix(a.p[kTuneParams + 1]);
-    // Hypersaw recomputes seven increments per setFreq, so pitch follows at block rate.
-    osc.setFreq(clampHz(hzFromVoct(tunedVoct(a, 0)), a.sampleRate));
-    for (int n = 0; n < a.frames; ++n) a.out[0][n] = osc.process();
+    // Keep block-rate input pitch/FM, but apply the current span's tuning.
+    // Hypersaw recomputes seven increments per setFreq.
+    const float voct = a.fullInput(0)[0] + a.p[0] + a.p[1] / 12.f + a.p[2] / 1200.f +
+                       a.fullInput(1)[0] * a.p[3];
+    osc.setFreq(clampHz(hzFromVoct(voct), a.sampleRate));
+    for (int n = 0; n < a.frames; ++n) {
+      if (gate.step(a.in[3][n]) > 0 && a.p[kTuneParams + 2] > 0.5f) osc.trigger();
+      a.out[0][n] = osc.process();
+    }
   }
 };
 
@@ -182,7 +193,7 @@ struct PdMorph final : ModuleDsp {
   void reset() override { st[0] = 0; }
   void process(ProcessArgs& a) override {
     const auto c = rpdsp::make_osc_pdmorph_coefficients(
-        std::clamp(a.p[kTuneParams] + blockMean(a.in[2], a.frames), 0.f, 1.f));
+        std::clamp(a.p[kTuneParams] + blockInputMean(a, 2), 0.f, 1.f));
     for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::osc_pdmorph(tunedInc(a, n), c, st);
   }
 };
@@ -282,7 +293,7 @@ struct Prism final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = 0; }
   void process(ProcessArgs& a) override {
-    const float focus = std::clamp(a.p[kTuneParams] + blockMean(a.in[2], a.frames), 0.f, 1.f);
+    const float focus = std::clamp(a.p[kTuneParams] + blockInputMean(a, 2), 0.f, 1.f);
     const auto c = rpdsp::make_osc_prism_coefficients(focus, a.p[kTuneParams + 1]);
     for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::osc_prism(tunedInc(a, n), c, st);
   }

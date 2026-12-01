@@ -117,6 +117,15 @@ struct ProcessArgs {
   const float* p = nullptr;            // effective (modulated) parameter values, natural units
   const LaneInfo* lane = nullptr;      // null for global modules
   const GlobalInfo* global = nullptr;
+  // Gate-driven parameters can split a block into spans. These retain the
+  // original control-rate window; ordinary standalone calls need not set them.
+  int blockFrames = 0;
+  int blockOffset = 0;
+  const float* blockIn[kMaxPorts] = {};
+  int fullFrames() const { return blockFrames > 0 ? blockFrames : frames; }
+  bool firstSpan() const { return blockOffset == 0; }
+  bool lastSpan() const { return blockOffset + frames == fullFrames(); }
+  const float* fullInput(int port) const { return blockIn[port] ? blockIn[port] : in[port]; }
 };
 
 class ModuleDsp {

@@ -45,7 +45,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
     build/alembic-render --preset "Glass Formants" -o glass.wav
 
 `alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSP code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
-
+<img width="1600" height="960" alt="image" src="https://github.com/user-attachments/assets/e9f8e590-8ac0-4d52-908f-5ef43accdf1f" />
 ## Playing it
 
 | View | Key | What's there |
@@ -60,7 +60,8 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 | Clip Player | F10 | Play, seek, record and save MIDI files |
 
 - **Patching:** click a module in the sidebar and it lands pre-wired. Drag from an output to an input. Right-click a cable to delete it. Audio runs left to right, control top to bottom.
-- **Modulation** starts in Play’s Sources column. Select a source and click a knob or channel fader to assign it, or drag to set the depth. Press Esc to finish. The rings on knobs and the marker beside a fader show modulation. Right-click either control to manage its sources.
+- **Modulation** starts in Play’s Sources column. Each source has its own colour and badge (VEL, AT, MW…). Point at one and lines run to everything it moves, including what it reaches through an attenuverter or slew. Point at a knob and lines run back to its sources. Click a source, then click a knob or channel fader to assign it, or drag to set the depth. Press Esc to finish.
+- **Scale and invert** with the small graph beside each destination: drag it up or down to scale, through zero or with ⇅ to invert. A rising line adds as the source rises, a falling line subtracts. On a knob, the ring shows one coloured segment per source and the badges underneath name them. Click a badge to edit that source's amount.
 - **Output mixer** shows one strip per stereo feed. Each strip has pan, mute, a vertical level fader, and L/R meters. A red clip light holds briefly after a peak reaches 0 dBFS. Click its row to clear it. Master at the right controls the summed audio and keeps its setting when you load a preset.
 - **On-screen keys:** click height sets velocity, vertical drag is pressure, sideways drag bends. `A W S E D F T G Y H U J K` plays an octave, `Z` and `X` shift it.
 - **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
