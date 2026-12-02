@@ -213,7 +213,6 @@ void FrontPanel::drawPresets(Rect r) {
   Rect labels = cutTop(list, 20.f, 2.f).inset(9.f, 0.f);
   cutRight(labels, 11.f);
   gfx.text(L"Inputs", cutRight(labels, 50.f), Font::Small, th::dim, HA::C);
-  gfx.text(L"Voices", cutRight(labels, 50.f), Font::Small, th::dim, HA::C);
   gfx.text(L"Preset", labels, Font::Small, th::dim);
 
   float listHeight = 0.f;
@@ -251,15 +250,12 @@ void FrontPanel::drawPresets(Rect r) {
       const bool selected = presetPreview_ == index;
       if (selected || hot) gfx.fillRound(row.inset(0.f, 1.f), 3.f, selected ? alpha(th::copper, 0.20f) : th::panelHi);
       const Patch& preset = bank.at(index).patch;
-      const auto parts = preset.partLayout();
-      int lanes = 0, inputs = 0;
-      for (const auto& part : parts) {
-        lanes += part.lanes;
+      int inputs = 0;
+      for (const auto& part : preset.partLayout()) {
         if (part.noteIn) ++inputs;
       }
       Rect fields = row.inset(9.f, 0.f);
       gfx.text(std::to_wstring(inputs), cutRight(fields, 50.f), Font::MonoSmall, th::dim, HA::C);
-      gfx.text(std::to_wstring(lanes), cutRight(fields, 50.f), Font::MonoSmall, th::dim, HA::C);
       gfx.text(widen(preset.name), fields, selected ? Font::Bold : Font::Normal, th::text);
     }
   }
