@@ -59,5 +59,6 @@ Everything so far. The first release will be 0.1.0, the version in
 - Most filtered factory presets, including every Pico2Seq voice, use the Moog
   ladder filter.
 - The Rhythm Sequencer's pitch controls are labelled Sample & Hold.
+- The preset catalog no longer has a Voices column.
 
 [Unreleased]: https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/commits/main
