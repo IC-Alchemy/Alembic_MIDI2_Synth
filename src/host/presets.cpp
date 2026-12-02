@@ -414,6 +414,8 @@ std::vector<Patch> factoryPatches() {
                   .knob(2, "Cutoff", 0.5f, {{"flt.cutoff", 0.4f}})
                   .out("voice", {})
                   .done());
+  // Dual presets go last so every earlier program number stays put.
+  presetdetail::addDualPresets(v);
   return v;
 }
 

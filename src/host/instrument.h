@@ -116,6 +116,11 @@ class Instrument : public ci::Delegate {
   uint32_t linkedDevice() const { return linkMuid_; }
   // Bumps whenever the setting changes, from either side.
   uint64_t intonationRevision() const { return intonationRevision_; }
+  // While linked, a patch with Launchpad settings (Patch::launchpad) sends them
+  // to the linked Launchpad when it loads, when the link is turned on and when
+  // a Launchpad appears. Members the device doesn't list are skipped. Bumps
+  // each time settings go out.
+  uint64_t launchpadPushes() const { return launchpadPushes_; }
 
   // Profiles (MIDI-CI and the UI share these).
   enum ProfileIndex : size_t { kProfileMpe = 0, kProfileMacroKnobs = 1, kProfileClock = 2, kProfileCount = 3 };
@@ -154,6 +159,7 @@ class Instrument : public ci::Delegate {
   void drainRecordedControllers();
   void applyIntonation(const intonation::Setting& s);
   void syncIntonation();
+  void syncLaunchpad();
 
   void toEngine(const Ump& p, uint32_t take = 0);
   void observe(const Ump& p) {
@@ -197,6 +203,10 @@ class Instrument : public ci::Delegate {
   intonation::Setting lastRemote_;
   bool pushPending_ = false;      // a local change to send
   bool pushOnLink_ = false;       // the link was just turned on: Alembic's setting wins
+  Json launchpad_;                // the loaded patch's Launchpad settings
+  bool launchpadPending_ = false; // send them to the linked device
+  uint32_t launchpadMuid_ = 0;    // the device they last went to
+  uint64_t launchpadPushes_ = 0;
 
   mutable std::mutex logMutex_;
   std::deque<ci::LogEntry> log_;

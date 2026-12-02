@@ -83,6 +83,7 @@ add_library(alembic_core STATIC
   src/host/patch_autolayout.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
+  src/host/presets_dual.cpp
   src/host/presets_multi.cpp
   src/host/presets_pico2seq.cpp
   src/host/presets_pressure.cpp
@@ -176,6 +177,12 @@ if(ALEMBIC_BUILD_TESTS)
       # Firmware with intonation: its tuning maths, checked against Alembic's.
       target_sources(lp_ci_firmware PRIVATE "${_lp}/src/scales/tuning.c" "${_lp}/src/scales/tuning_data.c")
       target_compile_definitions(lp_ci_firmware PUBLIC LP_HAS_TUNING=1)
+    endif()
+    file(READ "${_lp}/src/instrument/settings.h" _lp_settings)
+    string(FIND "${_lp_settings}" "upper_pressure_threshold" _lp_sides)
+    if(NOT _lp_sides EQUAL -1)
+      # Firmware with per-side play options: dual presets set both halves.
+      target_compile_definitions(lp_ci_firmware PUBLIC LP_HAS_SIDES=1)
     endif()
     target_include_directories(lp_ci_firmware PUBLIC "${_lp}/include" "${_lp}/src" tests/interop)
     target_compile_definitions(lp_ci_firmware PUBLIC HOST_TEST)

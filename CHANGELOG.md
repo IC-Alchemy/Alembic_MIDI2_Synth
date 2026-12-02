@@ -11,6 +11,15 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
+- 24 Dual presets (108 to 131) for a split Launchpad: a pressure pad on
+  channel 1 that stays silent under light pressure and blooms into reverb
+  and echo, and a velocity lead through the Moog ladder on channel 2 whose
+  aftertouch adds vibrato. Earlier program numbers are unchanged.
+- Patches can carry Launchpad settings (`launchpad` in the patch JSON). With
+  Link to Launchpad on, loading such a patch sends them to the linked
+  Launchpad over MIDI-CI in small partial Sets, skipping members the device
+  doesn't list. The Dual presets use this to set the split, both channels and
+  each half's velocity and aftertouch.
 - Monitor page (F3), ported from MIDI2Sound: the last 20,000 incoming UMP
   packets with time, source, type, group, channel, decoded fields and raw
   words; category filters, pause, clear and auto-scroll. Live state shows

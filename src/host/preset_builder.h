@@ -114,11 +114,27 @@ class B {
   std::vector<Centre> centred_;
 };
 
+// Shared by the multipart groups (presets_multi.cpp).
+// Renames module `from` to `to` everywhere, first moving aside a module already called `to`.
+void renameModule(Patch& p, std::string from, const std::string& to);
+// The first module of `type` in part `role`, or null.
+const PatchModule* partModule(const Patch& p, const char* type, const char* role);
+
+// Shared by the pressure groups (presets_pressure.cpp). A pad whose voice is
+// silent until a note's pressure passes a quarter, then opens with it: Note In
+// press -> util.cv "pressure" (0 below 25%, 0..1 above) -> util.vca "amp",
+// `source` -> amp -> io.voice "voice", with an ADSR "env" on the voice level.
+B pressurePad(const char* name, const char* source, float attack, float release,
+              float level, float spread, bool squared = false);
+// The strongest held note's pressure opens the shared "delay": more feedback and wet level.
+B& pressureEcho(B& b, float feedbackDepth, float wetDepth);
+
 // The preset groups, appended in this order after the original presets.
 void addPico2SeqPresets(std::vector<Patch>& v);
 void addLibraryPresets(std::vector<Patch>& v);
 void addMultiPresets(std::vector<Patch>& v);
 void addPressurePresets(std::vector<Patch>& v);
 void addFutureBassPresets(std::vector<Patch>& v);
+void addDualPresets(std::vector<Patch>& v);
 
 }  // namespace alembic::presetdetail
