@@ -67,9 +67,14 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
-On the Launchpad page, set aftertouch to instant, then try presets 091 to 098. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.
+The default list holds 54 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy. The keys rotate through Mixolydian, Dorian and Lydian Dominant.
 
-Presets 108 to 131 (the Dual group) split the Launchpad in two. The lower half plays a pressure pad on channel 1 with instant aftertouch: it stays silent under light pressure and blooms into reverb and echo as you press harder. The upper half plays a velocity lead through the Moog ladder on channel 2, with the hard velocity curve and standard aftertouch for vibrato. With **Link to Launchpad** on, loading one of these presets sends the split, both channels and each half's velocity and aftertouch settings to the Launchpad. Turning the link on sends them again. Firmware without per-side settings gets only the members it lists.
+- **001 to 024, Dual:** the Launchpad splits in two. The lower half plays a pressure pad on channel 1 with instant aftertouch: it stays silent under light pressure and blooms into reverb and echo as you press harder. The upper half plays a plucked Karplus-Strong lead through the Moog ladder on channel 2. Each lead answers velocity in its own way (pick hardness, pick position, sympathetic strings, body, stiffness, a second string, drive or tone), using the Two-stage velocity mode and the Hard curve. Firmware without per-side settings gets only the members it lists.
+- **025 to 032, Mono Leads:** classic monophonic leads, three band-limited oscillators into the Moog ladder, with glide.
+- **033 to 040, Keys & Poly:** dry, playable keyboard and poly-synth sounds.
+- **041 to 054, Pressure Pads and Pads:** start with a light chord and lean into one pad at a time.
+
+The older factory presets are archived, not deleted. **Show archived** on the Presets page lists them after the default ones, and the setting is saved.
 
 `Alembic.exe --no-audio --no-midi` runs the editor on its own. `--screenshot ui.png --page presets` captures the Presets page. `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
 

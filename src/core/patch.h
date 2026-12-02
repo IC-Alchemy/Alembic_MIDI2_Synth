@@ -96,6 +96,12 @@ struct Patch {
   // resource name to members, e.g. {"X-PlayOptions": {"pressureThreshold": "instant"}}.
   // Null when the patch leaves the device alone.
   Json launchpad;
+  // The key the patch is played in: a tonic (0..11, semitones above C) and a
+  // scale index (core/intonation.h, numbered as the Launchpad firmware numbers
+  // them). Loading the patch sets Alembic's intonation to it, which a linked
+  // Launchpad follows. -1: the patch leaves the key alone.
+  int keyTonic = -1;
+  int keyScale = -1;
 
   // Number of voice lanes the engine runs for this patch.
   int lanes() const;

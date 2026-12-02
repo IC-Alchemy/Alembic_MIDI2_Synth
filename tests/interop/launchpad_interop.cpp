@@ -198,7 +198,8 @@ int main() {
   // Alembic -> Launchpad: a tuning with a scale only it offers, in one Set.
   inst.setIntonation(ito::Setting{1, 2, 4420, 33});  // 24-EDO, tonic D, 442.0 Hz, Maqam Bayati
   pump();
-  EXPECT(lp.tuning == 1 && lp.root == 2 && lp.a4_tenths == 4420 && lp.scale == 33);
+  EXPECT(lp.tuning == 1 && lp.root == 2 && lp.a4_tenths == 4420);
+  EXPECT(std::string(SCALES[lp.scale].name) == ito::scale(33).name);  // scales match by name
   EXPECT(devs.view(muid)->status.empty());
   EXPECT(inst.intonation().scale == 33);
   // In 24-EDO the tonic D is degree 4 above 60, so note 64 plays D and 65 a quarter tone above.
@@ -226,42 +227,86 @@ int main() {
   EXPECT(inst.linkState() == alembic::Instrument::Link::Linked);
 #endif
 
-  // A dual preset sets up the split and each half's play options as it loads.
+  // A dual preset sets up the split, each half's play options and its key as it loads.
   {
-    int dual = -1;
-    for (int i = 0; i < inst.presets().size(); ++i)
-      if (inst.presets().at(i).patch.name == "Northern Arc") dual = i;
-    EXPECT(dual >= 0);
+    const int dual = inst.presets().find("Northern Arc");
+    const int lead = inst.presets().find("Copper Ladder");
+    EXPECT(dual >= 0 && lead >= 0);
+    const alembic::Patch& dualPatch = inst.presets().at(dual).patch;
+    EXPECT(dualPatch.keyScale >= 0);
     lp.split_mode = SPLIT_OFF;
     lp.channel = 4;
     lp.pressure_threshold = THRESH_HIGH;
+    lp.root = uint8_t((dualPatch.keyTonic + 5) % 12);
     const uint64_t pushes = inst.launchpadPushes();
     inst.loadProgram(dual);
     pump();
     EXPECT(inst.launchpadPushes() == pushes + 1);
     EXPECT(devs.view(muid)->status.empty());
+    EXPECT(lp.root == dualPatch.keyTonic);
+#ifdef LP_HAS_TUNING
+    EXPECT(std::string(SCALES[lp.scale].name) == alembic::intonation::scale(dualPatch.keyScale).name);
+#endif
+    EXPECT(inst.intonation().tonic == dualPatch.keyTonic && inst.intonation().scale == dualPatch.keyScale);
 #ifdef LP_HAS_SIDES
     EXPECT(lp.split_mode == SPLIT_X && lp.channel == 0 && lp.upper_channel == 1);
     EXPECT(lp.velocity_mode == VEL_PEAK_WINDOW && lp.velocity_curve == CURVE_LINEAR);
     EXPECT(lp.pressure_mode == PRESS_POLY && lp.pressure_threshold == THRESH_INSTANT);
-    EXPECT(lp.pressure_smoothing == SMOOTH_LIGHT && lp.pressure_response == PRESP_LINEAR);
-    EXPECT(lp.upper_velocity_mode == VEL_PEAK_WINDOW && lp.upper_velocity_curve == CURVE_HARD);
+    EXPECT(lp.pressure_smoothing == SMOOTH_HEAVY && lp.pressure_response == PRESP_HEAVY);
+    EXPECT(lp.upper_velocity_mode == VEL_TWO_STAGE && lp.upper_velocity_curve == CURVE_HARD);
     EXPECT(lp.upper_pressure_mode == PRESS_POLY && lp.upper_pressure_threshold == THRESH_MED);
-    EXPECT(lp.upper_pressure_smoothing == SMOOTH_LIGHT && lp.upper_pressure_response == PRESP_LINEAR);
+    EXPECT(lp.upper_pressure_smoothing == SMOOTH_HEAVY && lp.upper_pressure_response == PRESP_HEAVY);
 #endif
-    // Unlinked, a dual preset leaves the device alone.
+    // A single-part preset turns the split off and plays two-stage, hard, heavy.
+    const alembic::Patch& leadPatch = inst.presets().at(lead).patch;
+    inst.loadProgram(lead);
+    pump();
+    EXPECT(devs.view(muid)->status.empty());
+    EXPECT(lp.root == leadPatch.keyTonic);
+#ifdef LP_HAS_TUNING
+    EXPECT(std::string(SCALES[lp.scale].name) == alembic::intonation::scale(leadPatch.keyScale).name);
+    // A key in a scale the Launchpad doesn't have (Lydian Dominant, in firmware
+    // without it): the root still goes, the Launchpad keeps its scale, and
+    // Alembic keeps playing the preset's.
+    {
+      int lydian = -1;
+      for (int i = 0; i < inst.presets().size() && lydian < 0; ++i)
+        if (inst.presets().at(i).patch.keyScale == 26) lydian = i;
+      EXPECT(lydian >= 0);
+      const alembic::Patch& lyd = inst.presets().at(lydian).patch;
+      bool deviceHasIt = false;
+      for (int i = 0; i < SCALE_COUNT; ++i) deviceHasIt = deviceHasIt || std::string(SCALES[i].name) == "Lydian Dominant";
+      const int scaleBefore = lp.scale;
+      inst.loadProgram(lydian);
+      pump();
+      pump();
+      EXPECT(lp.root == lyd.keyTonic);
+      EXPECT(inst.intonation().scale == 26 && inst.intonation().tonic == lyd.keyTonic);
+      if (deviceHasIt) EXPECT(std::string(SCALES[lp.scale].name) == "Lydian Dominant");
+      else EXPECT(lp.scale == scaleBefore);
+      EXPECT(devs.view(muid)->status.empty());
+      inst.loadProgram(lead);
+      pump();
+    }
+#endif
+    EXPECT(lp.split_mode == SPLIT_OFF && lp.channel == 0);
+    EXPECT(lp.velocity_mode == VEL_TWO_STAGE && lp.velocity_curve == CURVE_HARD);
+    EXPECT(lp.pressure_smoothing == SMOOTH_HEAVY && lp.pressure_response == PRESP_HEAVY);
+    // Unlinked, a preset leaves the device alone.
     inst.setIntonationLink(false);
     pump();
     lp.pressure_threshold = THRESH_LOW;
     inst.loadProgram(dual);
     pump();
     EXPECT(lp.pressure_threshold == THRESH_LOW);
-    // Linking again sends the loaded preset's settings.
+    // Linking again sends the loaded preset's settings and key.
+    lp.root = uint8_t((dualPatch.keyTonic + 5) % 12);
     inst.setIntonationLink(true);
     pump();
 #ifdef LP_HAS_SIDES
     EXPECT(lp.pressure_threshold == THRESH_INSTANT);
 #endif
+    EXPECT(lp.root == dualPatch.keyTonic);
     EXPECT(devs.view(muid)->status.empty());
   }
 

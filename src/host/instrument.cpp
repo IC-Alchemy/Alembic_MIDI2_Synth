@@ -83,6 +83,26 @@ int macroIndexOf(const std::string& key) {
 
 }  // namespace
 
+namespace {
+// The Launchpad numbers its scales in its own list (X-ScaleList), which can
+// differ from Alembic's: they are matched by name. Firmware that sends no list
+// shares Alembic's numbering. -1: the other side has no scale of that name.
+int scaleToDevice(const RemoteView& v, int scale) {
+  if (v.scaleNames.empty()) return scale;
+  const std::string name = intonation::scale(scale).name;
+  for (size_t i = 0; i < v.scaleNames.size(); ++i)
+    if (v.scaleNames[i] == name) return int(i);
+  return -1;
+}
+int scaleFromDevice(const RemoteView& v, int index) {
+  if (v.scaleNames.empty()) return index;
+  if (index < 0 || size_t(index) >= v.scaleNames.size()) return -1;
+  for (int i = 0; i < intonation::kScaleCount; ++i)
+    if (v.scaleNames[size_t(index)] == intonation::scale(i).name) return i;
+  return -1;
+}
+}  // namespace
+
 Instrument::Instrument(ci::Identity identity, uint32_t muid)
     : identity_(std::move(identity)), clock_([] {
         return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -121,6 +141,15 @@ void Instrument::prepare(float sampleRate, int maxFrames) {
   engine_.prepare(sampleRate, maxFrames);
   for (size_t i = 0; i < kProfileCount; ++i) applyProfile(i, profileState_[i]);
   if (program_ < 0 && presets_.size() > 0) loadProgram(0);
+}
+
+void Instrument::setShowArchivedPresets(bool on) {
+  if (on == presets_.showArchived()) return;
+  const std::string name = program_ >= 0 && program_ < presets_.size() ? presets_.at(program_).patch.name : "";
+  presets_.setShowArchived(on);
+  program_ = name.empty() ? -1 : presets_.find(name);
+  channelDirty_ = true;
+  notifyChanges(true);
 }
 
 void Instrument::setCiSend(CiSendFn fn) { ciSend_ = std::move(fn); }
@@ -256,6 +285,19 @@ void Instrument::setIntonation(const intonation::Setting& s) {
   const intonation::Setting before = intonation_;
   applyIntonation(s);
   if (intonation_ != before) pushPending_ = true;
+  rememberKey();
+}
+
+void Instrument::rememberKey() {
+  // A key set here (by a patch or by hand) replaces the patch's key in the
+  // Launchpad settings, so sending them again never undoes it. A key taken
+  // from the Launchpad doesn't come through here.
+  if (!launchpad_.has(RemoteDevices::kScale)) return;
+  Json scale = Json::object();
+  scale.set("tuning", Json(intonation_.tuningId));
+  scale.set("root", Json(intonation_.tonic));
+  scale.set("scale", Json(intonation_.scale));
+  launchpad_.set(RemoteDevices::kScale, std::move(scale));
 }
 
 void Instrument::setIntonationLink(bool on) {
@@ -286,7 +328,9 @@ void Instrument::syncIntonation() {
     remote.tuningId = v->scale["tuning"].asInt(0);
     remote.tonic = v->scale["root"].asInt(0);
     remote.a4Tenths = v->scale["a4Tenths"].asInt(intonation::kA4Default);
-    remote.scale = v->scale["scale"].asInt(0);
+    // A scale Alembic doesn't have leaves Alembic's own in place.
+    const int remoteScale = scaleFromDevice(*v, v->scale["scale"].asInt(0));
+    remote.scale = remoteScale >= 0 ? remoteScale : intonation_.scale;
     const bool fresh = !haveRemote_ || v->muid != linkMuid_;
     linkState_ = Link::Linked;
     linkMuid_ = v->muid;
@@ -295,11 +339,16 @@ void Instrument::syncIntonation() {
       m.set("tuning", Json(intonation_.tuningId));
       m.set("root", Json(intonation_.tonic));
       m.set("a4Tenths", Json(intonation_.a4Tenths));
-      m.set("scale", Json(intonation_.scale));
+      // A scale the Launchpad doesn't have: it keeps its own.
+      const int deviceScale = scaleToDevice(*v, intonation_.scale);
+      if (deviceScale >= 0) m.set("scale", Json(deviceScale));
       // The cached copy shows the new values at once, so the next pass sees
       // them as the device's and doesn't adopt anything.
       devices_->changeMembers(v->muid, RemoteDevices::kScale, m);
       lastRemote_ = intonation_;
+      // With its scale left alone, the Launchpad reports the one it had: that
+      // is no change to adopt.
+      if (deviceScale < 0) lastRemote_.scale = remote.scale;
     };
     if (fresh) {
       haveRemote_ = true;
@@ -329,11 +378,11 @@ void Instrument::syncLaunchpad() {
   launchpadPending_ = false;
   launchpadMuid_ = v->muid;
   // The surface first, so the split and its channels exist before the
-  // per-side play options. Older firmware takes Set bodies up to 256 bytes,
-  // so the members go in small batches.
+  // per-side play options; the key between them. Older firmware takes Set
+  // bodies up to 256 bytes, so the members go in small batches.
   constexpr size_t kBatch = 180;
   bool sent = false;
-  for (const char* resource : {"X-SurfaceSettings", RemoteDevices::kPlay}) {
+  for (const char* resource : {"X-SurfaceSettings", RemoteDevices::kScale, RemoteDevices::kPlay}) {
     const RemoteResource* rr = v->resource(resource);
     if (!rr || !rr->canSetPartial) continue;
     const Json& props = rr->schema["properties"];
@@ -345,6 +394,13 @@ void Instrument::syncLaunchpad() {
     };
     for (const auto& kv : launchpad_[resource].members()) {
       if (!props.has(kv.first)) continue;  // older firmware: no such member
+      if (resource == std::string(RemoteDevices::kScale) && kv.first == "scale") {
+        // In the Launchpad's own numbering; a scale it doesn't have is left as it is.
+        const int deviceScale = scaleToDevice(*v, kv.second.asInt(0));
+        if (deviceScale >= 0) batch.set(kv.first, Json(deviceScale));
+        if (batch.dump().size() > kBatch) flush();
+        continue;
+      }
       const auto names = v->enumOf(resource, kv.first);
       if (!names.empty() && std::find(names.begin(), names.end(), kv.second.asString("")) == names.end()) continue;
       batch.set(kv.first, kv.second);
@@ -403,7 +459,24 @@ void Instrument::loadPatch(const Patch& p) { load(p, -1); }
 
 void Instrument::load(const Patch& p, int program) {
   engine_.loadPatch(p);
+  if (p.keyScale >= 0) {
+    // The patch's key. A tuning that doesn't offer its scale gives way to
+    // 12-EDO, so the scale always arrives. A linked Launchpad follows.
+    intonation::Setting key = intonation_;
+    if (!intonation::offers(key.tuningId, p.keyScale)) key.tuningId = intonation::Setting{}.tuningId;
+    key.tonic = std::clamp(p.keyTonic, 0, 11);
+    key.scale = p.keyScale;
+    setIntonation(key);
+  }
   launchpad_ = p.launchpad;
+  if (p.keyScale >= 0) {
+    // The key travels with the patch's Launchpad settings too, so it is sent
+    // again whenever they are: when the link turns on or a Launchpad appears
+    // (the patch's key wins over the one the Launchpad had).
+    if (!launchpad_.isObject()) launchpad_ = Json::object();
+    launchpad_.set(RemoteDevices::kScale, Json::object());
+    rememberKey();
+  }
   launchpadPending_ = launchpad_.isObject();
   syncLaunchpad();
   program_ = program;

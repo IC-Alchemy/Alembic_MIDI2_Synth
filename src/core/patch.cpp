@@ -827,6 +827,12 @@ Json Patch::toJson() const {
   }
   j.set("mods", std::move(rs));
   if (launchpad.isObject()) j.set("launchpad", launchpad);
+  if (keyScale >= 0) {
+    Json key = Json::object();
+    key.set("tonic", keyTonic);
+    key.set("scale", keyScale);
+    j.set("key", std::move(key));
+  }
   return j;
 }
 
@@ -871,6 +877,13 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
   for (const auto& r : j["mods"].items())
     p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
   if (j["launchpad"].isObject()) p.launchpad = j["launchpad"];
+  if (j["key"].isObject()) {
+    const int scale = j["key"]["scale"].asInt(-1);
+    if (scale >= 0) {
+      p.keyScale = scale;
+      p.keyTonic = std::clamp(j["key"]["tonic"].asInt(0), 0, 11);
+    }
+  }
   auto dropped = p.sanitize();
   if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
   const int version = j["version"].asInt(1);

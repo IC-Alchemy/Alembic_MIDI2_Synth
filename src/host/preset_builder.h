@@ -129,12 +129,26 @@ B pressurePad(const char* name, const char* source, float attack, float release,
 // The strongest held note's pressure opens the shared "delay": more feedback and wet level.
 B& pressureEcho(B& b, float feedbackDepth, float wetDepth);
 
-// The preset groups, appended in this order after the original presets.
+// The original preset groups (all archived except the pressure pads), in
+// their old program order after the first presets in presets.cpp.
 void addPico2SeqPresets(std::vector<Patch>& v);
 void addLibraryPresets(std::vector<Patch>& v);
 void addMultiPresets(std::vector<Patch>& v);
 void addPressurePresets(std::vector<Patch>& v);
 void addFutureBassPresets(std::vector<Patch>& v);
+
+// The default list, in this order: the Dual presets (presets_dual.cpp), the
+// Moog mono leads and the dry keys and poly synths (presets_default.cpp),
+// then the pads.
 void addDualPresets(std::vector<Patch>& v);
+void addMonoLeadPresets(std::vector<Patch>& v);
+void addKeysPresets(std::vector<Patch>& v);
+// Gives every preset in the default list its key (cycling through
+// kDefaultScales) and its Launchpad settings: heavy pressure smoothing and
+// response everywhere, two-stage velocity with the hard curve on everything
+// but the pads, and the split turned off on the single-part presets.
+void finishDefaultList(std::vector<Patch>& v);
+// True for the categories the default list treats as pads.
+bool isPadCategory(const std::string& category);
 
 }  // namespace alembic::presetdetail

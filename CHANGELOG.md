@@ -11,10 +11,26 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
-- 24 Dual presets (108 to 131) for a split Launchpad: a pressure pad on
-  channel 1 that stays silent under light pressure and blooms into reverb
-  and echo, and a velocity lead through the Moog ladder on channel 2 whose
-  aftertouch adds vibrato. Earlier program numbers are unchanged.
+- 24 Dual presets for a split Launchpad: a pressure pad on channel 1 that
+  stays silent under light pressure and blooms into reverb and echo, and a
+  plucked Karplus-Strong lead through the Moog ladder on channel 2. Each
+  lead answers velocity in its own way.
+- 8 Mono Leads (three band-limited oscillators into the Moog ladder) and 8
+  dry Keys & Poly presets.
+- Presets can carry a key (`key` in the patch JSON: tonic and scale).
+  Loading one sets the intonation, and the linked Launchpad gets it.
+- Show archived on the Presets page, saved in `settings.json`.
+
+### Changed
+- The default preset list is now the 24 Duals, the Mono Leads, Keys & Poly
+  and the pads (54 presets). The other factory presets are archived and
+  listed only with Show archived, so program numbers changed.
+- Every default preset sets heavy aftertouch smoothing and response on the
+  Launchpad, and a key rotating through Mixolydian, Dorian and Lydian
+  Dominant. Non-pad sounds use Two-stage velocity with the Hard curve.
+- The Dual presets have no noise sources, and less reverb and delay.
+- Scales sent to or read from the Launchpad are matched by name, since the
+  firmware's scale list no longer lines up with Alembic's by number.
 - Patches can carry Launchpad settings (`launchpad` in the patch JSON). With
   Link to Launchpad on, loading such a patch sends them to the linked
   Launchpad over MIDI-CI in small partial Sets, skipping members the device
