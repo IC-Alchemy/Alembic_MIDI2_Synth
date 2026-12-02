@@ -3,7 +3,7 @@
 [![CI](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml/badge.svg)](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https://github.com/IC-Alchemy/rpdsp) block is a module you can patch, 70 in all.
+A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https://github.com/IC-Alchemy/rpdsp) block is a module you can patch, 72 in all.
 
 - Per-note MIDI 2.0. Pitch bend, pressure, timbre and per-note controllers go straight to their voice. MIDI 1.0 and MPE are up-converted to the same model.
 - MIDI-CI in both directions. Another device can read and edit your patch, and Alembic can edit the devices it finds.
@@ -51,9 +51,10 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 | View | Key | What's there |
 |---|---|---|
 | Play | F2 | Expression and modulation sources, sound, effects and the output mixer |
+| Sequencer | F4 | Each part's polymetric step sequencer and arpeggiator |
 | Presets | F11 | Grouped catalog, sound and voice previews, per-part MIDI routing |
 | Intonation | F6 | Tuning, tonic, A4 from 415 to 466 Hz, scales, Launchpad link |
-| Launchpad | F7 | Scale and pad settings for the Launchpad firmware |
+| Launchpad | F7 | Scale, split and pad settings for the Launchpad firmware; both halves when split |
 | MIDI-CI | F8 | Responder state, discovered devices, message log |
 | Monitor | F3 | Every incoming MIDI 1.0 / 2.0 packet decoded and filterable, plus live voices, controllers and the output scope. REC logs every packet to CSV in `%APPDATA%\Alembic\Logs`; EXPORT saves what the list shows |
 | Patch | F9 | Modules and cables |
@@ -65,6 +66,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Output mixer** shows one strip per stereo feed. Each strip has pan, mute, a vertical level fader, and L/R meters. A red clip light holds briefly after a peak reaches 0 dBFS. Click its row to clear it. Master at the right controls the summed audio and keeps its setting when you load a preset.
 - **On-screen keys:** click height sets velocity, vertical drag is pressure, sideways drag bends. `A W S E D F T G Y H U J K` plays an octave, `Z` and `X` shift it.
 - **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
+- **Sequencer** gives each part Pico2Seq's polymetric step sequencer. Gate, Note, Velocity, Octave, Filter and Mod A-D are lanes, and each loops on its own length, start and divide: give the Filter lane 7 steps against a 16-step melody and the tone shifts on every pass. Notes are scale degrees of the intonation's scale. **Keys** decides what the part's keys do: Play them as usual, Transpose the sequence, or Trigger it from its first step while a key is held. **Arpeggiator** mode takes the keys instead and plays them Up, Down, Converge, Thumb Up and the other Pico2Seq patterns across 1-4 octaves, on a Euclidean rhythm with accent, chance and ratchets; the Velocity, Octave, Filter and Mod lanes keep stepping under it. The Filter lane and Mod A-D reach the sound through the Step Lanes module: **Route Filter lane to filters** wires the filter, and Mod A-D show up under Sources on the Play page. Try presets 132 to 134.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
 On the Launchpad page, set aftertouch to instant, then try presets 091 to 098. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.

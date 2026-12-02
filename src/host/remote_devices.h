@@ -3,9 +3,10 @@
 // MIDI-CI pages show and edit.
 //
 // For each device that answers Discovery with Property Exchange, Alembic reads
-// its ResourceList. A device that offers X-ScaleSettings / X-PlayOptions (the
-// Launchpad Pro MIDI 2.0 firmware) gets those read, subscribed to and kept
-// current, plus X-ScaleList for the scale names and, on firmware with
+// its ResourceList. A device that offers X-ScaleSettings / X-PlayOptions /
+// X-SurfaceSettings (the Launchpad Pro MIDI 2.0 firmware; the surface holds the
+// split and the second half's palette and channel) gets those read, subscribed
+// to and kept current, plus X-ScaleList for the scale names and, on firmware with
 // intonation, X-TuningList for the tuning library. Changes from the UI are sent
 // as a Set of the whole resource (the cached copy with the one member
 // changed) and shown at once; a refused Set re-reads the resource so the
@@ -45,6 +46,7 @@ struct RemoteView {
   std::vector<RemoteResource> resources;
   Json scale;  // X-ScaleSettings (object) once read
   Json play;   // X-PlayOptions (object) once read
+  Json surface;  // X-SurfaceSettings (object) once read: palette, splitMode, upperPalette, upperChannel
   std::vector<std::string> scaleNames;
   Json tuningList;  // X-TuningList (array) once read, from firmware with intonation
   std::map<std::string, std::string> lastBody;  // last body seen per resource (the browser)
@@ -60,6 +62,7 @@ class RemoteDevices {
  public:
   static constexpr const char* kScale = "X-ScaleSettings";
   static constexpr const char* kPlay = "X-PlayOptions";
+  static constexpr const char* kSurface = "X-SurfaceSettings";
   static constexpr const char* kScaleList = "X-ScaleList";
   static constexpr const char* kTuningList = "X-TuningList";
 
@@ -75,7 +78,7 @@ class RemoteDevices {
   // First device that offers X-ScaleSettings, or null.
   const RemoteView* firstLaunchpad() const;
 
-  // Sets one member of X-ScaleSettings / X-PlayOptions (or any settable object resource).
+  // Sets one member of X-ScaleSettings / X-PlayOptions / X-SurfaceSettings (or any settable object resource).
   bool change(uint32_t muid, const std::string& resource, const std::string& member, const Json& value);
   // Sets several members in one Set (an object of member: value), e.g. a
   // tuning together with a scale the new tuning offers.

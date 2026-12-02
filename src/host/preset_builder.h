@@ -46,6 +46,11 @@ class B {
     p_.mods.push_back(ModRoute{ref(from), ref(to), depth});
     return *this;
   }
+  // The part's step sequencer or arpeggiator (by its Note In's id).
+  B& sequencer(const char* noteIn, const seq::Settings& s) {
+    p_.sequencers[noteIn] = s;
+    return *this;
+  }
   B& macro(int i, float value, const char* name) {
     p_.macros[size_t(i)] = value;
     p_.macroNames[size_t(i)] = name;
@@ -136,5 +141,6 @@ void addMultiPresets(std::vector<Patch>& v);
 void addPressurePresets(std::vector<Patch>& v);
 void addFutureBassPresets(std::vector<Patch>& v);
 void addDualPresets(std::vector<Patch>& v);
+void addSequencerPresets(std::vector<Patch>& v);
 
 }  // namespace alembic::presetdetail
