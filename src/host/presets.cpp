@@ -416,6 +416,8 @@ std::vector<Patch> factoryPatches() {
                   .done());
   // Dual presets go last so every earlier program number stays put.
   presetdetail::addDualPresets(v);
+  // Sequencer presets after them, for the same reason.
+  presetdetail::addSequencerPresets(v);
   return v;
 }
 

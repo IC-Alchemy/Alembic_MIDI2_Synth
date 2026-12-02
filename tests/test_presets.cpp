@@ -275,7 +275,7 @@ TEST(multi_presets_have_the_expected_parts_and_mixer_channels) {
       {"Strange Attractors", {"garden", "symbiote", "double", "orrery", "prism", "storm", "spectral", "morph"}},
   };
   const auto presets = factoryPatches();
-  CHECK(presets.size() == 131);
+  CHECK(presets.size() == 134);
   if (presets.size() < 90) return;
   const auto& note = *findModule("io.note");
   const auto& mixer = *findModule("io.final");
@@ -459,5 +459,29 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
   CHECK(duals == 24);
   // Only patches with Launchpad settings write them.
   CHECK(!presets.front().toJson().has("launchpad"));
-  CHECK(presets.back().toJson()["launchpad"]["X-PlayOptions"].isObject());
+  const auto lastDual = std::find_if(presets.rbegin(), presets.rend(), [](const Patch& p) { return p.category == kDual; });
+  CHECK(lastDual != presets.rend() && lastDual->toJson()["launchpad"]["X-PlayOptions"].isObject());
+}
+
+TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
+  const auto presets = factoryPatches();
+  int count = 0;
+  for (size_t index = 0; index < presets.size(); ++index) {
+    const auto& patch = presets[index];
+    if (patch.category != "Sequencer") continue;
+    ++count;
+    CHECK_MSG(index >= 131, "%s moved an earlier program number", patch.name.c_str());
+    const auto ids = patch.noteIns();
+    CHECK(ids.size() == 1 && patch.sequencers.count(ids.front()) == 1);
+    if (ids.empty() || !patch.sequencers.count(ids.front())) continue;
+    CHECK(patch.sequencers.at(ids.front()).mode != seq::Mode::Off);
+    // The Filter lane reaches a cutoff through Step Lanes.
+    bool filterRouted = false;
+    for (const auto& r : patch.mods) {
+      const auto* from = patch.find(r.from.module);
+      filterRouted = filterRouted || (from && from->type == "seq.lanes" && r.from.port == "filter" && r.to.port == "cutoff");
+    }
+    CHECK_MSG(filterRouted, "%s: Filter lane not routed to a cutoff", patch.name.c_str());
+  }
+  CHECK(count == 3);
 }

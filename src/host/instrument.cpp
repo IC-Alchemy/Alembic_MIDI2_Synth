@@ -113,6 +113,7 @@ Instrument::Instrument(ci::Identity identity, uint32_t muid)
     while (log_.size() > kLogLimit) log_.pop_front();
   });
   ci_->setInitiator(&devices_->initiator());
+  engine_.setSequencerScale(seq::scaleMap(intonation_));
 }
 
 Instrument::~Instrument() = default;
@@ -250,6 +251,7 @@ void Instrument::applyIntonation(const intonation::Setting& s) {
   std::array<float, 128> table;
   intonation::fillTable(intonation_, table);
   engine_.setNoteTable(table);
+  engine_.setSequencerScale(seq::scaleMap(intonation_));
 }
 
 void Instrument::setIntonation(const intonation::Setting& s) {

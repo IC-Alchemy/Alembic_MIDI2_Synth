@@ -83,6 +83,9 @@ struct LaneInfo {
   float random = 0;            // -1..1 fixed per note
   int note = 60;
   uint32_t noteSerial = 0;
+  // The step sequencer's values for this note: Filter (0.5 = none), Mod A..D.
+  // Neutral unless the part's sequencer or arpeggiator started the note.
+  std::array<float, 5> seq{0.5f, 0, 0, 0, 0};
   // Per-sample smoothed streams for this block (written by the engine).
   const float* pitchBlock = nullptr;
   const float* pressureBlock = nullptr;
@@ -106,6 +109,8 @@ struct GlobalInfo {
   const float* anyGateBlock = nullptr;    // 1 while any voice is gated
   float lastVelocity = 0;
   float maxPressure = 0;                  // highest per-note pressure among gated voices
+  // The part's step sequencer lanes as they step (Filter, Mod A..D), neutral when it is off.
+  std::array<float, 5> seqLive{0.5f, 0, 0, 0, 0};
 };
 
 struct ProcessArgs {
