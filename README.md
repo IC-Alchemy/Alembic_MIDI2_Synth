@@ -69,6 +69,8 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 
 On the Launchpad page, set aftertouch to instant, then try presets 091 to 098. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.
 
+Presets 108 to 131 (the Dual group) split the Launchpad in two. The lower half plays a pressure pad on channel 1 with instant aftertouch: it stays silent under light pressure and blooms into reverb and echo as you press harder. The upper half plays a velocity lead through the Moog ladder on channel 2, with the hard velocity curve and standard aftertouch for vibrato. With **Link to Launchpad** on, loading one of these presets sends the split, both channels and each half's velocity and aftertouch settings to the Launchpad. Turning the link on sends them again. Firmware without per-side settings gets only the members it lists.
+
 `Alembic.exe --no-audio --no-midi` runs the editor on its own. `--screenshot ui.png --page presets` captures the Presets page. `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
 
 ## More detail

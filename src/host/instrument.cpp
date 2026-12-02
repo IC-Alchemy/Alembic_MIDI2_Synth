@@ -225,6 +225,7 @@ void Instrument::tick() {
   for (const auto& m : work) ci_->receive(m.source, m.group, m.payload.data(), m.payload.size());
   devices_->tick();
   syncIntonation();
+  syncLaunchpad();
 
   EngineEvent e;
   while (engine_.popEvent(e)) {
@@ -264,6 +265,8 @@ void Instrument::setIntonationLink(bool on) {
   pushOnLink_ = on;
   ++intonationRevision_;
   syncIntonation();
+  launchpadPending_ = on;
+  syncLaunchpad();
 }
 
 void Instrument::syncIntonation() {
@@ -318,6 +321,40 @@ void Instrument::syncIntonation() {
   if (linkState_ != before) ++intonationRevision_;
 }
 
+void Instrument::syncLaunchpad() {
+  if (!link_ || !launchpad_.isObject()) return;
+  const RemoteView* v = devices_->firstLaunchpad();
+  if (!v || !v->ready) return;
+  if (!launchpadPending_ && v->muid == launchpadMuid_) return;
+  launchpadPending_ = false;
+  launchpadMuid_ = v->muid;
+  // The surface first, so the split and its channels exist before the
+  // per-side play options. Older firmware takes Set bodies up to 256 bytes,
+  // so the members go in small batches.
+  constexpr size_t kBatch = 180;
+  bool sent = false;
+  for (const char* resource : {"X-SurfaceSettings", RemoteDevices::kPlay}) {
+    const RemoteResource* rr = v->resource(resource);
+    if (!rr || !rr->canSetPartial) continue;
+    const Json& props = rr->schema["properties"];
+    Json batch = Json::object();
+    auto flush = [&] {
+      if (batch.size() == 0) return;
+      sent = devices_->changeMembers(v->muid, resource, batch) || sent;
+      batch = Json::object();
+    };
+    for (const auto& kv : launchpad_[resource].members()) {
+      if (!props.has(kv.first)) continue;  // older firmware: no such member
+      const auto names = v->enumOf(resource, kv.first);
+      if (!names.empty() && std::find(names.begin(), names.end(), kv.second.asString("")) == names.end()) continue;
+      batch.set(kv.first, kv.second);
+      if (batch.dump().size() > kBatch) flush();
+    }
+    flush();
+  }
+  if (sent) ++launchpadPushes_;
+}
+
 bool Instrument::loadProgram(int index) {
   if (index < 0 || index >= presets_.size()) return false;
   load(presets_.at(index).patch, index);
@@ -366,6 +403,9 @@ void Instrument::loadPatch(const Patch& p) { load(p, -1); }
 
 void Instrument::load(const Patch& p, int program) {
   engine_.loadPatch(p);
+  launchpad_ = p.launchpad;
+  launchpadPending_ = launchpad_.isObject();
+  syncLaunchpad();
   program_ = program;
   ++patchLoadRevision_;
   channelDirty_ = true;

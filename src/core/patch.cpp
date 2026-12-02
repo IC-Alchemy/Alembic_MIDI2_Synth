@@ -826,6 +826,7 @@ Json Patch::toJson() const {
     rs.push(std::move(o));
   }
   j.set("mods", std::move(rs));
+  if (launchpad.isObject()) j.set("launchpad", launchpad);
   return j;
 }
 
@@ -869,6 +870,7 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
   for (const auto& c : j["cables"].items()) p.cables.push_back(Cable{portFrom(c["from"]), portFrom(c["to"])});
   for (const auto& r : j["mods"].items())
     p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
+  if (j["launchpad"].isObject()) p.launchpad = j["launchpad"];
   auto dropped = p.sanitize();
   if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
   const int version = j["version"].asInt(1);

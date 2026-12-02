@@ -92,6 +92,10 @@ struct Patch {
   std::vector<PatchModule> modules;
   std::vector<Cable> cables;
   std::vector<ModRoute> mods;
+  // Settings for a linked Launchpad, pushed when the patch loads: an object of
+  // resource name to members, e.g. {"X-PlayOptions": {"pressureThreshold": "instant"}}.
+  // Null when the patch leaves the device alone.
+  Json launchpad;
 
   // Number of voice lanes the engine runs for this patch.
   int lanes() const;

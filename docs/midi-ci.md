@@ -30,4 +30,4 @@ Relative registered and assignable messages nudge the matching absolute controll
 
 ## Tuning
 
-12-tone tunings keep key names. Other tunings map consecutive keys to consecutive degrees from MIDI note 60 plus the tonic. MIDI 2.0 notes with an explicit pitch keep it. Turning on the Launchpad link pushes Alembic's settings to the device, and after that changes sync both ways.
+12-tone tunings keep key names. Other tunings map consecutive keys to consecutive degrees from MIDI note 60 plus the tonic. MIDI 2.0 notes with an explicit pitch keep it. Turning on the Launchpad link pushes Alembic's settings to the device, and after that changes sync both ways. A patch can also carry Launchpad settings (`launchpad` in the patch JSON, an object of `X-SurfaceSettings` and `X-PlayOptions` members). While linked, Alembic sends them when the patch loads, when the link turns on and when a Launchpad appears, as partial Sets of at most about 200 bytes, the surface first. Members or enum values missing from the device's schema are skipped.

@@ -17,6 +17,7 @@ using namespace alembic;
 namespace {
 constexpr const char* kPressurePads = "Pressure Pads";
 constexpr const char* kFutureBass = "Future Bass";
+constexpr const char* kDual = "Dual";
 }
 
 TEST(presets_load_cleanly_and_cover_every_module) {
@@ -274,7 +275,7 @@ TEST(multi_presets_have_the_expected_parts_and_mixer_channels) {
       {"Strange Attractors", {"garden", "symbiote", "double", "orrery", "prism", "storm", "spectral", "morph"}},
   };
   const auto presets = factoryPatches();
-  CHECK(presets.size() == 107);
+  CHECK(presets.size() == 131);
   if (presets.size() < 90) return;
   const auto& note = *findModule("io.note");
   const auto& mixer = *findModule("io.final");
@@ -346,7 +347,11 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
       };
       run(960);
       for (int n : {48, 55, 60, 64})
-        for (int ch : playing) send(m2NoteOn(uint8_t(ch), uint8_t(n), 49151));
+        for (int ch : playing) {
+          send(m2NoteOn(uint8_t(ch), uint8_t(n), 49151));
+          // A dual preset's pad is silent until pressed hard.
+          if (patch.category == kDual) send(m2PolyPressure(uint8_t(ch), uint8_t(n), 0xffffffffu));
+        }
       run(96000);
       for (int n : {48, 55, 60, 64})
         for (int ch : playing) send(m2NoteOff(uint8_t(ch), uint8_t(n)));
@@ -365,4 +370,94 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
     const float peak = audition(channels).first;
     CHECK_MSG(peak <= 0.89f, "%s: master peak %.4f", patch.name.c_str(), peak);
   }
+}
+
+TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
+  const auto presets = factoryPatches();
+  const auto& note = *findModule("io.note");
+  int duals = 0;
+  for (size_t index = 0; index < presets.size(); ++index) {
+    const auto& patch = presets[index];
+    if (patch.category != kDual) continue;
+    ++duals;
+    CHECK_MSG(index >= 107, "%s moved an earlier program number", patch.name.c_str());
+    CHECK(patch.noteIns() == std::vector<std::string>({"pad", "lead"}));
+    const auto* pad = patch.find("pad");
+    const auto* lead = patch.find("lead");
+    const auto* final = patch.finalOutput();
+    CHECK(pad && lead && final);
+    if (!pad || !lead || !final) continue;
+    CHECK(pad->param(note, note.paramIndex("channel")) == 1.f);
+    CHECK(lead->param(note, note.paramIndex("channel")) == 2.f);
+    CHECK(pad->param(note, note.paramIndex("voices")) + lead->param(note, note.paramIndex("voices")) <= kMaxLanes);
+    // Every filter on both sides is the Moog ladder.
+    int ladders = 0;
+    for (const auto& m : patch.modules) {
+      CHECK_MSG(m.type.rfind("filt.", 0) != 0 || m.type == "filt.moog", "%s: %s", patch.name.c_str(), m.type.c_str());
+      ladders += m.type == "filt.moog";
+    }
+    CHECK(ladders == 2);
+
+    // The Launchpad settings: split, pad below with instant aftertouch, lead above with the hard curve.
+    const Json& surface = patch.launchpad["X-SurfaceSettings"];
+    const Json& play = patch.launchpad["X-PlayOptions"];
+    CHECK(surface["splitMode"].asString("") == "x" && surface["upperChannel"].asInt(0) == 2);
+    CHECK(play["channel"].asInt(0) == 1 && play["pressureMode"].asString("") == "poly");
+    CHECK(play["pressureThreshold"].asString("") == "instant");
+    CHECK(play["upperVelocityCurve"].asString("") == "hard");
+    CHECK(play["upperPressureMode"].asString("") == "poly");
+    CHECK(play["upperPressureThreshold"].asString("") == "med");
+
+    Engine e;
+    constexpr int chunk = 256;
+    e.prepare(48000, chunk);
+    e.loadPatch(patch);
+    std::array<float, chunk> l{}, r{};
+    auto render = [&](int blocks, int part = -1) {
+      float peak = 0.f;
+      for (int block = 0; block < blocks; ++block) {
+        e.process(l.data(), r.data(), chunk);
+        if (part >= 0) {
+          peak = std::max(peak, e.readout(final->id, 4 + part));
+        } else {
+          for (int i = 0; i < chunk; ++i) peak = std::max({peak, std::abs(l[size_t(i)]), std::abs(r[size_t(i)])});
+        }
+      }
+      return peak;
+    };
+    auto send = [&](Ump packet) {
+      packet.source = 3;
+      CHECK(e.sendUmp(packet));
+    };
+    const int padPart = patch.finalChannelOf("pad_out");
+    const int leadPart = patch.finalChannelOf("lead_out");
+
+    // The lead pressing hard leaves the pad silent, and the pad is silent below a quarter's pressure.
+    send(m2NoteOn(1, 72, 0xffffu));
+    send(m2PolyPressure(1, 72, 0xffffffffu));
+    send(m2NoteOn(0, 60, 0xffffu));
+    send(m2PolyPressure(0, 60, 0x38000000u));
+    CHECK_MSG(render(120, padPart) == 0.f, "%s: pad leaked through", patch.name.c_str());
+    send(m2PolyPressure(0, 60, 0xffffffffu));
+    CHECK_MSG(render(160, padPart) > 0.f, "%s: pad did not bloom", patch.name.c_str());
+    send(m2NoteOff(0, 60));
+    send(m2NoteOff(1, 72));
+    render(600);
+
+    // The lead is much quieter played softly than hard.
+    auto leadPeak = [&](uint16_t velocity) {
+      send(m2NoteOn(1, 67, velocity));
+      const float peak = render(60, leadPart);
+      send(m2NoteOff(1, 67));
+      render(400);
+      return peak;
+    };
+    const float soft = leadPeak(0x2000);
+    const float hard = leadPeak(0xffff);
+    CHECK_MSG(soft > 0.f && hard > 2.f * soft, "%s: soft %.4f hard %.4f", patch.name.c_str(), soft, hard);
+  }
+  CHECK(duals == 24);
+  // Only patches with Launchpad settings write them.
+  CHECK(!presets.front().toJson().has("launchpad"));
+  CHECK(presets.back().toJson()["launchpad"]["X-PlayOptions"].isObject());
 }

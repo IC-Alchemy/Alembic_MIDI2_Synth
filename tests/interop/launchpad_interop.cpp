@@ -226,6 +226,45 @@ int main() {
   EXPECT(inst.linkState() == alembic::Instrument::Link::Linked);
 #endif
 
+  // A dual preset sets up the split and each half's play options as it loads.
+  {
+    int dual = -1;
+    for (int i = 0; i < inst.presets().size(); ++i)
+      if (inst.presets().at(i).patch.name == "Northern Arc") dual = i;
+    EXPECT(dual >= 0);
+    lp.split_mode = SPLIT_OFF;
+    lp.channel = 4;
+    lp.pressure_threshold = THRESH_HIGH;
+    const uint64_t pushes = inst.launchpadPushes();
+    inst.loadProgram(dual);
+    pump();
+    EXPECT(inst.launchpadPushes() == pushes + 1);
+    EXPECT(devs.view(muid)->status.empty());
+#ifdef LP_HAS_SIDES
+    EXPECT(lp.split_mode == SPLIT_X && lp.channel == 0 && lp.upper_channel == 1);
+    EXPECT(lp.velocity_mode == VEL_PEAK_WINDOW && lp.velocity_curve == CURVE_LINEAR);
+    EXPECT(lp.pressure_mode == PRESS_POLY && lp.pressure_threshold == THRESH_INSTANT);
+    EXPECT(lp.pressure_smoothing == SMOOTH_LIGHT && lp.pressure_response == PRESP_LINEAR);
+    EXPECT(lp.upper_velocity_mode == VEL_PEAK_WINDOW && lp.upper_velocity_curve == CURVE_HARD);
+    EXPECT(lp.upper_pressure_mode == PRESS_POLY && lp.upper_pressure_threshold == THRESH_MED);
+    EXPECT(lp.upper_pressure_smoothing == SMOOTH_LIGHT && lp.upper_pressure_response == PRESP_LINEAR);
+#endif
+    // Unlinked, a dual preset leaves the device alone.
+    inst.setIntonationLink(false);
+    pump();
+    lp.pressure_threshold = THRESH_LOW;
+    inst.loadProgram(dual);
+    pump();
+    EXPECT(lp.pressure_threshold == THRESH_LOW);
+    // Linking again sends the loaded preset's settings.
+    inst.setIntonationLink(true);
+    pump();
+#ifdef LP_HAS_SIDES
+    EXPECT(lp.pressure_threshold == THRESH_INSTANT);
+#endif
+    EXPECT(devs.view(muid)->status.empty());
+  }
+
   if (failures || std::getenv("ALEMBIC_SHOW_LOG")) {
     for (const auto& e : inst.ciLog()) std::printf("  %s %s\n", e.outgoing ? ">" : "<", e.text.c_str());
   }

@@ -1,14 +1,13 @@
 #include "host/preset_builder.h"
 
 namespace alembic::presetdetail {
-namespace {
 
 // Remap the upper three quarters of the pressure range to 0..1.
 constexpr float kPressureScale = 4.f / 3.f;
 constexpr float kPressureOffset = -1.f / 3.f;
 
 B pressurePad(const char* name, const char* source, float attack, float release,
-              float level, float spread, bool squared = false) {
+              float level, float spread, bool squared) {
   B b(name, "Pressure Pads");
   b.poly(8)
       .m("note", "io.note")
@@ -35,8 +34,6 @@ B& pressureEcho(B& b, float feedbackDepth, float wetDepth) {
       .r("echoGlide.out", "delay.fb", feedbackDepth)
       .r("echoGlide.out", "delay.mix", wetDepth);
 }
-
-}  // namespace
 
 void addPressurePresets(std::vector<Patch>& v) {
   // A glass fundamental gives way to bands of inharmonic light.
