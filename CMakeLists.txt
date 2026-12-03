@@ -75,6 +75,7 @@ add_library(alembic_core STATIC
   src/core/modules_physical.cpp
   src/core/modules_sources.cpp
   src/core/patch.cpp
+  src/core/patch_cable_route.cpp
   src/core/ump_text.cpp
   src/ci/ci_responder.cpp
   src/ci/ci_initiator.cpp
@@ -83,10 +84,7 @@ add_library(alembic_core STATIC
   src/host/patch_autolayout.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
-  src/host/presets_multi.cpp
-  src/host/presets_pico2seq.cpp
   src/host/presets_pressure.cpp
-  src/host/presets_future_bass.cpp
   src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
@@ -115,6 +113,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_ci.cpp
     tests/test_presets.cpp
     tests/test_layout.cpp
+    tests/test_cable_route.cpp
     tests/test_threads.cpp
     tests/test_intonation.cpp
     tests/test_suggest.cpp

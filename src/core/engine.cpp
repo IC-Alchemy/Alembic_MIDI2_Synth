@@ -16,6 +16,9 @@ constexpr int kPpqn = 96;
 constexpr float kQuietLevel = 1e-4f;  // -80 dBFS
 constexpr int kQuietBlocks = 24;
 constexpr float kParamSmooth = 0.35f;  // per block, ~1.5 ms
+// An audio-rate source (an oscillator) on a modulation input would average to about zero over a
+// block, so it is followed in steps of this many samples (12 kHz at 48 kHz) instead.
+constexpr int kAudioModStep = 4;
 constexpr int kAnyInput = -1, kMissingInput = -2;
 
 uint32_t nowMicros() {
@@ -848,11 +851,14 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
     auto prepareMods = [&](int lane) {
       // Snapshot the entire modulation timeline before rendering the destination:
       // self-routes and graph feedback must not read partially overwritten output.
-      const bool gates = std::any_of(nd.mods.begin(), nd.mods.end(), [&](const NodeMod& m) {
-        return m.src.inst->def->outputs[size_t(m.src.port)].kind == PortKind::Gate &&
+      // Gates keep their edges and audio sources their waveform, so either needs a per-sample
+      // timeline; every other kind contributes one block mean.
+      const bool timeline = std::any_of(nd.mods.begin(), nd.mods.end(), [&](const NodeMod& m) {
+        const PortKind kind = m.src.inst->def->outputs[size_t(m.src.port)].kind;
+        return (kind == PortKind::Gate || kind == PortKind::Audio) &&
                m.depth * (m.input >= 0 ? inputAmount[size_t(m.input)] : 1.f) != 0.f;
       });
-      const int count = gates ? frames : 1;
+      const int count = timeline ? frames : 1;
       for (int n = 0; n < count; ++n) modParams[size_t(n)].fill(0.f);
       for (const auto& m : nd.mods) {
         const float depth = m.depth * (m.input >= 0 ? inputAmount[size_t(m.input)] : 1.f);
@@ -877,6 +883,36 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
             }
             modParams[size_t(n)][size_t(m.param)] += depth * v;
           }
+        } else if (audioSource(m.src)) {
+          // Same lane choices as below, but the waveform survives: a mean per kAudioModStep.
+          const float* x;
+          if (s.rate == Rate::Global) {
+            x = s.outPtr(0, m.src.port);
+          } else if (nd.voice) {
+            if (s.part == inst.part) {
+              x = s.outPtr(lane - s.firstLane, m.src.port);
+            } else {
+              voiceMix(m.src, modMix.data());
+              x = modMix.data();
+            }
+          } else {  // the mean over sounding lanes, sample by sample
+            std::fill(modMix.begin(), modMix.begin() + frames, 0.f);
+            int cnt = 0;
+            for (int l = s.firstLane; l < s.laneEnd(); ++l)
+              if (lanes_[size_t(l)]->active) {
+                const float* y = s.outPtr(l - s.firstLane, m.src.port);
+                for (int n = 0; n < frames; ++n) modMix[size_t(n)] += y[n];
+                ++cnt;
+              }
+            if (cnt > 1)
+              for (int n = 0; n < frames; ++n) modMix[size_t(n)] /= float(cnt);
+            x = modMix.data();
+          }
+          for (int n = 0; n < count; n += kAudioModStep) {
+            const int end = std::min(count, n + kAudioModStep);
+            const float v = depth * blockMeanOf(x + n, end - n);
+            for (int k = n; k < end; ++k) modParams[size_t(k)][size_t(m.param)] += v;
+          }
         } else {
           float v = 0;
           if (s.rate == Rate::Global) {
@@ -884,9 +920,6 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
           } else if (nd.voice) {
             if (s.part == inst.part) {
               v = blockMeanOf(s.outPtr(lane - s.firstLane, m.src.port), frames);
-            } else if (audioSource(m.src)) {
-              voiceMix(m.src, modMix.data());
-              v = blockMeanOf(modMix.data(), frames);
             } else {
               v = blockMeanOf(voiceFocus(m.src), frames);
             }

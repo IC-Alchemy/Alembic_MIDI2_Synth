@@ -42,7 +42,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 **Core, tests and renderer on Linux or macOS:**
 
     scripts/build-linux.sh          # release build and tests; --help for options
-    build/alembic-render --preset "Glass Formants" -o glass.wav
+    build/alembic-render --preset "Funk Clav" -o clav.wav
 
 `alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSP code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
 <img width="1600" height="960" alt="image" src="https://github.com/user-attachments/assets/e9f8e590-8ac0-4d52-908f-5ef43accdf1f" />
@@ -67,7 +67,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
-On the Launchpad page, set aftertouch to instant, then try presets 091 to 098. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.
+On the Launchpad page, set aftertouch to instant, then try presets 004 to 011. Start with a light chord and lean into one pad at a time. In Antenna Choir, Copper Rain and Paper Satellites, the hardest-held pad also raises the delay feedback and wet level.
 
 `Alembic.exe --no-audio --no-midi` runs the editor on its own. `--screenshot ui.png --page presets` captures the Presets page. `ALEMBIC_FORCE_WINMM=1` skips Windows MIDI Services.
 

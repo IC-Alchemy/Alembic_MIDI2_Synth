@@ -14,7 +14,7 @@ cmake --build build && ctest --test-dir build --output-on-failure
 | `test_modules.cpp` | Registry specs are valid; every module type runs finite with defaults and at parameter extremes; sources sound from their normals alone |
 | `test_engine.cpp` | Pitch accuracy, polyphony and stealing, MIDI 2.0 per-note bend, pitch attribute, pressure and timbre, MIDI 1.0 bytes, sustain, mono/legato/drone, MPE, program change, macros and pickup, mod routes, recompiling without dropouts, feedback cycles, MIDI clock, patch JSON round trip |
 | `test_ci.cpp` | Discovery, other MUIDs and NAKs, endpoint and invalidate MUID, profiles, Property Exchange capabilities and resources, chunking to the peer's limit, setting parameters and the patch, subscriptions, CI over UMP SysEx7 |
-| `test_presets.cpp` | Every factory preset loads cleanly, together they use every module type, and each plays a chord and releases |
+| `test_presets.cpp` | The factory set and its order, each preset loads cleanly, plays a chord and releases; pressure pads; presets merged as parts on their own channels; Rhythm Sequencer masks on the transport grid |
 | `test_threads.cpp` | MIDI, control and audio threads running at once (meant for ThreadSanitizer) |
 
 Run one test with `alembic-tests <name-substring>`.
@@ -76,7 +76,7 @@ and turning the link back on pushing Alembic's setting.
 ```
 build/alembic-render --list                         # factory presets
 build/alembic-render --modules                      # the module table in the README
-build/alembic-render --preset "Chaos Engine" -o chaos.wav
-build/alembic-render --preset 5 --summary           # peak, RMS and CPU, no file
+build/alembic-render --preset "Echo Pluck" -o pluck.wav
+build/alembic-render --preset 2 --summary           # peak, RMS and CPU, no file
 build/alembic-render --patch my.alembic.json --notes 48,60,67 --arp 0.25 -o arp.wav
 ```

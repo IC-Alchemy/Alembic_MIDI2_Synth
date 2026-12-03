@@ -114,11 +114,8 @@ class B {
   std::vector<Centre> centred_;
 };
 
-// The preset groups, appended in this order after the original presets.
-void addPico2SeqPresets(std::vector<Patch>& v);
+// The preset groups, appended in this order.
 void addLibraryPresets(std::vector<Patch>& v);
-void addMultiPresets(std::vector<Patch>& v);
 void addPressurePresets(std::vector<Patch>& v);
-void addFutureBassPresets(std::vector<Patch>& v);
 
 }  // namespace alembic::presetdetail

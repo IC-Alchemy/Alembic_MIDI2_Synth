@@ -18,7 +18,8 @@ struct Preset {
   std::filesystem::path file;  // user presets only
 };
 
-// The factory set. Between them they cover the single-preset modules.
+// The factory set: Funk Clav, Echo Pluck and Tape Memory, then the eight
+// Launchpad pressure pads.
 std::vector<Patch> factoryPatches();
 // What sanitize() had to drop from the factory set (should be empty; tests check).
 std::vector<std::string> factoryPatchProblems();

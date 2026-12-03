@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace alembic::win::ui {
 
@@ -90,6 +91,12 @@ enum class Font : int {
 enum class HA { L, C, R };
 enum class VA { T, C, B };
 
+// One piece of a path drawn by Gfx::strokePath: a straight line or a cubic to `to`.
+struct PathPiece {
+  D2D1_POINT_2F c1, c2, to;
+  bool line;
+};
+
 class Gfx {
  public:
   bool init();
@@ -125,6 +132,11 @@ class Gfx {
   void bezier(D2D1_POINT_2F p0, D2D1_POINT_2F c1, D2D1_POINT_2F c2, D2D1_POINT_2F p3, Color c, float w,
               ID2D1StrokeStyle* ss = nullptr);
   void polyline(const D2D1_POINT_2F* pts, size_t n, Color c, float w);
+  // Strokes `start` then `pieces` as one open figure, so dashes and joins run on round
+  // corners unbroken (round joins and caps unless `ss` says otherwise). Geometries are
+  // cached by shape, so drawing one path several times, or every frame, builds it once.
+  void strokePath(D2D1_POINT_2F start, const PathPiece* pieces, size_t n, Color c, float w,
+                  ID2D1StrokeStyle* ss = nullptr);
   void fillPolygon(const D2D1_POINT_2F* pts, size_t n, Color c);
   void fillGradientV(const Rect& r, Color top, Color bottom);
   void fillGradientH(const Rect& r, Color left, Color right);
@@ -170,6 +182,13 @@ class Gfx {
     uint64_t frame = 0;
   };
   std::unordered_map<uint64_t, ArcEntry> arcCache_;
+  struct PathEntry {
+    std::vector<int32_t> k;  // the quantised shape, to rule out hash collisions
+    ComPtr<ID2D1PathGeometry> geo;
+    uint64_t frame = 0;
+  };
+  std::unordered_map<uint64_t, PathEntry> pathCache_;
+  std::vector<int32_t> pathKey_;  // scratch
   std::unordered_map<std::wstring, Entry> cache_;
   std::wstring key_;
   uint64_t frame_ = 0;

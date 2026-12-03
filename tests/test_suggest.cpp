@@ -145,17 +145,29 @@ TEST(suggest_filter_cutoff_socket_offers_modulators) {
 }
 
 TEST(suggest_macro_output_patches_parameters) {
+  // The factory knobs mostly ride mixer levels, envelope times and effect
+  // amounts; Velvet Orbit's Silk moves a ladder's cutoff.
   const auto s = suggestModules("io.macros", "m1", true);
-  CHECK_MSG(inTop(s, 3, isFilter), "%s", list(s, 3).c_str());
-  for (size_t i = 0; i < s.size() && i < 3; ++i) {
+  CHECK_MSG(s.size() >= 2, "%s", list(s, 2).c_str());
+  for (size_t i = 0; i < s.size() && i < 2; ++i) {
     const int in = s[i].def->inputIndex(s[i].port);
-    CHECK_MSG(in >= 0 && s[i].def->inputs[size_t(in)].paramIndex >= 0, "%s", list(s, 3).c_str());
+    CHECK_MSG(in >= 0 && s[i].def->inputs[size_t(in)].paramIndex >= 0, "%s", list(s, 2).c_str());
   }
+  CHECK_MSG(inTop(s, 5, isFilter), "%s", list(s, 5).c_str());
+  for (size_t i = 0; i < s.size() && i < 5; ++i)
+    if (isFilter(*s[i].def)) CHECK_MSG(s[i].port == paramPortKey("cutoff"), "%s", list(s, 5).c_str());
 }
 
-TEST(suggest_lfo_output_puts_a_filter_on_top) {
+TEST(suggest_lfo_output_offers_what_the_presets_modulate) {
+  // In the factory set, LFOs pan voices (Icebound Signal, Paper Satellites),
+  // sweep a pulse width (Velvet Orbit) and swing a sync ratio (Paper Satellites).
   const auto s = suggestModules("mod.lfo", "out", true);
-  CHECK_MSG(inTop(s, 3, isFilter), "%s", list(s, 3).c_str());
+  CHECK_MSG(!s.empty() && s[0].def->type == "io.voice" && s[0].port == "pan", "%s", list(s, 3).c_str());
+  CHECK_MSG(inTop(s, 3, isSource), "%s", list(s, 3).c_str());
+  // Filters are still offered, from what other modulators do in the presets.
+  bool filter = false;
+  for (int i = 0; i < suggestedCount(s); ++i) filter |= isFilter(*s[size_t(i)].def);
+  CHECK_MSG(filter, "%s", list(s, size_t(suggestedCount(s))).c_str());
 }
 
 TEST(suggest_leaves_out_singletons_in_patch) {

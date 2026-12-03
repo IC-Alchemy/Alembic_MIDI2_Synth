@@ -308,7 +308,7 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
   const Json regularChannels = Json::parse(r.body);
-  CHECK(regularChannels[size_t(0)]["programTitle"].asString() == "First Light");
+  CHECK(regularChannels[size_t(0)]["programTitle"].asString() == "Funk Clav");
   CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resource"].asString() == "ProgramList");
   CHECK(regularChannels[size_t(0)]["links"][size_t(0)]["resId"].asString() == "presets");
 
@@ -382,13 +382,13 @@ TEST(ci_pe_set_params_and_patch) {
   CHECK(r.header["status"].asInt() == 405);
 
   // A whole patch, sent in many small chunks.
-  Patch p = rig.inst.presets().at(rig.inst.presets().find("Plucked Garden")).patch;
+  Patch p = rig.inst.presets().at(rig.inst.presets().find("Echo Pluck")).patch;
   p.name = "Sent over PE";
   const std::string body = p.toJson().dump();
   r = rig.pe(ms::MessageType::PropertySetDataInquiry, R"({"resource":"X-Patch"})", body, 100);
   CHECK(r.header["status"].asInt() == 200);
   CHECK(rig.inst.engine().patch().name == "Sent over PE");
-  CHECK(rig.inst.engine().patch().find("ks") != nullptr);
+  CHECK(rig.inst.engine().patch().find("penv") != nullptr);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"X-Patch"})");
   CHECK(Json::parse(r.body)["name"].asString() == "Sent over PE");
@@ -484,7 +484,7 @@ TEST(ci_pe_subscriptions_notify) {
 
   // A program change: full patch to X-Patch subscribers, full values to param subscribers.
   rig.out.clear();
-  rig.inst.loadProgram(rig.inst.presets().find("FM Bells"));
+  rig.inst.loadProgram(rig.inst.presets().find("Tape Memory"));
   int patchFull = 0, valuesFull = 0;
   for (const auto& s : rig.out) {
     if (s.msg.Type != ms::MessageType::PropertySubscriptionInquiry || s.msg.PropertyExchange.ChunkNumber != 1) continue;

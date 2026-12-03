@@ -59,5 +59,25 @@ Everything so far. The first release will be 0.1.0, the version in
 - Most filtered factory presets, including every Pico2Seq voice, use the Moog
   ladder filter.
 - The Rhythm Sequencer's pitch controls are labelled Sample & Hold.
+- Patch cables run in straight, right-angled lines with small rounded corners
+  instead of loose curves: forward cables jog in the gutter between cards,
+  feedback cables go round their cards, and runs prefer gaps clear of other
+  cards. Tidy scores layouts on the same routes.
+- Patch cables lie behind the module cards, so a click on a card always goes
+  to the card. Amount knobs appear only on sockets that have something
+  plugged in, plugged sockets glow in their cable's colour, and each knob
+  shows its value as an arc out of 0%.
+- An oscillator (any audio output) plugged into a modulation input now
+  moves it. It used to be averaged over each 32-sample block, which cancels
+  an audio-rate waveform; it is now followed every 4 samples.
+
+### Removed
+- Every factory preset except Funk Clav, Echo Pluck, Tape Memory and the
+  eight Launchpad pressure pads, which are now presets 001 to 011. The
+  original set (First Light to Performer, Ladder Squelch), the Pico2Seq
+  voices, the combo and ensemble presets and the Future Bass bank are gone.
+  User presets are unaffected; a saved setting that names a removed preset
+  starts on Funk Clav. Wire-drop module suggestions are learned from the
+  smaller set.
 
 [Unreleased]: https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/commits/main
