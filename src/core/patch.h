@@ -10,6 +10,7 @@
 
 #include "core/json.h"
 #include "core/module.h"
+#include "core/step_sequencer.h"
 
 namespace alembic {
 
@@ -92,6 +93,19 @@ struct Patch {
   std::vector<PatchModule> modules;
   std::vector<Cable> cables;
   std::vector<ModRoute> mods;
+  // Settings for a linked Launchpad, pushed when the patch loads: an object of
+  // resource name to members, e.g. {"X-PlayOptions": {"pressureThreshold": "instant"}}.
+  // Null when the patch leaves the device alone.
+  Json launchpad;
+  // The key the patch is played in: a tonic (0..11, semitones above C) and a
+  // scale index (core/intonation.h, numbered as the Launchpad firmware numbers
+  // them). Loading the patch sets Alembic's intonation to it, which a linked
+  // Launchpad follows. -1: the patch leaves the key alone.
+  int keyTonic = -1;
+  int keyScale = -1;
+  // Each part's step sequencer and arpeggiator, by Note In id. A part with no
+  // entry has its sequencer off.
+  std::map<std::string, seq::Settings> sequencers;
 
   // Number of voice lanes the engine runs for this patch.
   int lanes() const;

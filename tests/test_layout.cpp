@@ -45,12 +45,13 @@ float jackY(const Patch& p, const std::string& module, const std::string& port, 
   return m.y + patchJackOffset(d, size_t(i), input).y;
 }
 
-// The factory presets merged into one patch as parts, the way the top bar "+"
-// does (Patch::addPreset): the first two, the first three, ... the first eight.
+// Single-part factory presets merged into one patch as parts, the way the top
+// bar "+" does (Patch::addPreset): the first two, ... the first eight.
 std::vector<Patch> mergedPresets() {
   std::vector<Patch> merged;
   Patch p;
   for (const Patch& preset : factoryPatches()) {
+    if (preset.noteIns().size() != 1) continue;
     if (int(p.noteIns().size()) >= Patch::kMaxNoteIns) break;
     const auto r = p.addPreset(preset);
     CHECK_MSG(r.ok, "%s: %s", preset.name.c_str(), r.error.c_str());
@@ -65,7 +66,7 @@ std::vector<Patch> mergedPresets() {
 }  // namespace
 
 TEST(tidy_never_overlaps_cards) {
-  std::vector<Patch> patches = factoryPatches();
+  std::vector<Patch> patches = factoryPatches(FactorySet::All);
   for (Patch& p : mergedPresets()) patches.push_back(std::move(p));
   for (Patch p : patches) {
     autoLayout(p);
@@ -110,7 +111,10 @@ TEST(tidy_leans_modulation_senders_above_receivers) {
 }
 
 TEST(tidy_gives_each_part_its_own_band) {
-  for (Patch p : mergedPresets()) {
+  std::vector<Patch> patches = factoryPatches(FactorySet::All);
+  for (Patch& p : mergedPresets()) patches.push_back(std::move(p));
+  for (Patch p : patches) {
+    if (p.noteIns().size() < 2) continue;
     autoLayout(p);
     std::map<std::string, Box> bands;
     float right = 0;

@@ -59,6 +59,7 @@ target_include_directories(pico2seq_tuning PUBLIC src)
 
 # ---------------------------------------------------------------- core
 add_library(alembic_core STATIC
+  src/core/arpeggiator.cpp
   src/core/engine.cpp
   src/core/intonation.cpp
   src/core/json.cpp
@@ -76,6 +77,7 @@ add_library(alembic_core STATIC
   src/core/modules_sources.cpp
   src/core/patch.cpp
   src/core/patch_cable_route.cpp
+  src/core/step_sequencer.cpp
   src/core/ump_text.cpp
   src/ci/ci_responder.cpp
   src/ci/ci_initiator.cpp
@@ -84,7 +86,13 @@ add_library(alembic_core STATIC
   src/host/patch_autolayout.cpp
   src/host/presets.cpp
   src/host/presets_library.cpp
+  src/host/presets_dual.cpp
+  src/host/presets_default.cpp
+  src/host/presets_sequencer.cpp
+  src/host/presets_multi.cpp
+  src/host/presets_pico2seq.cpp
   src/host/presets_pressure.cpp
+  src/host/presets_future_bass.cpp
   src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
@@ -122,6 +130,8 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_midi_recorder.cpp
     tests/test_moog_ladder.cpp
     tests/test_monitor.cpp
+    tests/test_arpeggiator.cpp
+    tests/test_sequencer.cpp
   )
   target_link_libraries(alembic-tests PRIVATE alembic_core)
   add_test(NAME alembic-tests COMMAND alembic-tests)
@@ -175,6 +185,12 @@ if(ALEMBIC_BUILD_TESTS)
       # Firmware with intonation: its tuning maths, checked against Alembic's.
       target_sources(lp_ci_firmware PRIVATE "${_lp}/src/scales/tuning.c" "${_lp}/src/scales/tuning_data.c")
       target_compile_definitions(lp_ci_firmware PUBLIC LP_HAS_TUNING=1)
+    endif()
+    file(READ "${_lp}/src/instrument/settings.h" _lp_settings)
+    string(FIND "${_lp_settings}" "upper_pressure_threshold" _lp_sides)
+    if(NOT _lp_sides EQUAL -1)
+      # Firmware with per-side play options: dual presets set both halves.
+      target_compile_definitions(lp_ci_firmware PUBLIC LP_HAS_SIDES=1)
     endif()
     target_include_directories(lp_ci_firmware PUBLIC "${_lp}/include" "${_lp}/src" tests/interop)
     target_compile_definitions(lp_ci_firmware PUBLIC HOST_TEST)
@@ -241,6 +257,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     src/win/mixer.cpp
     src/win/monitor_view.cpp
     src/win/presets_page.cpp
+    src/win/sequencer_view.cpp
     src/win/ui.cpp
     src/win/gfx.cpp
     src/win/audio_out.cpp

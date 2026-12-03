@@ -89,7 +89,7 @@ bool isParam(const End& e) { return e.port->paramIndex >= 0; }
 
 Stats mine() {
   Stats s;
-  for (const Patch& patch : factoryPatches()) {
+  for (const Patch& patch : factoryPatches(FactorySet::All)) {
     const bool combined = patch.category == "Combos" || patch.category == "Ensembles";
     std::map<std::string, const ModuleDef*> defs;
     for (const auto& m : patch.modules)

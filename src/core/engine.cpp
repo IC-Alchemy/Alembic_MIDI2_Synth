@@ -116,7 +116,11 @@ struct PartPlan {
   VoiceMode mode = VoiceMode::Poly;
   float glide = 0, bendRange = 2;
   bool usesPatchBend = true;
+  bool firmPressure = false;
   bool hasVoiceTaps = false;
+  uint64_t idHash = 0;     // the Note In id, hashed for the audio thread
+  seq::Settings seq = seq::neutral();
+  uint64_t seqVersion = 0; // the sequencer edits this plan includes
 };
 
 struct Plan {
@@ -157,6 +161,7 @@ struct Engine::Lane {
   std::array<float, kBlock> pitchBuf{}, pressBuf{}, timbreBuf{}, gateBuf{}, velBuf{};
   int quiet = 0;
   double releasedAt = 0;
+  std::array<float, seq::kValues> seq{0.5f, 0, 0, 0, 0};  // sequencer values of the note it plays
   LaneInfo info;
 };
 
@@ -169,6 +174,11 @@ Engine::Engine() {
   }
   ones_.fill(1.f);
   for (int n = 0; n < 128; ++n) tune_[size_t(n)] = tuneWanted_[size_t(n)] = float(n);
+  for (auto& s : seqs_) s = std::make_unique<SeqState>();
+  for (auto& m : seqMail_) m = std::make_unique<SeqMail>();
+  for (auto& part : seqCursorView_)
+    for (auto& c : part) c.store(-1, std::memory_order_relaxed);
+  scaleWanted_ = scaleMail_ = seq::chromaticScale();
   knobs_.reset(0.f, 0.02f);
   for (auto& b : macroPicked_) b.store(true);
   prepare(48000, 4096);
@@ -197,6 +207,7 @@ void Engine::prepare(float sampleRate, int maxFrames) {
 }
 
 void Engine::loadPatch(const Patch& patch) {
+  seqWanted_.clear();  // edits to the old patch's sequencers
   patch_ = patch;
   patch_.sanitize();
   auto plan = compile(patch_, plans_.empty() ? nullptr : plans_.back().get());
@@ -245,6 +256,7 @@ void Engine::collectGarbage() {
   const uint64_t active = activeSerial_.load(std::memory_order_acquire);
   while (plans_.size() > 1 && plans_.front()->serial < active) plans_.pop_front();
   flushNoteTable();
+  flushSequencers();
 }
 
 void Engine::setNoteTable(const std::array<float, 128>& semis) {
@@ -262,12 +274,76 @@ void Engine::flushNoteTable() {
   tuneReady_.store(true, std::memory_order_release);
 }
 
+namespace {
+uint64_t idHashOf(const std::string& id) { return uint64_t(std::hash<std::string>{}(id)) | 1u; }
+const std::array<float, seq::kValues> kNeutralSeq{0.5f, 0, 0, 0, 0};
+}  // namespace
+
+void Engine::setSequencer(const std::string& noteInId, const seq::Settings& settings) {
+  const seq::Settings s = seq::sanitized(settings);
+  patch_.sequencers[noteInId] = s;
+  seqWanted_[noteInId] = {s, ++seqVersion_};
+  flushSequencers();
+}
+
+void Engine::setSequencerScale(const seq::ScaleMap& map) {
+  scaleWanted_ = map;
+  scalePending_ = true;
+  flushSequencers();
+}
+
+void Engine::flushSequencers() {
+  if (scalePending_ && !scaleReady_.load(std::memory_order_acquire)) {
+    scaleMail_ = scaleWanted_;
+    scalePending_ = false;
+    scaleReady_.store(true, std::memory_order_release);
+  }
+  for (auto it = seqWanted_.begin(); it != seqWanted_.end();) {
+    const uint64_t id = idHashOf(it->first);
+    // One letter per part in flight, so a newer edit never lands before an older one.
+    bool inFlight = false;
+    SeqMail* free = nullptr;
+    for (auto& m : seqMail_) {
+      if (m->ready.load(std::memory_order_acquire)) inFlight = inFlight || m->id == id;
+      else if (!free) free = m.get();
+    }
+    if (inFlight || !free) {
+      ++it;
+      continue;
+    }
+    free->id = id;
+    free->settings = it->second.first;
+    free->version = it->second.second;
+    free->patchLoad = patchLoad_;
+    free->ready.store(true, std::memory_order_release);
+    it = seqWanted_.erase(it);
+  }
+}
+
+int Engine::partIndexOf(const std::string& noteInId) const {
+  const auto ids = patch_.noteIns();
+  for (size_t i = 0; i < ids.size(); ++i)
+    if (ids[i] == noteInId) return int(i);
+  return -1;
+}
+
+int Engine::seqCursor(int part, int lane) const {
+  if (part < 0 || part >= Patch::kMaxNoteIns || lane < 0 || lane >= seq::kLanes) return -1;
+  return seqCursorView_[size_t(part)][size_t(lane)].load(std::memory_order_relaxed);
+}
+
+int64_t Engine::seqStep(int part) const {
+  if (part < 0 || part >= Patch::kMaxNoteIns) return -1;
+  return seqStepView_[size_t(part)].load(std::memory_order_relaxed);
+}
+
 std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
   auto plan = std::make_shared<Plan>();
   plan->lanes = 0;
   std::map<std::string, int> partIndexes;
   const auto& noteDef = *findModule("io.note");
   const int glide = noteDef.paramIndex("glide"), bend = noteDef.paramIndex("bend");
+  const int pcurve = noteDef.paramIndex("pcurve");
   for (const auto& config : p.partLayout()) {
     if (!config.lanes) break;
     auto& part = plan->parts[size_t(plan->partCount)];
@@ -276,11 +352,15 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
       part.id = config.noteIn->id;
       part.sourceName = config.noteIn->source;
       part.glide = config.noteIn->param(noteDef, glide);
+      part.firmPressure = config.noteIn->param(noteDef, pcurve) > 0.5f;
       const float bendOverride = config.noteIn->param(noteDef, bend);
       part.usesPatchBend = bendOverride <= 0.f;
       if (!part.usesPatchBend) part.bendRange = bendOverride;
     }
     part.inputSource.store(resolveInputSource(part.sourceName), std::memory_order_relaxed);
+    part.idHash = idHashOf(part.id);
+    part.seqVersion = seqVersion_;
+    if (const auto it = p.sequencers.find(part.id); !part.id.empty() && it != p.sequencers.end()) part.seq = it->second;
     part.firstLane = config.firstLane;
     part.lanes = config.lanes;
     part.mode = config.mode;
@@ -656,12 +736,26 @@ void Engine::activatePlan(Plan& plan) {
     part.mode = config.mode;
     part.allChannels = config.channel == 0;
     part.glide = config.glide > 0.f ? config.glide : plan.glide;
+    part.firmPressure = config.firmPressure;
     if (fresh || newPart[size_t(i)] || bendChanged[size_t(i)]) setBendRange(part, config.bendRange);
     for (int l = part.firstLane; l < part.laneEnd; ++l) lanes_[size_t(l)]->part = i;
     if (resetVoices[size_t(i)] && part.mode == VoiceMode::Drone)
       startLane(*lanes_[size_t(part.firstLane)], {}, 48, 0.8f, false, false, -1);
   }
   partCount_ = plan.partCount;
+  for (int i = 0; i < plan.partCount; ++i) {
+    SeqState& st = *seqs_[size_t(i)];
+    const auto& config = plan.parts[size_t(i)];
+    if (newPart[size_t(i)] || st.id != config.idHash || resetVoices[size_t(i)]) {
+      st.gen.reset();
+      st.id = config.idHash;
+      st.version = 0;
+      st.captures = false;
+    }
+    applySequencer(i, config.seq, config.seqVersion);
+  }
+  for (int i = plan.partCount; i < Patch::kMaxNoteIns; ++i)
+    for (auto& c : seqCursorView_[size_t(i)]) c.store(-1, std::memory_order_relaxed);
   mpeView_.store(parts_[0].mpe(), std::memory_order_relaxed);
   if (fresh) {
     macros_ = plan.macros;
@@ -685,6 +779,16 @@ void Engine::process(float* left, float* right, int frames, MidiClipPlayer* clip
     tuneReady_.store(false, std::memory_order_release);
   }
   if (Plan* p = pending_.exchange(nullptr, std::memory_order_acq_rel)) activatePlan(*p);
+  if (scaleReady_.load(std::memory_order_acquire)) {
+    for (auto& st : seqs_) st->gen.setScale(scaleMail_);
+    scaleReady_.store(false, std::memory_order_release);
+  }
+  for (auto& m : seqMail_) {
+    if (!m->ready.load(std::memory_order_acquire)) continue;
+    for (int i = 0; cur_ && m->patchLoad == cur_->patchLoad && i < partCount_; ++i)
+      if (cur_->parts[size_t(i)].idHash == m->id) applySequencer(i, m->settings, m->version);
+    m->ready.store(false, std::memory_order_release);
+  }
 
   int done = 0;
   while (done < frames) {
@@ -715,6 +819,7 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
     if (resolved == config.routedInputSource) continue;
     config.routedInputSource = resolved;
     releaseLiveInput(parts_[size_t(i)]);
+    seqs_[size_t(i)]->gen.releaseKeys();  // keys held on the old input never send their note-offs here
   }
   RecordedController u;
   while (umpIn_.pop(u)) handleUmp(u.packet, u.take);
@@ -722,6 +827,7 @@ void Engine::processBlock(Plan& plan, float* left, float* right, int frames, Mid
   if (knobsDirty_) syncKnobBank();
 
   updateClock(frames);
+  for (int i = 0; i < partCount_; ++i) runSequencer(parts_[size_t(i)], i, (blockIndex_ & 3u) == 0);
   for (int i = 0; i < partCount_; ++i) prepareLanes(parts_[size_t(i)], frames);
 
   for (auto& l : lanes_)
@@ -1134,7 +1240,8 @@ void Engine::prepareLanes(Part& part, int frames) {
       l.pitchTarget = pitch;
       l.pitchS.setTarget(pitch);
     }
-    const float press = l.hasPolyPressure ? l.pressure : channelPressure(part, l.address);
+    const float raw = l.hasPolyPressure ? l.pressure : channelPressure(part, l.address);
+    const float press = shapePressure(part, raw);
     if (press != l.pressTarget) {
       l.pressTarget = press;
       l.pressS.setTarget(press);
@@ -1172,6 +1279,7 @@ void Engine::prepareLanes(Part& part, int frames) {
     in.random = l.random;
     in.note = l.note;
     in.noteSerial = l.serial;
+    in.seq = l.seq;
     in.pitchBlock = l.pitchBuf.data();
     in.pressureBlock = l.pressBuf.data();
     in.timbreBlock = l.timbreBuf.data();
@@ -1265,7 +1373,9 @@ void Engine::updateClock(int frames) {
   double beat;
   bool running;
   double bpm;
+  double before;
   if (extActive_) {
+    before = extBeat_;
     if (extRunning_) {
       extBeat_ += extBpm_ / 60.0 * frames / sr;
       const double lo = double(extClocks_) / 24.0, hi = double(extClocks_ + 1) / 24.0;
@@ -1276,10 +1386,14 @@ void Engine::updateClock(int frames) {
     bpm = extBpm_;
   } else {
     bpm = cur_ ? std::clamp(double(tempoView_.load(std::memory_order_relaxed)), 20.0, 300.0) : 120.0;
+    before = internalBeat_;
     if (internalRunning_) internalBeat_ += bpm / 60.0 * frames / sr;
     beat = internalBeat_;
     running = internalRunning_;
   }
+  genFrom_ = before;
+  genTo_ = beat;
+  genRunning_ = running;
   for (int i = 0; i < partCount_; ++i) {
     auto& info = parts_[size_t(i)].global;
     info.beatPosition = beat;
@@ -1313,6 +1427,10 @@ void Engine::handleCommand(const Command& c) {
       break;
     case CommandType::Panic:
       for (int i = 0; i < partCount_; ++i) allNotesOff(parts_[size_t(i)], true);
+      for (auto& st : seqs_) {
+        st->gen.reset();
+        st->captures = st->gen.capturesKeys();
+      }
       if (cur_) resetAllDsp(*cur_);
       for (int i = 0; i < partCount_; ++i) {
         const Part& part = parts_[size_t(i)];
@@ -1460,10 +1578,16 @@ bool Engine::handleChannelVoice(Part& part, const Ump& p, uint32_t take) {
     const int st = umpStatus(p), ch = umpChannel(p), d1 = umpByte2(p) & 0x7F, d2 = umpByte3(p) & 0x7F;
     switch (st) {
       case 0x9:
-        if (d2 == 0) noteOff(part, address, d1, 0.5f);
-        else noteOn(part, address, d1, unit16(scale7To16(uint8_t(d2))), 0, 0);
+        if (d2 == 0) {
+          if (!captureKey(part, address, d1, 0.f, false)) noteOff(part, address, d1, 0.5f);
+        } else {
+          const float vel = unit16(scale7To16(uint8_t(d2)));
+          if (!captureKey(part, address, d1, vel, true)) noteOn(part, address, d1, vel, 0, 0);
+        }
         break;
-      case 0x8: noteOff(part, address, d1, float(d2) / 127.f); break;
+      case 0x8:
+        if (!captureKey(part, address, d1, 0.f, false)) noteOff(part, address, d1, float(d2) / 127.f);
+        break;
       case 0xA:
         perNoteController(part, address, d1, true, 0x100 /* poly pressure */, scale7To32(uint8_t(d2)));
         break;
@@ -1492,8 +1616,16 @@ bool Engine::handleChannelVoice(Part& part, const Ump& p, uint32_t take) {
   const int op = umpStatus(p), ch = umpChannel(p), b2 = umpByte2(p), b3 = umpByte3(p);
   const uint32_t v = p.w[1];
   switch (op) {
-    case kOpNoteOn: noteOn(part, address, b2 & 0x7F, unit16(uint16_t(v >> 16)), b3, uint16_t(v & 0xFFFF)); break;
-    case kOpNoteOff: noteOff(part, address, b2 & 0x7F, unit16(uint16_t(v >> 16))); break;
+    case kOpNoteOn: {
+      const float vel = unit16(uint16_t(v >> 16));
+      if (!captureKey(part, address, b2 & 0x7F, vel, true))
+        noteOn(part, address, b2 & 0x7F, vel, b3, uint16_t(v & 0xFFFF));
+      break;
+    }
+    case kOpNoteOff:
+      if (!captureKey(part, address, b2 & 0x7F, 0.f, false))
+        noteOff(part, address, b2 & 0x7F, unit16(uint16_t(v >> 16)));
+      break;
     case kOpPolyPressure: perNoteController(part, address, b2 & 0x7F, true, 0x100, v); break;
     case kOpPerNoteBend: perNoteController(part, address, b2 & 0x7F, true, 0x101, v); break;
     case kOpRegPerNoteCtrl: perNoteController(part, address, b2 & 0x7F, true, b3, v); break;
@@ -1616,6 +1748,7 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
   l.volume = 1;
   l.pan = 0;
   l.random = lanePseudoRandom(l.serial);
+  l.seq = part.seqStamp;
   l.quiet = 0;
   const float pitch = (lanePitchSemis(l) - 60.f) / 12.f;
   l.pitchTarget = pitch;
@@ -1629,7 +1762,7 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
     else l.pitchS.setTarget(pitch);
   }
   if (!wasActive) {
-    l.pressTarget = channelPressure(part, address);
+    l.pressTarget = shapePressure(part, channelPressure(part, address));
     l.pressS.reset(l.pressTarget);
     l.timbreTarget = channelTimbre(part, address);
     l.timbreS.reset(l.timbreTarget);
@@ -1668,8 +1801,9 @@ void Engine::noteOn(Part& part, MidiAddress address, int note, float vel, int at
   const float override = attrType == 3 ? float(attr) / 512.f : -1.f;
   if (part.mode == VoiceMode::Poly) {
     Lane& l = *lanes_[size_t(allocateLane(part, address, note))];
-    // A clip note-off and note-on can land before the next rendered gate sample.
-    const bool retrigger = l.active && (l.gate || (address.isClip() && l.info.gate));
+    // A clip or sequencer note-off and note-on can land before the next rendered gate sample.
+    const bool scheduled = address.isClip() || address.clipGroup == kGeneratorGroup;
+    const bool retrigger = l.active && (l.gate || (scheduled && l.info.gate));
     startLane(l, address, note, vel, retrigger, true, override);
     return;
   }
@@ -1687,11 +1821,13 @@ void Engine::noteOn(Part& part, MidiAddress address, int note, float vel, int at
     --part.noteStackSize;
   }
   const bool overlapping = part.noteStackSize > 0;
-  part.noteStack[size_t(part.noteStackSize++)] = {address, note, vel, override};
+  part.noteStack[size_t(part.noteStackSize++)] = {address, note, vel, override, part.seqStamp};
   Lane& l = *lanes_[size_t(part.firstLane)];
   switch (part.mode) {
     case VoiceMode::Mono:
-      startLane(l, address, note, vel, l.active && (l.gate || (address.isClip() && l.info.gate)), true, override);
+      startLane(l, address, note, vel,
+                l.active && (l.gate || ((address.isClip() || address.clipGroup == kGeneratorGroup) && l.info.gate)),
+                true, override);
       break;
     case VoiceMode::Legato:
       if (overlapping && l.active && l.gate) {
@@ -1727,7 +1863,9 @@ void Engine::releaseLane(Lane& l, float relVel) {
   const Part& part = parts_[size_t(l.part)];
   l.relVel = relVel;
   l.held = false;
-  if (l.address.isClip() ? part.clipChannels[l.address.clipSlot()].sustain : part.sustain) {
+  const bool pedal = l.address.isClip() ? part.clipChannels[l.address.clipSlot()].sustain
+                                        : part.sustain && l.address.clipGroup != kGeneratorGroup;
+  if (pedal) {
     l.sustained = true;
     return;
   }
@@ -1768,8 +1906,71 @@ void Engine::restoreMonoNote(Lane& l) {
   const float vel = changeSource ? prev.velocity : l.velocity;
   const float pitchOverride = changeSource || prev.address.isClip() ? prev.pitchOverride : -1.f;
   const bool triggered = l.triggered || !l.active;
+  const auto stamp = part.seqStamp;
+  part.seqStamp = prev.seq;
   startLane(l, prev.address, prev.note, vel, false, true, pitchOverride);
+  part.seqStamp = stamp;
   l.triggered = triggered;
+}
+
+// --- Step sequencer (audio thread) -------------------------------------------------------
+
+void Engine::applySequencer(int index, const seq::Settings& settings, uint64_t version) {
+  SeqState& st = *seqs_[size_t(index)];
+  if (version < st.version) return;  // a letter posted before the plan that already holds a newer edit
+  st.version = version;
+  st.gen.setSettings(settings);
+  const bool captures = st.gen.capturesKeys();
+  if (captures == st.captures) return;
+  st.captures = captures;
+  // Keys now feed the sequencer: voices they started would never hear their note-offs.
+  if (captures) releaseKeyVoices(parts_[size_t(index)]);
+  else st.gen.releaseKeys();
+}
+
+bool Engine::captureKey(Part& part, MidiAddress address, int note, float velocity, bool on) {
+  if (address.isClip() || address.clipGroup == kGeneratorGroup) return false;
+  SeqState& st = *seqs_[size_t(part.index)];
+  if (!st.gen.capturesKeys()) return false;
+  if (on) st.gen.keyDown(uint8_t(note & 0x7F), velocity);
+  else st.gen.keyUp(uint8_t(note & 0x7F));
+  return true;
+}
+
+void Engine::releaseKeyVoices(Part& part) {
+  const auto fromKeys = [](MidiAddress a) { return !a.isClip() && a.clipGroup != kGeneratorGroup; };
+  const auto end = std::remove_if(part.noteStack.begin(), part.noteStack.begin() + part.noteStackSize,
+                                  [&](const StackNote& note) { return fromKeys(note.address); });
+  part.noteStackSize = int(end - part.noteStack.begin());
+  for (int i = part.firstLane; i < part.laneEnd; ++i) {
+    Lane& l = *lanes_[size_t(i)];
+    if (!l.active || !l.gate || !fromKeys(l.address) || part.mode == VoiceMode::Drone) continue;
+    if (part.mode != VoiceMode::Poly && part.noteStackSize > 0) restoreMonoNote(l);
+    else releaseLane(l, l.relVel);
+  }
+}
+
+void Engine::runSequencer(Part& part, int index, bool viewTick) {
+  SeqState& st = *seqs_[size_t(index)];
+  const int n = st.gen.advance(genFrom_, genTo_, genRunning_, st.events.data(), int(st.events.size()));
+  const int channel = cur_ ? cur_->parts[size_t(index)].channel : 0;
+  const MidiAddress address{channel > 0 ? channel - 1 : 0, kGeneratorGroup, false};
+  for (int k = 0; k < n; ++k) {
+    const seq::NoteEvent& e = st.events[size_t(k)];
+    if (e.on) {
+      part.seqStamp = e.values;
+      noteOn(part, address, e.note, e.velocity, 0, 0);
+      part.seqStamp = kNeutralSeq;
+    } else {
+      noteOff(part, address, e.note, 0.5f);
+    }
+  }
+  const bool on = st.gen.settings().mode != seq::Mode::Off;
+  part.global.seqLive = on ? st.gen.live() : kNeutralSeq;
+  if (!viewTick) return;
+  for (int l = 0; l < seq::kLanes; ++l)
+    seqCursorView_[size_t(index)][size_t(l)].store(on ? st.gen.cursor(seq::Lane(l)) : -1, std::memory_order_relaxed);
+  seqStepView_[size_t(index)].store(st.gen.gridStep(), std::memory_order_relaxed);
 }
 
 void Engine::setSustain(Part& part, bool on) {
@@ -1969,7 +2170,10 @@ void Engine::controlChange(Part& part, MidiAddress address, int cc, float v01, u
         registeredController(part, address, part.rpnMsb[size_t(ch)], part.rpnLsb[size_t(ch)], v);
       break;
     }
-    case 120: allNotesOff(part, true, true); break;
+    case 120:
+      allNotesOff(part, true, true);
+      seqs_[size_t(part.index)]->gen.clearKeys();
+      break;
     case 121:
       part.chBend.fill(0);
       part.chPressure.fill(0);
@@ -1978,7 +2182,10 @@ void Engine::controlChange(Part& part, MidiAddress address, int cc, float v01, u
       part.global.expression = 1;
       setSustain(part, false);
       break;
-    case 123: allNotesOff(part, false, true); break;
+    case 123:
+      allNotesOff(part, false, true);
+      seqs_[size_t(part.index)]->gen.clearKeys();
+      break;
     default: break;
   }
   if (slot == 0) part.global.sustain = part.sustain ? 1.f : 0.f;

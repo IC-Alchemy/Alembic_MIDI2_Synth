@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@
 #include "core/module.h"
 #include "core/patch.h"
 #include "core/queue.h"
+#include "core/step_sequencer.h"
 #include "core/ump.h"
 #include "rpdsp/knob_bank.h"
 #include "rpdsp/parameter_smoother.h"
@@ -119,6 +121,18 @@ class Engine {
   // Control thread. The MIDI inputs now open: display name and Ump::source.
   // A Note In whose `source` names an input not in this list never matches
   // (silent) until a later call lists it. Call whenever inputs open or close.
+  // Control thread. A part's step sequencer and arpeggiator, by Note In id: kept in
+  // patch() and handed to the audio thread without recompiling the plan.
+  void setSequencer(const std::string& noteInId, const seq::Settings& settings);
+  // Control thread. How scale degrees become note numbers for every part's sequencer.
+  void setSequencerScale(const seq::ScaleMap& map);
+  // Control thread. The part index (engine order) of a Note In in patch(), or -1.
+  int partIndexOf(const std::string& noteInId) const;
+  // Any thread. The step each lane of a part's sequencer is on (-1 while it is off),
+  // and the grid step it last played.
+  int seqCursor(int part, int lane) const;
+  int64_t seqStep(int part) const;
+
   void setInputSources(const std::vector<std::pair<std::string, uint16_t>>& connected);
   // Control thread. True when that Note In names a source not in the last
   // setInputSources list.
@@ -207,6 +221,7 @@ class Engine {
     MidiAddress address;
     int note = 0;
     float velocity = 0, pitchOverride = -1;
+    std::array<float, 5> seq{0.5f, 0, 0, 0, 0};  // sequencer values, restored with the note
   };
   struct ClipChannel {
     float bend = 0, bendRange = -1, pressure = 0, timbre = 0.5f;
@@ -218,6 +233,7 @@ class Engine {
     int index = 0, firstLane = 0, laneEnd = 1;
     VoiceMode mode = VoiceMode::Poly;
     bool allChannels = true, sustain = false, mpeOn = false;
+    bool firmPressure = false;  // Note In "Pressure curve": Firm squares the pressure
     bool mpe() const { return allChannels && mpeOn; }
     std::array<StackNote, 16> noteStack{};
     int noteStackSize = 0;
@@ -231,8 +247,29 @@ class Engine {
     float lastPitchVoct = 0, lastVelocity = 0;
     std::array<float, kBlock> anyGate{}, lastPitch{};
     int focusLane = -1;
+    // The sequencer values the next started note takes (neutral for notes from keys).
+    std::array<float, seq::kValues> seqStamp{0.5f, 0, 0, 0, 0};
   };
   struct Lane;
+  // A part's sequencer on the audio thread, and the mailbox that brings it new settings.
+  struct SeqState {
+    seq::Generator gen;
+    std::array<seq::NoteEvent, 192> events{};
+    uint64_t id = 0;
+    uint64_t version = 0;  // newest edit applied; an older letter or plan never undoes it
+    bool captures = false;
+  };
+  struct SeqMail {
+    std::atomic<bool> ready{false};
+    uint64_t id = 0, version = 0, patchLoad = 0;
+    seq::Settings settings;
+  };
+  static constexpr int kGeneratorGroup = -2;  // MidiAddress::clipGroup of sequencer notes
+  void flushSequencers();
+  void applySequencer(int part, const seq::Settings& settings, uint64_t version);
+  void runSequencer(Part& part, int index, bool viewTick);
+  bool captureKey(Part& part, MidiAddress address, int note, float velocity, bool on);
+  void releaseKeyVoices(Part& part);
   int resolveInputSource(const std::string& name) const;
   void publish(std::shared_ptr<Plan> plan);
   std::shared_ptr<Plan> compile(const Patch& p, const Plan* previous);
@@ -254,6 +291,8 @@ class Engine {
   int allocateLane(const Part& part, MidiAddress address, int note);
   float lanePitchSemis(const Lane& l) const;
   static float& channelPressure(Part& part, MidiAddress address);
+  // Firm needs a harder press for the top of the range; 0 and 1 stay put.
+  static float shapePressure(const Part& part, float x) { return part.firmPressure ? x * x : x; }
   static float channelTimbre(const Part& part, MidiAddress address);
   static float& channelBend(Part& part, MidiAddress address);
   void controlChange(Part& part, MidiAddress address, int cc, float v01, uint32_t raw32);
@@ -343,6 +382,19 @@ class Engine {
   bool extRunning_ = false;
   bool extActive_ = false;
   double extLastSeen_ = -1e9;
+
+  // Step sequencers (audio thread) and their mailboxes (control thread writes when not ready).
+  std::array<std::unique_ptr<SeqState>, Patch::kMaxNoteIns> seqs_;
+  std::array<std::unique_ptr<SeqMail>, Patch::kMaxNoteIns> seqMail_;
+  std::map<std::string, std::pair<seq::Settings, uint64_t>> seqWanted_;  // control thread: waiting for a mailbox
+  uint64_t seqVersion_ = 0;  // control thread: counts sequencer edits
+  seq::ScaleMap scaleWanted_, scaleMail_;
+  bool scalePending_ = false;
+  std::atomic<bool> scaleReady_{false};
+  double genFrom_ = 0, genTo_ = 0;  // this block's span of the transport, in beats
+  bool genRunning_ = false;
+  std::array<std::array<std::atomic<int>, seq::kLanes>, Patch::kMaxNoteIns> seqCursorView_{};
+  std::array<std::atomic<int64_t>, Patch::kMaxNoteIns> seqStepView_{};
 
   // Shared constant buffers.
   std::array<float, kBlock> zeros_{}, ones_{};

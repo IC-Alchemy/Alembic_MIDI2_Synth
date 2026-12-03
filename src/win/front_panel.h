@@ -2,7 +2,8 @@
 // The front panel pages and the controls shared with focused Patch cards.
 //
 //   Play        sound, expression, modulation and effects controls for performing
-//   Presets     the preset catalog and each part's MIDI routing
+//   Sequencer   each part's step sequencer and arpeggiator (win/sequencer_view.h)
+//   Presets    the preset catalog and each part's MIDI routing
 //   Intonation  the tuning, tonic, A4 and scale, shared with a linked Launchpad
 //   Launchpad   a Launchpad Pro MIDI 2.0's scale and pad settings over MIDI-CI
 //   MIDI-CI     Alembic's responder, other MIDI-CI devices, and the traffic
@@ -44,6 +45,7 @@ struct RemoteView;
 namespace alembic::win {
 
 class MonitorView;
+class SequencerView;
 
 // Parameter readouts shared by the front panel and Patch inspector.
 std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value);
@@ -63,7 +65,7 @@ struct FrontHost {
 
 class FrontPanel {
  public:
-  enum Page { Play, Presets, Intonation, Launchpad, Ci, Monitor, PatchPage, Clip, PageCount };
+  enum Page { Play, Sequencer, Presets, Intonation, Launchpad, Ci, Monitor, PatchPage, Clip, PageCount };
 
   FrontPanel(ui::Ui& ui, Instrument& inst, FrontHost host);
   ~FrontPanel();
@@ -196,10 +198,15 @@ class FrontPanel {
   void drawPresets(ui::Rect r);
   void drawIntonation(ui::Rect r);
   void drawLaunchpad(ui::Rect r);
+  // The Launchpad page's pads column: the surface (split) and the play options, one list or one per half.
+  void drawLaunchpadPads(ui::Rect c, const RemoteView& v);
   void drawCi(ui::Rect r);
-  // One member of a remote resource, from its schema. Returns the rect used.
+  // How memberRow lays a row out. Roomy: a hint line under it. Dense: a shorter row with the hint as a
+  // tooltip, a segmented control only where its options fit. Narrow: Dense with a drop-down for every enum.
+  enum class RowStyle { Roomy, Dense, Narrow };
+  // One member of a remote resource, from its schema.
   void memberRow(ui::Rect& body, const RemoteView& v, const std::string& res, const std::string& member,
-                 const Json& prop, const Json& value, float labelW);
+                 const Json& prop, const Json& value, float labelW, RowStyle style = RowStyle::Roomy);
 
   void section(ui::Rect& body, std::wstring_view title);
 
@@ -208,6 +215,7 @@ class FrontPanel {
   Instrument& inst;
   FrontHost host;
   std::unique_ptr<MonitorView> monitor_;
+  std::unique_ptr<SequencerView> sequencer_;
 
   int page_ = Play;
   int presetCategory_ = 0;  // 0 is the full catalog

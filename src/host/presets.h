@@ -15,14 +15,22 @@ namespace alembic {
 struct Preset {
   Patch patch;
   bool factory = true;
+  bool archived = false;       // a factory preset kept out of the default list
   std::filesystem::path file;  // user presets only
 };
 
-// The factory set: Funk Clav, Echo Pluck and Tape Memory, then the eight
-// Launchpad pressure pads.
-std::vector<Patch> factoryPatches();
-// What sanitize() had to drop from the factory set (should be empty; tests check).
+// The factory set comes in two parts. The default list is what the preset
+// menu shows: the Dual presets, the classic Moog mono leads, the dry keys and
+// poly synths, the pads, then the sequencer presets. Every one of them sets the
+// key and the Launchpad settings it is played with. The archive holds every other factory preset,
+// unchanged; the Presets page can show it again.
+enum class FactorySet { Default, Archived, All };
+std::vector<Patch> factoryPatches(FactorySet set = FactorySet::Default);
+// What sanitize() had to drop from the whole factory set (should be empty; tests check).
 std::vector<std::string> factoryPatchProblems();
+
+// The scales the default list cycles through, in order (core/intonation.h numbering).
+constexpr int kDefaultScales[3] = {3, 2, 26};  // Mixolydian, Dorian, Lydian Dominant
 
 // Tidy: columns left to right by signal depth, each column ordered to cut cable
 // crossings and lined up so cables run straight where they can. Modules that take
@@ -33,13 +41,18 @@ void autoLayout(Patch& p);
 
 class PresetBank {
  public:
-  PresetBank();
+  explicit PresetBank(bool showArchived = false);
   // Loads the user folder (created if missing). Returns problems found.
   std::vector<std::string> loadUserFolder(const std::filesystem::path& dir);
   // Saves `patch` as a user preset (file name from the patch name). Returns
   // its index, or -1 on failure.
   int saveUser(const Patch& patch, std::string* error = nullptr);
   bool removeUser(int index, std::string* error = nullptr);
+
+  // The archived factory presets, listed after the default ones (and before
+  // the user presets) while shown. Indexes after the default list move.
+  bool showArchived() const { return showArchived_; }
+  void setShowArchived(bool on);
 
   int size() const { return int(presets_.size()); }
   const Preset& at(int i) const { return presets_[size_t(i)]; }
@@ -49,6 +62,7 @@ class PresetBank {
  private:
   std::vector<Preset> presets_;
   std::filesystem::path userDir_;
+  bool showArchived_ = false;
 };
 
 }  // namespace alembic

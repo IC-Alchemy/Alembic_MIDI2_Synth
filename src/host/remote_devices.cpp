@@ -124,7 +124,7 @@ void RemoteDevices::readResourceList(uint32_t muid) {
     v->status.clear();
     if (v->resource(kScaleList)) refresh(muid, kScaleList);
     if (v->resource(kTuningList)) refresh(muid, kTuningList);
-    for (const char* res : {kScale, kPlay}) {
+    for (const char* res : {kScale, kPlay, kSurface}) {
       const RemoteResource* rr = v->resource(res);
       if (!rr) continue;
       refresh(muid, res);
@@ -149,6 +149,7 @@ void RemoteDevices::absorb(uint32_t muid, const std::string& resource, const std
   if (!err.empty()) return;
   if (resource == kScale && j.isObject()) v->scale = std::move(j);
   else if (resource == kPlay && j.isObject()) v->play = std::move(j);
+  else if (resource == kSurface && j.isObject()) v->surface = std::move(j);
   else if (resource == kTuningList && j.isArray()) v->tuningList = std::move(j);
   else if (resource == kScaleList && j.isArray()) {
     v->scaleNames.clear();
@@ -178,7 +179,10 @@ bool RemoteDevices::changeMembers(uint32_t muid, const std::string& resource, co
   if (!v || !members.isObject()) return false;
   const RemoteResource* rr = v->resource(resource);
   if (!rr || !rr->canSet) return false;
-  Json* cached = resource == kScale ? &v->scale : resource == kPlay ? &v->play : nullptr;
+  Json* cached = resource == kScale     ? &v->scale
+                 : resource == kPlay    ? &v->play
+                 : resource == kSurface ? &v->surface
+                                        : nullptr;
   Json body = Json::object();
   if (cached && cached->isObject()) {
     for (const auto& kv : cached->members()) body.set(kv.first, kv.second);

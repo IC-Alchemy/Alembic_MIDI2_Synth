@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--list") {
-      const auto presets = factoryPatches();
+      const auto presets = factoryPatches(FactorySet::All);
       for (size_t p = 0; p < presets.size(); ++p) {
         std::printf("%2zu  %-18s %zu modules\n", p, presets[p].name.c_str(), presets[p].modules.size());
       }
@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
     patch = Patch::fromJson(j, &problems);
     for (const auto& p : problems) std::fprintf(stderr, "%s: %s\n", patchFile.c_str(), p.c_str());
   } else {
-    const auto presets = factoryPatches();
+    const auto presets = factoryPatches(FactorySet::All);
     char* end = nullptr;
     const long idx = std::strtol(presetArg.c_str(), &end, 10);
     int found = -1;

@@ -473,6 +473,11 @@ PresetMerge Patch::addPreset(const Patch& other) {
     rewriteTarget(route.to);
     merged.mods.push_back(std::move(route));
   }
+  for (const auto& kv : other.sequencers) {
+    std::string id = kv.first;
+    rewriteId(id);
+    merged.sequencers[id] = kv.second;
+  }
   merged.name += " + " + other.name;
   auto problems = merged.sanitize();
   // Allocate after sanitize so links to the removed mixer do not affect routing.
@@ -675,6 +680,15 @@ std::vector<std::string> Patch::sanitize() {
   modules = std::move(kept);
   for (auto& m : modules)
     if (!m.part.empty() && !noteIds.count(m.part)) m.part.clear();
+  for (auto it = sequencers.begin(); it != sequencers.end();) {
+    if (!noteIds.count(it->first)) {
+      dropped.push_back("sequencer " + it->first + ": no such Note In");
+      it = sequencers.erase(it);
+    } else {
+      it->second = seq::sanitized(it->second);
+      ++it;
+    }
+  }
 
   // Cables: existing output -> existing input, one cable per input.
   std::set<std::pair<std::string, std::string>> usedInputs;
@@ -826,6 +840,18 @@ Json Patch::toJson() const {
     rs.push(std::move(o));
   }
   j.set("mods", std::move(rs));
+  if (launchpad.isObject()) j.set("launchpad", launchpad);
+  if (keyScale >= 0) {
+    Json key = Json::object();
+    key.set("tonic", keyTonic);
+    key.set("scale", keyScale);
+    j.set("key", std::move(key));
+  }
+  if (!sequencers.empty()) {
+    Json sq = Json::object();
+    for (const auto& kv : sequencers) sq.set(kv.first, seq::toJson(kv.second));
+    j.set("sequencers", std::move(sq));
+  }
   return j;
 }
 
@@ -869,6 +895,15 @@ Patch Patch::fromJson(const Json& j, std::vector<std::string>* problems) {
   for (const auto& c : j["cables"].items()) p.cables.push_back(Cable{portFrom(c["from"]), portFrom(c["to"])});
   for (const auto& r : j["mods"].items())
     p.mods.push_back(ModRoute{portFrom(r["from"]), portFrom(r["to"]), float(r["depth"].asNumber(0.25))});
+  if (j["launchpad"].isObject()) p.launchpad = j["launchpad"];
+  if (j["key"].isObject()) {
+    const int scale = j["key"]["scale"].asInt(-1);
+    if (scale >= 0) {
+      p.keyScale = scale;
+      p.keyTonic = std::clamp(j["key"]["tonic"].asInt(0), 0, 11);
+    }
+  }
+  for (const auto& kv : j["sequencers"].members()) p.sequencers[kv.first] = seq::fromJson(kv.second);
   auto dropped = p.sanitize();
   if (problems) problems->insert(problems->end(), dropped.begin(), dropped.end());
   const int version = j["version"].asInt(1);

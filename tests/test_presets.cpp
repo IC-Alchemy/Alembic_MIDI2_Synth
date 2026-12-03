@@ -1,17 +1,17 @@
-// Factory presets: the set and its order, a clean load, a sensible amount of
-// sound from a chord, and every voice freed. Also presets merged into one
-// patch as parts (the top bar "+"), and Rhythm Sequencer masks on the
-// transport grid.
+// Factory presets: they load cleanly, cover every module type,
+// make a sensible amount of sound from a chord, and free their voices.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <initializer_list>
-#include <set>
+#include <iterator>
 #include <string>
+#include <set>
 #include <vector>
 
 #include "core/engine.h"
+#include "core/intonation.h"
 #include "host/preset_builder.h"
 #include "host/presets.h"
 #include "rpdsp/transport.h"
@@ -21,11 +21,11 @@ using namespace alembic;
 
 namespace {
 constexpr const char* kPressurePads = "Pressure Pads";
+constexpr const char* kFutureBass = "Future Bass";
+constexpr const char* kDual = "Dual";
 
-// Merges factory presets into one patch the way the top bar "+" does
-// (Patch::addPreset): each becomes a part with its own Note In and Output.
 Patch mergePresets(std::initializer_list<const char*> names) {
-  const auto presets = factoryPatches();
+  const auto presets = factoryPatches(FactorySet::All);
   Patch p;
   for (const char* name : names) {
     const auto source = std::find_if(presets.begin(), presets.end(), [&](const Patch& c) { return c.name == name; });
@@ -43,28 +43,28 @@ const PatchModule* partOutput(const Patch& p, const std::string& part) {
     if (m.type == "io.out" && p.partOf(m) == part) return &m;
   return nullptr;
 }
-}  // namespace
+}
 
-TEST(presets_load_cleanly_in_factory_order) {
+TEST(presets_load_cleanly_and_cover_every_module) {
   const auto problems = factoryPatchProblems();
   for (const auto& p : problems) CHECK_MSG(false, "%s", p.c_str());
-  const std::vector<std::string> expected = {"Funk Clav",     "Echo Pluck",       "Tape Memory",    "Opal Strata",
-                                             "Antenna Choir", "Velvet Orbit",     "Copper Rain",    "Icebound Signal",
-                                             "Ash Breathing", "Paper Satellites", "Umbra Tide"};
-  std::vector<std::string> names;
-  for (const auto& p : factoryPatches()) {
-    names.push_back(p.name);
+  std::set<std::string> used, names;
+  for (const auto& p : factoryPatches(FactorySet::All)) {
+    CHECK_MSG(names.insert(p.name).second, "duplicate name %s", p.name.c_str());
+    for (const auto& m : p.modules) used.insert(m.type);
     // Round trip through JSON changes nothing.
     std::vector<std::string> pr;
     const Patch q = Patch::fromJson(p.toJson(), &pr);
     CHECK_MSG(pr.empty(), "%s: round trip dropped %zu", p.name.c_str(), pr.size());
     CHECK(q.toJson().dump() == p.toJson().dump());
   }
-  CHECK(names == expected);
+  for (const auto& d : moduleRegistry())
+    CHECK_MSG(used.count(d.type), "no preset uses %s", d.type.c_str());
 }
 
 TEST(presets_play_a_chord_and_release) {
-  for (const auto& patch : factoryPatches()) {
+  for (const auto& patch : factoryPatches(FactorySet::All)) {
+    if (patch.finalOutput()) continue;  // Multipart patches have their own audition below.
     Engine e;
     e.prepare(48000, 256);
     e.loadPatch(patch);
@@ -104,7 +104,7 @@ TEST(presets_play_a_chord_and_release) {
 TEST(pressure_pads_gate_each_note_and_open_three_delay_clouds) {
   int pads = 0;
   int pressureDelays = 0;
-  for (const auto& patch : factoryPatches()) {
+  for (const auto& patch : factoryPatches(FactorySet::All)) {
     if (patch.category != kPressurePads) continue;
     ++pads;
     CHECK(patch.voiceMode == VoiceMode::Poly && patch.lanes() == 8);
@@ -177,6 +177,573 @@ TEST(pressure_pads_gate_each_note_and_open_three_delay_clouds) {
   }
   CHECK(pads == 8);
   CHECK(pressureDelays == 3);
+}
+
+TEST(future_bass_keeps_one_voice_and_responds_to_both_midi_controls) {
+  constexpr int note = 36;
+  constexpr int block = 256;
+  int presets = 0;
+  std::set<std::pair<std::string, std::string>> velocityTargets;
+  for (const auto& patch : factoryPatches(FactorySet::All)) {
+    if (patch.category != kFutureBass) continue;
+    ++presets;
+    CHECK(patch.polyphony == 1);
+    CHECK(patch.voiceMode == VoiceMode::Mono);
+    for (const auto& route : patch.mods) {
+      if (route.from.module != "note" || route.from.port != "vel") continue;
+      const auto* target = patch.find(route.to.module);
+      if (target) CHECK(velocityTargets.emplace(target->type, route.to.port).second);
+    }
+
+    auto audition = [&](uint16_t velocity, uint32_t pressure) {
+      Engine e;
+      e.prepare(48000, block);
+      e.loadPatch(patch);
+      std::array<float, block> l{}, r{};
+      e.process(l.data(), r.data(), block);
+      CHECK(e.sendUmp(m2NoteOn(0, note, velocity)));
+      std::vector<float> sound;
+      sound.reserve(288 * block);
+      float peak = 0;
+      for (int b = 0; b < 384; ++b) {
+        if (b == 12) CHECK(e.sendUmp(m2PolyPressure(0, note, 0x0cccccccu)));  // 5%, inside the dead zone
+        if (b == 32) CHECK(e.sendUmp(m2PolyPressure(0, note, pressure)));
+        e.process(l.data(), r.data(), block);
+        if (b == 31) CHECK(e.laneOutput("aftertouch", 0, 0) == 0.f);
+        if (b == 32) CHECK(e.laneOutput("aftertouch", 0, 0) < 0.16f);
+        if (b == 95 && pressure != 0) CHECK(e.laneOutput("aftertouch", 0, 0) > 0.99f);
+        if (b >= 96) sound.insert(sound.end(), l.begin(), l.end());
+        for (int i = 0; i < block; ++i) peak = std::max({peak, std::fabs(l[i]), std::fabs(r[i])});
+      }
+      CHECK_MSG(peak > 0.15f && peak < 0.89f, "%s: bass peak %.4f", patch.name.c_str(), peak);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.sendUmp(m2NoteOn(0, note + 7, velocity)));
+      e.process(l.data(), r.data(), block);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.laneView(0).note == note + 7);
+      CHECK(e.sendUmp(m2NoteOff(0, note + 7)));
+      e.process(l.data(), r.data(), block);
+      CHECK(e.activeVoices() == 1);
+      CHECK(e.laneView(0).note == note);
+      return sound;
+    };
+    const auto soft = audition(13107, 0);
+    const auto hard = audition(58982, 0);
+    const auto pressed = audition(13107, 0xffffffffu);
+    auto difference = [](const auto& a, const auto& b) {
+      double energy = 0;
+      for (size_t i = 0; i < a.size(); ++i) {
+        const double delta = double(a[i]) - b[i];
+        energy += delta * delta;
+      }
+      return std::sqrt(energy / double(a.size()));
+    };
+    const double velocity = difference(soft, hard);
+    CHECK_MSG(velocity > 0.01, "%s: velocity difference %.5f RMS", patch.name.c_str(), velocity);
+    const double pressure = difference(soft, pressed);
+    CHECK_MSG(pressure > 0.01, "%s: pressure difference %.5f RMS", patch.name.c_str(), pressure);
+  }
+  CHECK(presets == 8);
+  CHECK(velocityTargets.size() == 8);
+}
+
+TEST(future_bass_jaw_phrase_stays_on_the_transport_grid) {
+  const auto presets = factoryPatches(FactorySet::All);
+  const auto jaw = std::find_if(presets.begin(), presets.end(), [](const auto& patch) {
+    return patch.name == "Antimatter Jaw";
+  });
+  CHECK(jaw != presets.end());
+  if (jaw == presets.end()) return;
+  constexpr std::array<bool, 16> expected{
+      true, true, true, false, true, true, true, false, true, true, true, true, true, true, true, false};
+  constexpr int block = 64;
+  for (float tempo : {96.f, 140.f}) {
+    Patch patch = *jaw;
+    patch.tempo = tempo;
+    Engine e;
+    e.prepare(48000, block);
+    e.loadPatch(patch);
+    std::array<float, block> l{}, r{};
+    CHECK(e.sendUmp(m2NoteOn(0, 36, 45000)));
+    for (size_t step = 0; step < expected.size(); ++step) {
+      const double middle = (double(step) + 0.5) / 4.0;
+      for (int b = 0; b < 480 && e.beatPosition() < middle; ++b) e.process(l.data(), r.data(), block);
+      CHECK(e.beatPosition() >= middle);
+      const float gate = e.laneOutput("phrase", 0, 0);
+      CHECK_MSG((gate > 0.5f) == expected[step], "%.0f BPM step %zu: gate %.3f", tempo, step, gate);
+    }
+  }
+}
+
+TEST(multi_presets_have_the_expected_parts_and_mixer_channels) {
+  struct Expected {
+    const char* name;
+    std::initializer_list<const char*> roles;
+    bool layer = false;
+  };
+  const Expected expected[] = {
+      {"Sub & Tines", {"bass", "keys"}},
+      {"Brass Section", {"strings", "brass"}},
+      {"Acid Garden", {"acid", "garden"}},
+      {"Choir Bells", {"choir", "bells"}, true},
+      {"Walking Flute", {"walker", "flute"}},
+      {"Organ Grinder", {"bass", "organ"}},
+      {"Kalimba Wind", {"wind", "kalimba"}},
+      {"Silk Harmonica", {"silk", "harmonica"}, true},
+      {"Full Band", {"kick", "snare", "hats", "bass", "keys", "strings", "brass", "lead"}},
+      {"Chamber Physics", {"nylon", "kalimba", "marimba", "bowed", "harmonica", "flute", "choir", "resonator"}},
+      {"Neon Drive", {"kick", "hats", "bass", "saw", "lead", "pad", "arp", "tape"}},
+      {"Funk Unit", {"kick", "snare", "hats", "bass", "clav", "organ", "brass", "sub"}},
+      {"Ambient Field", {"wind", "prism", "smear", "chime", "formant", "choir", "cathedral", "shimmer"}},
+      {"Machine Room", {"pulse", "walker", "sparkle", "clock", "acid", "ring", "perc", "chaos"}},
+      {"Pico Orchestra", {"analog", "digital", "bass", "lead", "square", "pad", "perc", "pluck"}},
+      {"Strange Attractors", {"garden", "symbiote", "double", "orrery", "prism", "storm", "spectral", "morph"}},
+  };
+  // The combos and ensembles are archived, in their old order.
+  const auto presets = factoryPatches(FactorySet::Archived);
+  size_t index = 0;
+  while (index < presets.size() && presets[index].name != expected[0].name) ++index;
+  CHECK(index + std::size(expected) <= presets.size());
+  if (index + std::size(expected) > presets.size()) return;
+  const auto& note = *findModule("io.note");
+  const auto& mixer = *findModule("io.final");
+  for (const auto& spec : expected) {
+    const auto& p = presets[index++];
+    const bool combo = spec.roles.size() == 2;
+    CHECK_MSG(p.name == spec.name, "expected %s, got %s", spec.name, p.name.c_str());
+    CHECK(p.category == (combo ? "Combos" : "Ensembles"));
+    const auto roles = p.noteIns();
+    CHECK(roles == std::vector<std::string>(spec.roles.begin(), spec.roles.end()));
+    const auto* final = p.finalOutput();
+    CHECK(final && final->param(mixer, mixer.paramIndex("clip")) == 1.f);
+    if (!final) continue;
+    int voices = 0, channel = 0;
+    for (const auto* role : spec.roles) {
+      ++channel;
+      const auto* input = p.find(role);
+      CHECK(input && input->type == "io.note");
+      if (input && input->type == "io.note") {
+        CHECK(input->param(note, note.paramIndex("channel")) == (spec.layer ? 1 : channel));
+        const int count = int(input->param(note, note.paramIndex("voices")));
+        CHECK(count > 0);
+        voices += count;
+      }
+      const auto* output = p.find(std::string(role) + "_out");
+      CHECK(output && output->type == "io.out" && p.partOf(*output) == role);
+      if (output) CHECK(p.finalChannelOf(output->id) == channel - 1);
+    }
+    CHECK(voices <= kMaxLanes);
+    for (const auto& m : p.modules)
+      if (m.type == "io.out") CHECK(p.finalChannelOf(m.id) >= 0);
+  }
+}
+
+TEST(multi_presets_sound_on_each_part_with_master_headroom) {
+  for (const auto& patch : factoryPatches(FactorySet::All)) {
+    const auto* final = patch.finalOutput();
+    if (!final) continue;
+    const auto roles = patch.noteIns();
+    const auto& note = *findModule("io.note");
+    std::set<int> channels;
+    for (const auto& role : roles) channels.insert(int(patch.find(role)->param(note, note.paramIndex("channel"))) - 1);
+    auto audition = [&](const std::set<int>& playing) {
+      Engine e;
+      constexpr int chunk = 256;
+      e.prepare(48000, chunk);
+      e.loadPatch(patch);
+      std::array<float, chunk> l{}, r{};
+      std::array<float, Patch::kFinalChannels> peaks{};
+      float master = 0.f;
+      bool finite = true;
+      auto run = [&](int frames) {
+        for (int done = 0; done < frames;) {
+          const int n = std::min(chunk, frames - done);
+          e.process(l.data(), r.data(), n);
+          for (int i = 0; i < n; ++i) {
+            finite = finite && std::isfinite(l[size_t(i)]) && std::isfinite(r[size_t(i)]);
+            master = std::max({master, std::abs(l[size_t(i)]), std::abs(r[size_t(i)])});
+          }
+          for (size_t k = 0; k < roles.size(); ++k)
+            peaks[k] = std::max(peaks[k], e.readout(final->id, 4 + int(k)));
+          done += n;
+        }
+      };
+      auto send = [&](Ump packet) {
+        packet.source = 3;
+        CHECK(e.sendUmp(packet));
+      };
+      run(960);
+      for (int n : {48, 55, 60, 64})
+        for (int ch : playing) {
+          send(m2NoteOn(uint8_t(ch), uint8_t(n), 49151));
+          // A dual preset's pad is silent until pressed hard.
+          if (patch.category == kDual) send(m2PolyPressure(uint8_t(ch), uint8_t(n), 0xffffffffu));
+        }
+      run(96000);
+      for (int n : {48, 55, 60, 64})
+        for (int ch : playing) send(m2NoteOff(uint8_t(ch), uint8_t(n)));
+      run(144000);
+      CHECK_MSG(finite, "%s: non-finite output", patch.name.c_str());
+      return std::make_pair(master, peaks);
+    };
+    for (int channel : channels) {
+      const auto solo = audition({channel});
+      for (size_t k = 0; k < roles.size(); ++k) {
+        const auto* input = patch.find(roles[k]);
+        if (input->param(note, note.paramIndex("channel")) == channel + 1)
+          CHECK_MSG(solo.second[k] > 0.f, "%s: %s is silent", patch.name.c_str(), input->id.c_str());
+      }
+    }
+    const float peak = audition(channels).first;
+    CHECK_MSG(peak <= 0.89f, "%s: master peak %.4f", patch.name.c_str(), peak);
+  }
+}
+
+TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
+  const auto presets = factoryPatches(FactorySet::All);
+  const auto& note = *findModule("io.note");
+  std::set<std::string> velocityWays;
+  int duals = 0;
+  for (size_t index = 0; index < presets.size(); ++index) {
+    const auto& patch = presets[index];
+    if (patch.category != kDual) continue;
+    ++duals;
+    CHECK_MSG(index < 24, "%s is not at the top of the default list", patch.name.c_str());
+    CHECK(patch.noteIns() == std::vector<std::string>({"pad", "lead"}));
+    const auto* pad = patch.find("pad");
+    const auto* lead = patch.find("lead");
+    const auto* final = patch.finalOutput();
+    CHECK(pad && lead && final);
+    if (!pad || !lead || !final) continue;
+    CHECK(pad->param(note, note.paramIndex("channel")) == 1.f);
+    CHECK(lead->param(note, note.paramIndex("channel")) == 2.f);
+    CHECK(pad->param(note, note.paramIndex("voices")) + lead->param(note, note.paramIndex("voices")) <= kMaxLanes);
+    // Every filter on both sides is the Moog ladder.
+    int ladders = 0;
+    for (const auto& m : patch.modules) {
+      CHECK_MSG(m.type.rfind("filt.", 0) != 0 || m.type == "filt.moog", "%s: %s", patch.name.c_str(), m.type.c_str());
+      ladders += m.type == "filt.moog";
+    }
+    CHECK(ladders == 2);
+    // No noise on either side; the lead is a Karplus string.
+    int strings = 0;
+    for (const auto& m : patch.modules) {
+      CHECK_MSG(m.type != "osc.noise", "%s: noise", patch.name.c_str());
+      strings += m.type == "phys.string" || m.type == "phys.eks" || m.type == "phys.ks";
+    }
+    CHECK_MSG(strings >= 1, "%s: no Karplus string", patch.name.c_str());
+    // Each lead answers velocity in its own way.
+    std::vector<std::string> targets;
+    for (const auto& r : patch.mods)
+      if (r.from.module == "lead" && r.from.port == "vel") {
+        const auto* m = patch.find(r.to.module);
+        targets.push_back((m ? m->type : r.to.module) + "." + r.to.port);
+      }
+    std::sort(targets.begin(), targets.end());
+    std::string joined;
+    for (const auto& t : targets) joined += t + " ";
+    CHECK_MSG(targets.size() >= 2, "%s: %zu velocity targets", patch.name.c_str(), targets.size());
+    CHECK_MSG(velocityWays.insert(joined).second, "%s: velocity like another dual (%s)", patch.name.c_str(),
+              joined.c_str());
+
+    // The Launchpad settings: split, pad below with instant aftertouch, lead above with the hard curve.
+    const Json& surface = patch.launchpad["X-SurfaceSettings"];
+    const Json& play = patch.launchpad["X-PlayOptions"];
+    CHECK(surface["splitMode"].asString("") == "x" && surface["upperChannel"].asInt(0) == 2);
+    CHECK(play["channel"].asInt(0) == 1 && play["pressureMode"].asString("") == "poly");
+    CHECK(play["velocityMode"].asString("") == "peakWindow" && play["velocityCurve"].asString("") == "linear");
+    CHECK(play["pressureThreshold"].asString("") == "instant");
+    CHECK(play["pressureSmoothing"].asString("") == "heavy" && play["pressureResponse"].asString("") == "heavy");
+    CHECK(play["upperVelocityMode"].asString("") == "twoStage");
+    CHECK(play["upperVelocityCurve"].asString("") == "hard");
+    CHECK(play["upperPressureMode"].asString("") == "poly");
+    CHECK(play["upperPressureThreshold"].asString("") == "med");
+    CHECK(play["upperPressureSmoothing"].asString("") == "heavy");
+    CHECK(play["upperPressureResponse"].asString("") == "heavy");
+
+    Engine e;
+    constexpr int chunk = 256;
+    e.prepare(48000, chunk);
+    e.loadPatch(patch);
+    std::array<float, chunk> l{}, r{};
+    auto render = [&](int blocks, int part = -1) {
+      float peak = 0.f;
+      for (int block = 0; block < blocks; ++block) {
+        e.process(l.data(), r.data(), chunk);
+        if (part >= 0) {
+          peak = std::max(peak, e.readout(final->id, 4 + part));
+        } else {
+          for (int i = 0; i < chunk; ++i) peak = std::max({peak, std::abs(l[size_t(i)]), std::abs(r[size_t(i)])});
+        }
+      }
+      return peak;
+    };
+    auto send = [&](Ump packet) {
+      packet.source = 3;
+      CHECK(e.sendUmp(packet));
+    };
+    const int padPart = patch.finalChannelOf("pad_out");
+    const int leadPart = patch.finalChannelOf("lead_out");
+
+    // The lead pressing hard leaves the pad silent, and the pad is silent below a quarter's pressure.
+    send(m2NoteOn(1, 72, 0xffffu));
+    send(m2PolyPressure(1, 72, 0xffffffffu));
+    send(m2NoteOn(0, 60, 0xffffu));
+    send(m2PolyPressure(0, 60, 0x38000000u));
+    CHECK_MSG(render(120, padPart) == 0.f, "%s: pad leaked through", patch.name.c_str());
+    send(m2PolyPressure(0, 60, 0xffffffffu));
+    CHECK_MSG(render(160, padPart) > 0.f, "%s: pad did not bloom", patch.name.c_str());
+    send(m2NoteOff(0, 60));
+    send(m2NoteOff(1, 72));
+    render(600);
+
+    // The lead is much quieter played softly than hard.
+    auto leadPeak = [&](uint16_t velocity) {
+      send(m2NoteOn(1, 67, velocity));
+      const float peak = render(60, leadPart);
+      send(m2NoteOff(1, 67));
+      render(400);
+      return peak;
+    };
+    const float soft = leadPeak(0x2000);
+    const float hard = leadPeak(0xffff);
+    CHECK_MSG(soft > 0.f && hard > 2.f * soft, "%s: soft %.4f hard %.4f", patch.name.c_str(), soft, hard);
+  }
+  CHECK(duals == 24);
+  // Only patches with Launchpad settings write them: the archived presets have none.
+  CHECK(!factoryPatches(FactorySet::Archived).front().toJson().has("launchpad"));
+  CHECK(presets.front().toJson()["launchpad"]["X-PlayOptions"].isObject());
+}
+
+TEST(default_list_holds_duals_leads_keys_pads_and_sequencers_and_archives_the_rest) {
+  const auto defaults = factoryPatches();
+  const auto archived = factoryPatches(FactorySet::Archived);
+  const auto all = factoryPatches(FactorySet::All);
+  CHECK(defaults.size() == 57);
+  CHECK(all.size() == defaults.size() + archived.size());
+  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer"};
+  const int counts[] = {24, 8, 8, 8, 6, 3};
+  size_t i = 0;
+  for (int group = 0; group < 6; ++group)
+    for (int n = 0; n < counts[group]; ++n, ++i)
+      CHECK_MSG(i < defaults.size() && defaults[i].category == order[group], "%zu: %s", i,
+                i < defaults.size() ? defaults[i].category.c_str() : "?");
+  // Nothing is lost: the archive holds every other original preset, unchanged.
+  std::set<std::string> names;
+  for (const auto& p : all) CHECK_MSG(names.insert(p.name).second, "duplicate %s", p.name.c_str());
+  for (const char* name : {"First Light", "Plucked Garden", "FM Bells", "Antimatter Jaw", "Ladder Squelch"})
+    CHECK_MSG(std::any_of(archived.begin(), archived.end(), [&](const Patch& p) { return p.name == name; }),
+              "%s not archived", name);
+  for (const auto& p : archived) {
+    CHECK(p.category != kDual && p.category != kPressurePads && p.category != "Pads" && p.category != "Sequencer");
+    CHECK(p.keyScale < 0 && !p.launchpad.isObject());
+  }
+}
+
+TEST(default_list_keys_and_launchpad_settings) {
+  const auto defaults = factoryPatches();
+  std::set<int> scales;
+  for (size_t i = 0; i < defaults.size(); ++i) {
+    const Patch& p = defaults[i];
+    CHECK(p.keyScale == kDefaultScales[i % 3]);
+    CHECK(p.keyTonic >= 0 && p.keyTonic < 12);
+    scales.insert(p.keyScale);
+    // The key survives a JSON round trip.
+    const Patch q = Patch::fromJson(p.toJson());
+    CHECK(q.keyScale == p.keyScale && q.keyTonic == p.keyTonic);
+
+    const bool pad = p.category == kPressurePads || p.category == "Pads";
+    const bool dual = p.category == kDual;
+    const Json& surface = p.launchpad["X-SurfaceSettings"];
+    const Json& play = p.launchpad["X-PlayOptions"];
+    CHECK_MSG(play["pressureSmoothing"].asString("") == "heavy", "%s", p.name.c_str());
+    CHECK_MSG(play["pressureResponse"].asString("") == "heavy", "%s", p.name.c_str());
+    CHECK(play["pressureMode"].asString("") == "poly" && play["channel"].asInt(0) == 1);
+    CHECK(surface["splitMode"].asString("") == (dual ? "x" : "off"));
+    if (!pad && !dual) {
+      CHECK_MSG(play["velocityMode"].asString("") == "twoStage", "%s", p.name.c_str());
+      CHECK_MSG(play["velocityCurve"].asString("") == "hard", "%s", p.name.c_str());
+    } else {
+      CHECK(play["velocityMode"].asString("") == "peakWindow" && play["velocityCurve"].asString("") == "linear");
+    }
+  }
+  CHECK(scales == std::set<int>({2, 3, 26}));  // Dorian, Mixolydian, Lydian Dominant
+  CHECK(std::string(intonation::scale(2).name) == "Dorian");
+  CHECK(std::string(intonation::scale(3).name) == "Mixolydian");
+  CHECK(std::string(intonation::scale(26).name) == "Lydian Dominant");
+}
+
+TEST(mono_leads_are_three_band_limited_oscillators_into_the_moog) {
+  int leads = 0;
+  for (const auto& p : factoryPatches()) {
+    if (p.category != "Mono Leads") continue;
+    ++leads;
+    CHECK(p.voiceMode == VoiceMode::Legato && p.lanes() == 1);
+    int oscillators = 0, ladders = 0;
+    for (const auto& m : p.modules) {
+      if (m.type.rfind("osc.", 0) == 0) {
+        CHECK_MSG(m.type == "osc.bspline" || m.type == "osc.sync", "%s: %s", p.name.c_str(), m.type.c_str());
+        ++oscillators;
+      }
+      ladders += m.type == "filt.moog";
+      CHECK_MSG(m.type.rfind("filt.", 0) != 0 || m.type == "filt.moog", "%s: %s", p.name.c_str(), m.type.c_str());
+    }
+    CHECK_MSG(oscillators == 3 && ladders == 1, "%s: %d oscillators, %d ladders", p.name.c_str(), oscillators,
+              ladders);
+  }
+  CHECK(leads == 8);
+}
+
+TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
+  int keys = 0;
+  for (const auto& p : factoryPatches()) {
+    if (p.category != "Keys & Poly") continue;
+    ++keys;
+    CHECK(p.voiceMode == VoiceMode::Poly && p.lanes() >= 6);
+    for (const auto& m : p.modules)
+      CHECK_MSG(m.type.rfind("fx.", 0) != 0, "%s: %s is not dry", p.name.c_str(), m.type.c_str());
+  }
+  CHECK(keys == 8);
+}
+
+TEST(preset_bank_shows_and_hides_the_archive) {
+  PresetBank bank;
+  CHECK(bank.size() == 57 && !bank.showArchived());
+  CHECK(bank.find("First Light") < 0);
+  bank.setShowArchived(true);
+  const int first = bank.find("First Light");
+  CHECK(first >= 57 && bank.at(first).archived && bank.at(first).factory);
+  CHECK(bank.find("Northern Arc") == 0);
+  bank.setShowArchived(false);
+  CHECK(bank.size() == 57 && bank.find("First Light") < 0);
+}
+
+TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
+  const auto presets = factoryPatches();
+  int count = 0;
+  for (size_t index = 0; index < presets.size(); ++index) {
+    const auto& patch = presets[index];
+    if (patch.category != "Sequencer") continue;
+    ++count;
+    CHECK_MSG(index >= 54, "%s moved an earlier program number", patch.name.c_str());
+    const auto ids = patch.noteIns();
+    CHECK(ids.size() == 1 && patch.sequencers.count(ids.front()) == 1);
+    if (ids.empty() || !patch.sequencers.count(ids.front())) continue;
+    CHECK(patch.sequencers.at(ids.front()).mode != seq::Mode::Off);
+    // The Filter lane reaches a cutoff through Step Lanes.
+    bool filterRouted = false;
+    for (const auto& r : patch.mods) {
+      const auto* from = patch.find(r.from.module);
+      filterRouted = filterRouted || (from && from->type == "seq.lanes" && r.from.port == "filter" && r.to.port == "cutoff");
+    }
+    CHECK_MSG(filterRouted, "%s: Filter lane not routed to a cutoff", patch.name.c_str());
+  }
+  CHECK(count == 3);
+}
+
+TEST(factory_presets_need_a_firmer_press_and_have_eased_pads) {
+  const auto& noteDef = *findModule("io.note");
+  const int pcurve = noteDef.paramIndex("pcurve");
+  CHECK(pcurve >= 0);
+  for (const auto& p : factoryPatches(FactorySet::All)) {
+    for (const auto& m : p.modules)
+      if (m.type == "io.note") CHECK_MSG(m.param(noteDef, pcurve) == 1.f, "%s: linear pressure", p.name.c_str());
+    const bool pad = p.category == kPressurePads || p.category == "Pads" || p.category == kDual;
+    if (!pad) continue;
+    for (const auto& m : p.modules) CHECK_MSG(m.type != "osc.hypersaw", "%s: supersaw", p.name.c_str());
+  }
+}
+
+TEST(firm_pressure_curve_squares_the_pressure) {
+  for (float curve : {0.f, 1.f}) {
+    Patch p;
+    p.modules.push_back({"note", "io.note", 0, 0, false, {{"pcurve", curve}}});
+    p.modules.push_back({"osc", "osc.basic", 0, 0, false, {}});
+    p.modules.push_back({"voice", "io.voice", 0, 0, false, {}});
+    p.modules.push_back({"out", "io.out", 0, 0, false, {}});
+    p.cables = {{{"osc", "out"}, {"voice", "in"}}, {{"voice", "l"}, {"out", "l"}}};
+    p.wireAllNoteInputs();
+    p.sanitize();
+    Engine e;
+    e.prepare(48000, 256);
+    e.loadPatch(p);
+    std::vector<float> l(256), r(256);
+    e.sendUmp(m2NoteOn(0, 60, 0xffffu));
+    e.sendUmp(m2PolyPressure(0, 60, 0x80000000u));
+    for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+    float pressure = -1.f;
+    for (int i = 0; i < p.polyphony; ++i)
+      if (e.laneView(i).active) pressure = e.laneView(i).pressure;
+    const float expected = curve > 0.5f ? 0.25f : 0.5f;
+    CHECK_MSG(std::abs(pressure - expected) < 0.005f, "curve %.0f: %.4f", curve, pressure);
+  }
+}
+
+namespace {
+// K-weighted loudness (ITU-R BS.1770, 48 kHz coefficients) of a stereo render.
+struct KWeight {
+  double z[4] = {};
+  double step(double x) {
+    const double a = 1.53512485958697 * x + z[0];
+    z[0] = -2.69169618940638 * x + 1.69065929318241 * a + z[1];
+    z[1] = 1.19839281085285 * x - 0.73248077421585 * a;
+    const double b = a + z[2];
+    z[2] = -2.0 * a + 1.99004745483398 * b + z[3];
+    z[3] = a - 0.99007225036621 * b;
+    return b;
+  }
+};
+// The loudest 200 ms (in dB) while `notes` are struck on `channel` and held.
+double loudest(const Patch& patch, int channel, std::initializer_list<int> notes, uint16_t velocity,
+               bool pressed, double seconds) {
+  Engine e;
+  e.prepare(48000, 256);
+  e.loadPatch(patch);
+  std::array<float, 256> l{}, r{};
+  for (int b = 0; b < 4; ++b) e.process(l.data(), r.data(), 256);
+  auto send = [&](Ump p) { p.source = 3; e.sendUmp(p); };
+  for (int n : notes) {
+    send(m2NoteOn(uint8_t(channel), uint8_t(n), velocity));
+    if (pressed) send(m2PolyPressure(uint8_t(channel), uint8_t(n), 0xffffffffu));
+  }
+  KWeight kl, kr;
+  std::vector<double> power;
+  for (int b = 0; b < int(seconds * 48000 / 256); ++b) {
+    e.process(l.data(), r.data(), 256);
+    double sum = 0;
+    for (int i = 0; i < 256; ++i) {
+      const double a = kl.step(l[size_t(i)]), c = kr.step(r[size_t(i)]);
+      sum += a * a + c * c;
+    }
+    power.push_back(sum / 256);
+  }
+  constexpr size_t window = 37;  // 200 ms
+  double best = 0;
+  for (size_t i = 0; i + window <= power.size(); ++i) {
+    double s = 0;
+    for (size_t k = 0; k < window; ++k) s += power[i + k];
+    best = std::max(best, s / window);
+  }
+  return 10 * std::log10(best + 1e-12);
+}
+}  // namespace
+
+TEST(dual_leads_stay_above_a_four_note_pad_at_full_pressure) {
+  for (const auto& patch : factoryPatches()) {
+    if (patch.category != kDual) continue;
+    // The worst pad: four held notes at full pressure, over the whole bloom.
+    const double pad = std::max(loudest(patch, 0, {48, 55, 60, 64}, 0xffff, true, 8.0),
+                                loudest(patch, 0, {53, 57, 60, 65}, 0xffff, true, 8.0));
+    double soft = 0, mid = 0;
+    for (int n : {67, 72, 76}) {
+      soft += loudest(patch, 1, {n}, 0x6666, false, 0.6) / 3;
+      mid += loudest(patch, 1, {n}, 0xb333, false, 0.6) / 3;
+    }
+    // A single lead note, no pressure: clearly above at medium velocity, still
+    // there when played softly.
+    CHECK_MSG(mid > pad + 3.0, "%s: lead %.1f dB, pad %.1f dB", patch.name.c_str(), mid, pad);
+    CHECK_MSG(soft > pad - 4.0, "%s: soft lead %.1f dB, pad %.1f dB", patch.name.c_str(), soft, pad);
+  }
 }
 
 // Two Rhythm Sequencers with custom masks summed into one phrase: quarter-note
