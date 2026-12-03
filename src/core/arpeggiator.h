@@ -9,6 +9,7 @@
 // which notes a step plays. Audio-thread safe: no allocation, no locks.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace alembic::arp {
