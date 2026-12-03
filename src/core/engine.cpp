@@ -113,6 +113,7 @@ struct PartPlan {
   VoiceMode mode = VoiceMode::Poly;
   float glide = 0, bendRange = 2;
   bool usesPatchBend = true;
+  bool firmPressure = false;
   bool hasVoiceTaps = false;
   uint64_t idHash = 0;     // the Note In id, hashed for the audio thread
   seq::Settings seq = seq::neutral();
@@ -339,6 +340,7 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
   std::map<std::string, int> partIndexes;
   const auto& noteDef = *findModule("io.note");
   const int glide = noteDef.paramIndex("glide"), bend = noteDef.paramIndex("bend");
+  const int pcurve = noteDef.paramIndex("pcurve");
   for (const auto& config : p.partLayout()) {
     if (!config.lanes) break;
     auto& part = plan->parts[size_t(plan->partCount)];
@@ -347,6 +349,7 @@ std::shared_ptr<Plan> Engine::compile(const Patch& p, const Plan* previous) {
       part.id = config.noteIn->id;
       part.sourceName = config.noteIn->source;
       part.glide = config.noteIn->param(noteDef, glide);
+      part.firmPressure = config.noteIn->param(noteDef, pcurve) > 0.5f;
       const float bendOverride = config.noteIn->param(noteDef, bend);
       part.usesPatchBend = bendOverride <= 0.f;
       if (!part.usesPatchBend) part.bendRange = bendOverride;
@@ -730,6 +733,7 @@ void Engine::activatePlan(Plan& plan) {
     part.mode = config.mode;
     part.allChannels = config.channel == 0;
     part.glide = config.glide > 0.f ? config.glide : plan.glide;
+    part.firmPressure = config.firmPressure;
     if (fresh || newPart[size_t(i)] || bendChanged[size_t(i)]) setBendRange(part, config.bendRange);
     for (int l = part.firstLane; l < part.laneEnd; ++l) lanes_[size_t(l)]->part = i;
     if (resetVoices[size_t(i)] && part.mode == VoiceMode::Drone)
@@ -1203,7 +1207,8 @@ void Engine::prepareLanes(Part& part, int frames) {
       l.pitchTarget = pitch;
       l.pitchS.setTarget(pitch);
     }
-    const float press = l.hasPolyPressure ? l.pressure : channelPressure(part, l.address);
+    const float raw = l.hasPolyPressure ? l.pressure : channelPressure(part, l.address);
+    const float press = shapePressure(part, raw);
     if (press != l.pressTarget) {
       l.pressTarget = press;
       l.pressS.setTarget(press);
@@ -1724,7 +1729,7 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
     else l.pitchS.setTarget(pitch);
   }
   if (!wasActive) {
-    l.pressTarget = channelPressure(part, address);
+    l.pressTarget = shapePressure(part, channelPressure(part, address));
     l.pressS.reset(l.pressTarget);
     l.timbreTarget = channelTimbre(part, address);
     l.timbreS.reset(l.timbreTarget);

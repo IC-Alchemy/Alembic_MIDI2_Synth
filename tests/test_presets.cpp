@@ -618,3 +618,108 @@ TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
   }
   CHECK(count == 3);
 }
+
+TEST(factory_presets_need_a_firmer_press_and_have_eased_pads) {
+  const auto& noteDef = *findModule("io.note");
+  const int pcurve = noteDef.paramIndex("pcurve");
+  CHECK(pcurve >= 0);
+  for (const auto& p : factoryPatches(FactorySet::All)) {
+    for (const auto& m : p.modules)
+      if (m.type == "io.note") CHECK_MSG(m.param(noteDef, pcurve) == 1.f, "%s: linear pressure", p.name.c_str());
+    const bool pad = p.category == kPressurePads || p.category == "Pads" || p.category == kDual;
+    if (!pad) continue;
+    for (const auto& m : p.modules) CHECK_MSG(m.type != "osc.hypersaw", "%s: supersaw", p.name.c_str());
+  }
+}
+
+TEST(firm_pressure_curve_squares_the_pressure) {
+  for (float curve : {0.f, 1.f}) {
+    Patch p;
+    p.modules.push_back({"note", "io.note", 0, 0, false, {{"pcurve", curve}}});
+    p.modules.push_back({"osc", "osc.basic", 0, 0, false, {}});
+    p.modules.push_back({"voice", "io.voice", 0, 0, false, {}});
+    p.modules.push_back({"out", "io.out", 0, 0, false, {}});
+    p.cables = {{{"osc", "out"}, {"voice", "in"}}, {{"voice", "l"}, {"out", "l"}}};
+    p.wireAllNoteInputs();
+    p.sanitize();
+    Engine e;
+    e.prepare(48000, 256);
+    e.loadPatch(p);
+    std::vector<float> l(256), r(256);
+    e.sendUmp(m2NoteOn(0, 60, 0xffffu));
+    e.sendUmp(m2PolyPressure(0, 60, 0x80000000u));
+    for (int b = 0; b < 40; ++b) e.process(l.data(), r.data(), 256);
+    float pressure = -1.f;
+    for (int i = 0; i < p.polyphony; ++i)
+      if (e.laneView(i).active) pressure = e.laneView(i).pressure;
+    const float expected = curve > 0.5f ? 0.25f : 0.5f;
+    CHECK_MSG(std::abs(pressure - expected) < 0.005f, "curve %.0f: %.4f", curve, pressure);
+  }
+}
+
+namespace {
+// K-weighted loudness (ITU-R BS.1770, 48 kHz coefficients) of a stereo render.
+struct KWeight {
+  double z[4] = {};
+  double step(double x) {
+    const double a = 1.53512485958697 * x + z[0];
+    z[0] = -2.69169618940638 * x + 1.69065929318241 * a + z[1];
+    z[1] = 1.19839281085285 * x - 0.73248077421585 * a;
+    const double b = a + z[2];
+    z[2] = -2.0 * a + 1.99004745483398 * b + z[3];
+    z[3] = a - 0.99007225036621 * b;
+    return b;
+  }
+};
+// The loudest 200 ms (in dB) while `notes` are struck on `channel` and held.
+double loudest(const Patch& patch, int channel, std::initializer_list<int> notes, uint16_t velocity,
+               bool pressed, double seconds) {
+  Engine e;
+  e.prepare(48000, 256);
+  e.loadPatch(patch);
+  std::array<float, 256> l{}, r{};
+  for (int b = 0; b < 4; ++b) e.process(l.data(), r.data(), 256);
+  auto send = [&](Ump p) { p.source = 3; e.sendUmp(p); };
+  for (int n : notes) {
+    send(m2NoteOn(uint8_t(channel), uint8_t(n), velocity));
+    if (pressed) send(m2PolyPressure(uint8_t(channel), uint8_t(n), 0xffffffffu));
+  }
+  KWeight kl, kr;
+  std::vector<double> power;
+  for (int b = 0; b < int(seconds * 48000 / 256); ++b) {
+    e.process(l.data(), r.data(), 256);
+    double sum = 0;
+    for (int i = 0; i < 256; ++i) {
+      const double a = kl.step(l[size_t(i)]), c = kr.step(r[size_t(i)]);
+      sum += a * a + c * c;
+    }
+    power.push_back(sum / 256);
+  }
+  constexpr size_t window = 37;  // 200 ms
+  double best = 0;
+  for (size_t i = 0; i + window <= power.size(); ++i) {
+    double s = 0;
+    for (size_t k = 0; k < window; ++k) s += power[i + k];
+    best = std::max(best, s / window);
+  }
+  return 10 * std::log10(best + 1e-12);
+}
+}  // namespace
+
+TEST(dual_leads_stay_above_a_four_note_pad_at_full_pressure) {
+  for (const auto& patch : factoryPatches()) {
+    if (patch.category != kDual) continue;
+    // The worst pad: four held notes at full pressure, over the whole bloom.
+    const double pad = std::max(loudest(patch, 0, {48, 55, 60, 64}, 0xffff, true, 8.0),
+                                loudest(patch, 0, {53, 57, 60, 65}, 0xffff, true, 8.0));
+    double soft = 0, mid = 0;
+    for (int n : {67, 72, 76}) {
+      soft += loudest(patch, 1, {n}, 0x6666, false, 0.6) / 3;
+      mid += loudest(patch, 1, {n}, 0xb333, false, 0.6) / 3;
+    }
+    // A single lead note, no pressure: clearly above at medium velocity, still
+    // there when played softly.
+    CHECK_MSG(mid > pad + 3.0, "%s: lead %.1f dB, pad %.1f dB", patch.name.c_str(), mid, pad);
+    CHECK_MSG(soft > pad - 4.0, "%s: soft lead %.1f dB, pad %.1f dB", patch.name.c_str(), soft, pad);
+  }
+}

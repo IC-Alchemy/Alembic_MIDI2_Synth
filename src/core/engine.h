@@ -233,6 +233,7 @@ class Engine {
     int index = 0, firstLane = 0, laneEnd = 1;
     VoiceMode mode = VoiceMode::Poly;
     bool allChannels = true, sustain = false, mpeOn = false;
+    bool firmPressure = false;  // Note In "Pressure curve": Firm squares the pressure
     bool mpe() const { return allChannels && mpeOn; }
     std::array<StackNote, 16> noteStack{};
     int noteStackSize = 0;
@@ -290,6 +291,8 @@ class Engine {
   int allocateLane(const Part& part, MidiAddress address, int note);
   float lanePitchSemis(const Lane& l) const;
   static float& channelPressure(Part& part, MidiAddress address);
+  // Firm needs a harder press for the top of the range; 0 and 1 stay put.
+  static float shapePressure(const Part& part, float x) { return part.firmPressure ? x * x : x; }
   static float channelTimbre(const Part& part, MidiAddress address);
   static float& channelBend(Part& part, MidiAddress address);
   void controlChange(Part& part, MidiAddress address, int cc, float v01, uint32_t raw32);

@@ -2,16 +2,12 @@
 
 namespace alembic::presetdetail {
 
-// Remap the upper three quarters of the pressure range to 0..1.
-constexpr float kPressureScale = 4.f / 3.f;
-constexpr float kPressureOffset = -1.f / 3.f;
-
 B pressurePad(const char* name, const char* source, float attack, float release,
               float level, float spread, bool squared) {
   B b(name, "Pressure Pads");
   b.poly(8)
       .m("note", "io.note")
-      .m("pressure", "util.cv", {{"scale", kPressureScale}, {"offset", kPressureOffset}, {"mode", 2.f}})
+      .m("pressure", "util.cv", {{"scale", kPadScale}, {"offset", kPadOffset}, {"mode", 2.f}})
       .m("env", "env.adsr", {{"a", attack}, {"s", 1.f}, {"r", release}})
       .m("amp", "util.vca", {{"expo", squared ? 1.f : 0.f}})
       .m("voice", "io.voice", {{"level", level}, {"spread", spread}})
@@ -27,7 +23,7 @@ B pressurePad(const char* name, const char* source, float attack, float release,
 // extra feedback and wet level decay back to their base values on release.
 B& pressureEcho(B& b, float feedbackDepth, float wetDepth) {
   return b.m("held", "io.lastnote", {}, true)
-      .m("echoPress", "util.cv", {{"scale", kPressureScale}, {"offset", kPressureOffset}, {"mode", 2.f}}, true)
+      .m("echoPress", "util.cv", {{"scale", kPadScale}, {"offset", kPadOffset}, {"mode", 2.f}}, true)
       .m("echoGlide", "util.slew", {{"time", 0.32f}, {"mode", 1.f}}, true)
       .c("held.press", "echoPress.in")
       .c("echoPress.out", "echoGlide.in")
@@ -79,7 +75,11 @@ void addPressurePresets(std::vector<Patch>& v) {
 
   // Slow pulse-width motion cuts through a detuned string section under the ladder.
   auto velvet = pressurePad("Velvet Orbit", "ladder.out", 0.34f, 0.93f, 0.72f, 0.37f);
-  velvet.m("strings", "osc.hypersaw", {{"detune", 0.23f}, {"mix", 0.54f}})
+  velvet.m("low", "osc.bspline", {{"fine", -7.f}})
+      .m("high", "osc.bspline", {{"fine", 7.f}})
+      .m("strings", "util.mix", {{"a", 0.17f}, {"b", 0.17f}})
+      .c("low.out", "strings.a")
+      .c("high.out", "strings.b")
       .m("pulse", "osc.bspline", {{"wave", 1.f}, {"oct", -1.f}, {"pw", 0.42f}})
       .m("sweep", "mod.lfo", {{"rate", 0.19f}, {"depth", 0.22f}, {"spread", 1.f}})
       .m("ensemble", "util.mix", {{"a", 0.73f}, {"b", 0.19f}})
@@ -92,21 +92,23 @@ void addPressurePresets(std::vector<Patch>& v) {
       .c("pulse.out", "ensemble.b")
       .c("ensemble.out", "ladder.in")
       .c("pressure.out", "ladder.cv")
-      .r("pressure.out", "strings.detune", 0.20f)
+      .r("pressure.out", "high.fine", 0.04f)
       .knob(0, "Silk", 0.5f, {{"ladder.cutoff", 0.24f}})
       .knob(1, "Ensemble", 0.5f, {{"chorus.mix", 0.46f}})
       .out("voice", {"chorus", "delay", "verb"}, -5.f);
   v.push_back(velvet.done());
 
-  // Continuous noise bows two coupled metal modes while a sine anchors the pitch.
+  // A thin pulse two octaves up bows two coupled metal modes while a sine anchors the pitch.
   auto copper = pressurePad("Copper Rain", "metal.out", 0.16f, 0.8f, 0.50f, 0.58f);
-  copper.m("rain", "osc.noise", {{"tone", 3600.f}, {"level", 0.30f}})
+  copper.m("rain", "osc.bspline", {{"wave", 1.f}, {"oct", 2.f}, {"pw", 0.12f}})
+      .m("rainLevel", "util.vca", {{"level", 0.55f}})
       .m("braid", "phys.braid", {{"ratio", 2.71f}, {"t60", 1.1f}, {"couple", 0.018f}, {"level", 1.1f}, {"strike", 0.f}})
       .m("pitch", "osc.basic")
       .m("metal", "util.mix", {{"a", 0.78f}, {"b", 0.34f}})
       .m("verb", "fx.dark", {{"decay", 7.6f}, {"damp", 5100.f}, {"lowcut", 190.f}, {"mix", 0.43f}})
       .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 444.f}, {"ratio", 1.45f}, {"fb", 0.26f}, {"mix", 0.19f}})
-      .c("rain.dark", "braid.in")
+      .c("rain.out", "rainLevel.in")
+      .c("rainLevel.out", "braid.in")
       .c("braid.out", "metal.a")
       .c("pitch.out", "metal.b")
       .r("pressure.out", "braid.couple", 0.24f)
@@ -139,22 +141,22 @@ void addPressurePresets(std::vector<Patch>& v) {
       .out("voice", {"diffuse", "delay", "verb"}, -5.f);
   v.push_back(ice.done());
 
-  // A wandering sine and an octave of filtered breath gradually acquire a rough edge.
+  // A wandering sine and an octave of a filtered pulse gradually acquire a rough edge.
   auto ash = pressurePad("Ash Breathing", "body.out", 0.58f, 1.6f, 0.58f, 0.36f);
   ash.m("ember", "osc.chaos", {{"chaos", 0.20f}})
-      .m("air", "osc.noise", {{"tone", 2800.f}})
+      .m("air", "osc.bspline", {{"wave", 1.f}, {"oct", 1.f}, {"pw", 0.3f}})
       .m("band", "filt.svf", {{"cutoff", 520.f}, {"track", 0.85f}, {"cvAmt", 1.2f}, {"res", 0.74f}})
       .m("waver", "mod.hesitate", {{"rate", 0.91f}, {"linger", 0.64f}, {"depth", 0.14f}})
-      .m("body", "util.mix", {{"a", 0.61f}, {"b", 0.58f}})
+      .m("body", "util.mix", {{"a", 0.61f}, {"b", 0.3f}})
       .m("delay", "fx.tape", {{"ms", 735.f}, {"wow", 0.70f}, {"fb", 0.49f}, {"mix", 0.31f}})
       .m("verb", "fx.dark", {{"decay", 9.f}, {"damp", 2700.f}, {"lowcut", 125.f}, {"mix", 0.49f}, {"mdepth", 0.72f}})
-      .c("air.dark", "band.in")
+      .c("air.out", "band.in")
       .c("waver.out", "band.cv")
       .c("ember.out", "body.a")
       .c("band.bp", "body.b")
       .r("pressure.out", "ember.chaos", 0.24f)
       .r("pressure.out", "band.cutoff", 0.15f)
-      .knob(0, "Ash", 0.5f, {{"body.b", 0.44f}})
+      .knob(0, "Ash", 0.5f, {{"body.b", 0.22f}})
       .knob(1, "Tape Drift", 0.5f, {{"delay.wow", 0.50f}})
       .out("voice", {"delay", "verb"}, -6.f);
   v.push_back(ash.done());

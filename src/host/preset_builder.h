@@ -17,6 +17,18 @@ namespace alembic::presetdetail {
 // What sanitize() dropped while building the factory set (tests check it is empty).
 std::vector<std::string>& problemLog();
 
+// Factory reverbs and delays are written at full strength and eased back by
+// done(): less wet, shorter tails, fewer repeats.
+constexpr float kSpaceMix = 0.75f;
+constexpr float kSpaceTail = 0.85f;  // delay feedback and reverb decay
+
+// Factory patches play with the Note In's Firm pressure curve (pressure
+// squared). A pad that stays silent below a quarter of the physical pressure
+// therefore starts at 1/16 of the curved value.
+constexpr float kPadStart = 0.25f * 0.25f;
+constexpr float kPadScale = 1.f / (1.f - kPadStart);
+constexpr float kPadOffset = -kPadStart * kPadScale;
+
 class B {
  public:
   B(const char* name, const char* category) {
@@ -85,8 +97,11 @@ class B {
     return *this;
   }
   Patch done() {
+    easeSpace();
     for (const auto& ce : centred_) centre(ce);
     p_.wireAllNoteInputs();  // MIDI reaches modules only through visible cables
+    for (auto& m : p_.modules)
+      if (m.type == "io.note") m.params["pcurve"] = 1.f;
     for (const auto& s : p_.sanitize()) problemLog().push_back(p_.name + ": " + s);
     p_.enableConnectedAmounts();
     autoLayout(p_);
@@ -98,6 +113,37 @@ class B {
     PortRef target;
     float offset;  // normalised amount the macro adds at its starting value
   };
+  // How much a reverb or delay parameter is eased back; 1 for everything else.
+  float spaceTrim(const std::string& moduleId, const std::string& key) const {
+    const PatchModule* pm = p_.find(moduleId);
+    if (!pm) return 1.f;
+    const bool reverb = pm->type == "fx.dark" || pm->type == "fx.room";
+    bool delay = pm->type == "fx.delay" || pm->type == "fx.bbd";
+    if (pm->type == "fx.tape") {  // a very short tape is a wow effect, not an echo
+      const auto ms = pm->params.find("ms");
+      delay = ms == pm->params.end() || ms->second >= 100.f;
+    }
+    if ((reverb || delay) && key == "mix") return kSpaceMix;
+    if (delay && key == "fb") return kSpaceTail;
+    if (pm->type == "fx.dark" && key == "decay") return kSpaceTail;
+    return 1.f;
+  }
+  void easeSpace() {
+    for (auto& pm : p_.modules) {
+      const ModuleDef* d = findModule(pm.type);
+      if (!d) continue;
+      for (const char* key : {"mix", "fb", "decay"}) {
+        const float trim = spaceTrim(pm.id, key);
+        const int i = d->paramIndex(key);
+        if (trim != 1.f && i >= 0) pm.params[key] = d->params[size_t(i)].clampValue(pm.param(*d, i) * trim);
+      }
+    }
+    // Modulation into a wet level or feedback shrinks with it (decay is
+    // exponential, so its routes are left alone).
+    auto depthTrim = [&](const PortRef& to) { return to.port == "decay" ? 1.f : spaceTrim(to.module, to.port); };
+    for (auto& route : p_.mods) route.depth *= depthTrim(route.to);
+    for (auto& ce : centred_) ce.offset *= depthTrim(ce.target);
+  }
   void centre(const Centre& ce) {
     PatchModule* pm = p_.find(ce.target.module);
     const ModuleDef* d = pm ? findModule(pm->type) : nullptr;

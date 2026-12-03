@@ -44,13 +44,25 @@ Everything so far. The first release will be 0.1.0, the version in
 - Show archived on the Presets page, saved in `settings.json`.
 
 ### Changed
+- Factory presets set Note In's new **Pressure curve** to Firm (pressure
+  squared), so the top of the aftertouch range takes a harder press: half
+  pressure plays as a quarter, 90% as 81%. Pads still start to sound at a
+  quarter of the physical pressure. User patches stay Linear.
+- Pad-like presets and Poly Stab use detuned B-spline saws instead of the
+  supersaw, and less noise.
+- The Dual presets are rebalanced so the lead stays audible over the pad at
+  four notes and full pressure: pads are quieter and leads much louder. The
+  Koto, Sitar and Harp leads now pluck with a filtered burst; the impulse and
+  pulse plucks left almost no sound in the string.
+- Factory reverbs and delays are quieter (wet level 75%), with shorter reverb
+  tails and fewer delay repeats (85%).
 - The default preset list is now the 24 Duals, the Mono Leads, Keys & Poly,
   the pads and the Sequencer presets (57 presets). The other factory presets are archived and
   listed only with Show archived, so program numbers changed.
 - Every default preset sets heavy aftertouch smoothing and response on the
   Launchpad, and a key rotating through Mixolydian, Dorian and Lydian
   Dominant. Non-pad sounds use Two-stage velocity with the Hard curve.
-- The Dual presets have no noise sources, and less reverb and delay.
+- The Dual presets have no noise oscillators, and less reverb and delay.
 - Scales sent to or read from the Launchpad are matched by name, since the
   firmware's scale list no longer lines up with Alembic's by number.
 - Patches can carry Launchpad settings (`launchpad` in the patch JSON). With

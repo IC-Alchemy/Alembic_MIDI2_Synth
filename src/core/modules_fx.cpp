@@ -876,7 +876,8 @@ void registerEffects(std::vector<ModuleDef>& r) {
                           PI("voices", "Voices", 0, 16, 0),
                           PE("mode", "Mode", {"Patch", "Poly", "Mono", "Legato", "Drone"}),
                           P("glide", "Glide", 0, 2, 0, Curve::Linear, "s"),
-                          PI("bend", "Bend range", 0, 96, 0, "st")});
+                          PI("bend", "Bend range", 0, 96, 0, "st"),
+                          PE("pcurve", "Pressure curve", {"Linear", "Firm"})});
     for (auto& param : d.params) param.modulatable = false;
     r.push_back(d);
   }

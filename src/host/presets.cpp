@@ -57,10 +57,16 @@ std::vector<Patch> originalPatches() {
                   .out("voice", {})
                   .done());
 
-  // 2. Supersaw pad through a ladder, chorus and the dark reverb.
+  // 2. Detuned-saw pad through a ladder, chorus and the dark reverb.
   v.push_back(B("Hyper Stack", "Pads")
                   .poly(8)
-                  .m("osc", "osc.hypersaw", {{"detune", 0.4f}, {"mix", 0.7f}})
+                  .m("saw1", "osc.bspline")
+                  .m("saw2", "osc.bspline", {{"fine", -9}})
+                  .m("saw3", "osc.bspline", {{"fine", 9}})
+                  .m("osc", "util.mix", {{"a", 0.15f}, {"b", 0.11f}, {"c", 0.11f}})
+                  .c("saw1.out", "osc.a")
+                  .c("saw2.out", "osc.b")
+                  .c("saw3.out", "osc.c")
                   .m("flt", "filt.ladder", {{"cutoff", 1100}, {"res", 0.4f}, {"cvAmt", 2.5f}, {"drive", 1.4f}})
                   .m("fenv", "env.analog", {{"a", 0.8f}, {"d", 1.5f}, {"s", 0.4f}, {"r", 1.8f}})
                   .m("aenv", "env.analog", {{"a", 0.6f}, {"d", 1}, {"s", 0.85f}, {"r", 2.2f}})
@@ -78,7 +84,8 @@ std::vector<Patch> originalPatches() {
                   .r("lfo.out", "flt.cutoff", 0.12f)
                   .r("mac.m1", "flt.cutoff", 0.5f)
                   .r("mac.m2", "verb.mix", 0.5f)
-                  .r("mac.m3", "osc.detune", 0.5f)
+                  .r("mac.m3", "saw2.fine", -0.05f)
+                  .r("mac.m3", "saw3.fine", 0.05f)
                   .macro(0, 0.3f, "Filter")
                   .macro(1, 0.2f, "Space")
                   .macro(2, 0.3f, "Detune")

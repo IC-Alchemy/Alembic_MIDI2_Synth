@@ -131,10 +131,12 @@ Patch keys(const KeysSpec& s) {
           .c("sub.out", "mix.c");
       break;
     case KeysKind::Stab:
-      b.m("hyper", "osc.hypersaw", {{"detune", 0.3f}, {"mix", 0.65f}})
+      b.m("saw1", "osc.bspline", {{"fine", -9.f}})
+          .m("saw2", "osc.bspline", {{"fine", 9.f}})
           .m("sub", "osc.bspline", {{"oct", -1.f}})
-          .c("hyper.out", "mix.a")
-          .c("sub.out", "mix.b");
+          .c("saw1.out", "mix.a")
+          .c("saw2.out", "mix.b")
+          .c("sub.out", "mix.c");
       break;
     case KeysKind::Felt:
       b.m("body", "osc.bspline", {{"wave", 1.f}, {"pw", 0.5f}})
@@ -236,7 +238,7 @@ void addKeysPresets(std::vector<Patch>& v) {
   // attack, decay, sustain, release, velocity -> filter env, velocity -> level
   const KeysSpec specs[] = {
       {"Poly Brass Bloom", K::Brass, 550, 0.2f, 3.5f, 0.6f, 0.45f, 0.035f, 0.6f, 0.8f, 0.3f, 0.7f, 0.4f},
-      {"Poly Stab", K::Stab, 700, 0.25f, 4.f, 0.2f, 0.f, 0.002f, 0.45f, 0.25f, 0.2f, 0.8f, 0.5f},
+      {"Poly Stab", K::Stab, 700, 0.25f, 4.f, 0.2f, 0.f, 0.002f, 0.45f, 0.25f, 0.2f, 0.8f, 0.5f, 0.25f},
       {"Felt Keys", K::Felt, 700, 0.1f, 2.5f, 0.9f, 0.1f, 0.002f, 1.6f, 0.f, 0.35f, 0.8f, 0.7f},
       {"Struck Tines", K::Tine, 4000, 0.05f, 1.f, 1.f, 0.4f, 0.001f, 2.5f, 0.f, 0.45f, 0.5f, 0.7f},
       {"Chord Saws", K::Chord, 1400, 0.2f, 2.f, 0.8f, 0.5f, 0.005f, 0.9f, 0.6f, 0.3f, 0.5f, 0.4f},
