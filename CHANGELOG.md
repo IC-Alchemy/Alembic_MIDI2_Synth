@@ -118,6 +118,18 @@ Everything so far. The first release will be 0.1.0, the version in
 - Most filtered factory presets, including every Pico2Seq voice, use the Moog
   ladder filter.
 - The Rhythm Sequencer's pitch controls are labelled Sample & Hold.
+- Patch cables run in straight, right-angled lines with small rounded corners
+  instead of loose curves: forward cables jog in the gutter between cards,
+  feedback cables go round their cards, and runs prefer gaps clear of other
+  cards. Tidy scores layouts on the same routes.
+- Patch cables lie behind the module cards, so a click on a card always goes
+  to the card. Amount knobs appear only on sockets that have something
+  plugged in, plugged sockets glow in their cable's colour, and each knob
+  shows its value as an arc out of 0%.
+- An oscillator (any audio output) plugged into a modulation input now
+  moves it. It used to be averaged over each 32-sample block, which cancels
+  an audio-rate waveform; it is now followed every 4 samples.
+
 - The preset catalog no longer has a Voices column.
 
 [Unreleased]: https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/commits/main

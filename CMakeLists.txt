@@ -76,6 +76,7 @@ add_library(alembic_core STATIC
   src/core/modules_physical.cpp
   src/core/modules_sources.cpp
   src/core/patch.cpp
+  src/core/patch_cable_route.cpp
   src/core/step_sequencer.cpp
   src/core/ump_text.cpp
   src/ci/ci_responder.cpp
@@ -120,6 +121,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_ci.cpp
     tests/test_presets.cpp
     tests/test_layout.cpp
+    tests/test_cable_route.cpp
     tests/test_threads.cpp
     tests/test_intonation.cpp
     tests/test_suggest.cpp

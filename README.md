@@ -41,8 +41,8 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 
 **Core, tests and renderer on Linux or macOS:**
 
-    scripts/build-linux.sh          # release build and tests; --help for options
-    build/alembic-render --preset "Glass Formants" -o glass.wav
+    scripts/build-linux.sh          # release build; --help for options
+    build/alembic-render --preset "Funk Clav" -o clav.wav
 
 `alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSP code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
 <img width="1600" height="960" alt="image" src="https://github.com/user-attachments/assets/e9f8e590-8ac0-4d52-908f-5ef43accdf1f" />

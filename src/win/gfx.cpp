@@ -103,6 +103,14 @@ void Gfx::beginFrame(uint64_t frame) {
         ++it;
     }
   }
+  if (pathCache_.size() > 1000) {  // cables on cards being dragged leave old shapes behind
+    for (auto it = pathCache_.begin(); it != pathCache_.end();) {
+      if (it->second.frame + 2 < frame_)
+        it = pathCache_.erase(it);
+      else
+        ++it;
+    }
+  }
   if (cache_.size() > 5000) {
     for (auto it = cache_.begin(); it != cache_.end();) {
       if (it->second.frame + 2 < frame_)
@@ -223,6 +231,61 @@ void Gfx::polyline(const D2D1_POINT_2F* pts, size_t n, Color c, float w) {
   sink->Close();
   brush_->SetColor(c);
   rt_->DrawGeometry(geo.Get(), brush_, w, roundCap_.Get());
+}
+
+void Gfx::strokePath(D2D1_POINT_2F start, const PathPiece* pieces, size_t n, Color c, float w,
+                     ID2D1StrokeStyle* ss) {
+  if (n == 0) return;
+  // Key: the shape to 1/8 unit.
+  auto q = [](float v) { return static_cast<int32_t>(std::lround(std::clamp(v, -1e6f, 1e6f) * 8.0f)); };
+  pathKey_.clear();
+  pathKey_.push_back(q(start.x));
+  pathKey_.push_back(q(start.y));
+  for (size_t i = 0; i < n; ++i) {
+    const PathPiece& p = pieces[i];
+    pathKey_.push_back(p.line ? 1 : 0);
+    if (!p.line) {
+      pathKey_.push_back(q(p.c1.x));
+      pathKey_.push_back(q(p.c1.y));
+      pathKey_.push_back(q(p.c2.x));
+      pathKey_.push_back(q(p.c2.y));
+    }
+    pathKey_.push_back(q(p.to.x));
+    pathKey_.push_back(q(p.to.y));
+  }
+  uint64_t h = 1469598103934665603ull;
+  for (int32_t v : pathKey_) {
+    h ^= static_cast<uint32_t>(v);
+    h *= 1099511628211ull;
+  }
+  ID2D1PathGeometry* geoRaw = nullptr;
+  auto it = pathCache_.find(h);
+  if (it != pathCache_.end() && it->second.k == pathKey_) {
+    it->second.frame = frame_;
+    geoRaw = it->second.geo.Get();
+  } else {
+    ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(factory_->CreatePathGeometry(&geo))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(&sink))) return;
+    sink->BeginFigure(start, D2D1_FIGURE_BEGIN_HOLLOW);
+    for (size_t i = 0; i < n; ++i) {
+      const PathPiece& p = pieces[i];
+      if (p.line)
+        sink->AddLine(p.to);
+      else
+        sink->AddBezier(D2D1::BezierSegment(p.c1, p.c2, p.to));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return;
+    PathEntry& e = pathCache_[h];
+    e.k = pathKey_;
+    e.geo = geo;
+    e.frame = frame_;
+    geoRaw = geo.Get();
+  }
+  brush_->SetColor(c);
+  rt_->DrawGeometry(geoRaw, brush_, w, ss ? ss : roundCap_.Get());
 }
 
 void Gfx::fillPolygon(const D2D1_POINT_2F* pts, size_t n, Color c) {

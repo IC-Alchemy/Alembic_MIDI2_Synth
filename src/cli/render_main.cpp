@@ -4,10 +4,10 @@
 //
 //   alembic-render --list
 //   alembic-render --modules
-//   alembic-render --preset "Glass Formants" -o glass.wav
-//   alembic-render --preset "Full Band" --channels 1-8 --summary
+//   alembic-render --preset "Funk Clav" -o clav.wav
+//   alembic-render --preset "Opal Strata" --pressure 0.8 --summary
 //   alembic-render --patch my.alembic.json --notes 48,55,60 --hold 3 --tail 4 -o out.wav
-//   alembic-render --preset 4 --arp 0.25 --notes 60,64,67,72 -o arp.wav
+//   alembic-render --preset 1 --arp 0.25 --notes 60,64,67,72 -o arp.wav
 
 #include <algorithm>
 #include <charconv>

@@ -1,4 +1,6 @@
-// Public-engine regressions: Gate routes preserve edges; CV routes keep block means.
+// Public-engine regressions: Gate routes preserve edges; CV routes keep block means; audio routes
+// (oscillators on a modulation input) keep their waveform.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -285,6 +287,56 @@ TEST(gate_modulation_mixed_continuous_route_uses_the_full_block_mean) {
   rig.expect(rig.right, [](int) { return 0.25f; }, "CV without Gate");
   rig.block();
   rig.constant(0.f, 0.f);
+}
+
+TEST(audio_modulation_follows_the_waveform_instead_of_the_block_mean) {
+  // An oscillator's block mean is close to zero, so an audio source on a modulation input is
+  // followed every four samples. A trigger through a VCA is an exact audio-kind stand-in.
+  PatchBuilder b;
+  b.seq()
+      .mod("vca", "util.vca", {}, true)
+      .mod("legacy", "util.cv", {}, true)
+      .mod("socket", "util.cv", {}, true)
+      .output()
+      .cable("seq", "trig", "vca", "in")
+      .route("vca", "out", "legacy", "offset", 0.125f)
+      .cable("vca", "out", "socket", "param:offset")
+      .cable("legacy", "out", "out", "l")
+      .cable("socket", "out", "out", "r");
+  b.p.find("socket")->inputAmounts["param:offset"] = 0.125f;
+  {
+    Rig rig(b.p);
+    rig.block();
+    const auto pulse = [](int n) { return n < 8 ? 1.f : 0.f; };
+    rig.expect(rig.left, pulse, "audio route");
+    rig.expect(rig.right, pulse, "audio cable into a parameter socket");
+    rig.block();
+    rig.constant(0.f, 0.f);
+  }
+  // A step straddling a short callback's end only averages the samples it has.
+  Rig shortBlock(b.p);
+  shortBlock.block(6);
+  shortBlock.constant(1.f, 1.f);
+}
+
+TEST(audio_modulation_from_an_oscillator_moves_within_a_block) {
+  PatchBuilder b;
+  b.p.voiceMode = VoiceMode::Drone;
+  // C6 (~1 kHz): about 0.7 cycles per 32-sample block, so a block mean is small and flat.
+  b.mod("osc", "osc.basic", {{"oct", 2}}, true)
+      .mod("target", "util.cv", {}, true)
+      .output()
+      .route("osc", "out", "target", "offset", 0.125f)
+      .cable("target", "out", "out", "l");
+  Rig rig(b.p);
+  float widest = 0.f;
+  for (int block = 0; block < 64; ++block) {
+    rig.block();
+    const auto [lo, hi] = std::minmax_element(rig.left.begin(), rig.left.end());
+    widest = std::max(widest, *hi - *lo);
+  }
+  // A full-depth sine moves the offset by up to +-1 inside one block.
+  CHECK_MSG(widest > 1.f, "widest swing within a block %.3f", widest);
 }
 
 TEST(gate_modulation_mixed_voice_cv_still_averages_active_lanes) {
