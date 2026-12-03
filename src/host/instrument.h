@@ -44,6 +44,9 @@ class Instrument : public ci::Delegate {
   void prepare(float sampleRate, int maxFrames);
   Engine& engine() { return engine_; }
   PresetBank& presets() { return presets_; }
+  // Shows or hides the archived factory presets in the bank. The loaded patch
+  // stays; its program number follows it, or becomes -1 if its preset is hidden.
+  void setShowArchivedPresets(bool on);
   ci::Responder& ci() { return *ci_; }
   // MIDI-CI devices we drive as an Initiator (the Launchpad page).
   RemoteDevices& devices() { return *devices_; }
@@ -116,9 +119,9 @@ class Instrument : public ci::Delegate {
   uint32_t linkedDevice() const { return linkMuid_; }
   // Bumps whenever the setting changes, from either side.
   uint64_t intonationRevision() const { return intonationRevision_; }
-  // While linked, a patch with Launchpad settings (Patch::launchpad) sends them
-  // to the linked Launchpad when it loads, when the link is turned on and when
-  // a Launchpad appears. Members the device doesn't list are skipped. Bumps
+  // While linked, a patch with Launchpad settings (Patch::launchpad) or a key
+  // (Patch::keyScale) sends them to the linked Launchpad when it loads, when
+  // the link is turned on and when a Launchpad appears. Members the device doesn't list are skipped. Bumps
   // each time settings go out.
   uint64_t launchpadPushes() const { return launchpadPushes_; }
 
@@ -160,6 +163,7 @@ class Instrument : public ci::Delegate {
   void applyIntonation(const intonation::Setting& s);
   void syncIntonation();
   void syncLaunchpad();
+  void rememberKey();
 
   void toEngine(const Ump& p, uint32_t take = 0);
   void observe(const Ump& p) {

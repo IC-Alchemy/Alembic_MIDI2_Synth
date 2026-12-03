@@ -46,7 +46,7 @@ float jackY(const Patch& p, const std::string& module, const std::string& port, 
 }  // namespace
 
 TEST(tidy_never_overlaps_cards) {
-  for (Patch p : factoryPatches()) {
+  for (Patch p : factoryPatches(FactorySet::All)) {
     autoLayout(p);
     for (size_t i = 0; i < p.modules.size(); ++i) {
       const Box a = box(p.modules[i]);
@@ -89,7 +89,7 @@ TEST(tidy_leans_modulation_senders_above_receivers) {
 }
 
 TEST(tidy_gives_each_part_its_own_band) {
-  for (Patch p : factoryPatches()) {
+  for (Patch p : factoryPatches(FactorySet::All)) {
     if (p.noteIns().size() < 2) continue;
     autoLayout(p);
     std::map<std::string, Box> bands;

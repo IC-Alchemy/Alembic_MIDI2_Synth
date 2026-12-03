@@ -86,6 +86,7 @@ add_library(alembic_core STATIC
   src/host/presets.cpp
   src/host/presets_library.cpp
   src/host/presets_dual.cpp
+  src/host/presets_default.cpp
   src/host/presets_sequencer.cpp
   src/host/presets_multi.cpp
   src/host/presets_pico2seq.cpp

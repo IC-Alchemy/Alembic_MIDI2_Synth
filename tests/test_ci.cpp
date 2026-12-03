@@ -36,12 +36,16 @@ struct Rig {
   uint8_t nextRequest = 1;
 
   Rig() {
+    // These tests were written around the original first preset, a single
+    // part with "flt" and "env" modules; it is archived now, so show it.
+    inst.setShowArchivedPresets(true);
+    inst.prepare(48000, 256);
+    inst.loadProgram(inst.presets().find("First Light"));
     inst.setCiSend([this](uint16_t s, uint8_t g, const uint8_t* p, size_t n) {
       Sent x{s, g, std::vector<uint8_t>(p, p + n), {}};
       if (ms::Parse(x.payload.data(), x.payload.size(), x.msg) != ms::ParseStatus::Ok) x.msg.Type = ms::MessageType::Unknown;
       out.push_back(std::move(x));
     });
-    inst.prepare(48000, 256);
   }
   void deliver(const std::vector<uint8_t>& payload, uint16_t source = 2, uint8_t group = 0) {
     inst.receiveSysEx(source, group, payload.data(), payload.size());

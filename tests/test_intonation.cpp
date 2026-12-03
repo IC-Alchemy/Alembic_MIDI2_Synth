@@ -130,3 +130,22 @@ TEST(instrument_intonation_without_a_launchpad) {
   inst.setIntonationLink(false);
   CHECK(inst.linkState() == Instrument::Link::Off);
 }
+
+TEST(instrument_preset_key_sets_the_intonation) {
+  Instrument inst;
+  inst.prepare(48000, 256);
+  // A tuning that doesn't offer the preset's scale gives way to 12-EDO.
+  inst.setIntonation(ito::Setting{1, 0, 4420, 32});
+  const Patch& p = inst.presets().at(2).patch;
+  CHECK(p.keyScale >= 0);
+  inst.loadProgram(2);
+  CHECK(inst.intonation().tuningId == 0);
+  CHECK(inst.intonation().scale == p.keyScale && inst.intonation().tonic == p.keyTonic);
+  CHECK(inst.intonation().a4Tenths == 4420);  // the reference pitch stays the player's
+  // A patch with no key leaves the setting alone.
+  Patch plain = p;
+  plain.keyScale = -1;
+  inst.setIntonation(ito::Setting{0, 5, 4400, 1});
+  inst.loadPatch(plain);
+  CHECK(inst.intonation().tonic == 5 && inst.intonation().scale == 1);
+}
