@@ -2469,7 +2469,10 @@ void FrontPanel::drawMacros(Rect r) {
         hiFromStripNext_ = true;
       }
     }
-    if (ui.knob(wid, cell.cx(), cy, radius, value, 0, arc, waiting)) inst.setMacro(i, value);
+    const bool changed = ui.knob(wid, cell.cx(), cy, radius, value, 0, arc, waiting);
+    if (changed || (ui.in.pressed && ui.isActive(wid))) inst.selectMacroFromUi(i);
+    if (changed) inst.setMacro(i, value);
+    if (inst.selectedMacro() == i) gfx.strokeCircle(cell.cx(), cy, radius + 2, th::text, 1);
 
     const std::string& name = p.macroNames[size_t(i)];
     const std::wstring label = name.empty() ? L"Macro " + std::to_wstring(i + 1) : W(name);

@@ -100,6 +100,9 @@ class Instrument : public ci::Delegate {
   void commitEdit();
   bool setParam(const std::string& moduleId, const std::string& key, float value);
   void setMacro(int index, float value);
+  /** Select a macro knob in the UI. Pass -1 to clear the selection. */
+  void selectMacroFromUi(int index) { selectedMacro_ = index >= 0 && index < kMacroCount ? index : -1; }
+  int selectedMacro() const { return selectedMacro_; }
 
   // --- intonation (core/intonation.h), control thread ---
   // The tuning, tonic, A4 and scale Alembic plays in. Plain MIDI notes play
@@ -194,6 +197,7 @@ class Instrument : public ci::Delegate {
   // Subscription bookkeeping.
   std::string lastPatchJson_;
   std::map<std::string, float> lastParams_;
+  int selectedMacro_ = -1;  // UI state, independent of MIDI edits to macro values
   std::chrono::steady_clock::time_point lastNotify_{};
   bool channelDirty_ = false;
 

@@ -572,6 +572,8 @@ Json Instrument::resourceList() const {
   add("ChannelList", false, nullptr, true);
   add("ProgramList", true, nullptr, false, nullptr, true);
   add("ChCtrlList", false, nullptr, false);
+  add("X-MacroFocus", false, nullptr, false,
+      R"j({"type":"object","properties":{"macro":{"type":"integer","minimum":0,"maximum":32}},"required":["macro"]})j");
   add("X-ModuleList", true, nullptr, false, R"j({"type":"array","title":"Alembic module types"})j");
   add("X-Patch", false, "full", true, R"j({"type":"object","title":"Alembic patch (alembic.patch)"})j");
   add("X-ParamValues", false, "partial", true,
@@ -758,6 +760,11 @@ ci::PeReply Instrument::get(const std::string& resource, const Json& header) {
       return ci::PeReply{404, "", "unknown program collection", {}};
     r.body = paginate(programList(), header, r.extraHeader).dump();
   } else if (resource == "ChCtrlList") r.body = controllerList().dump();
+  else if (resource == "X-MacroFocus") {
+    Json focus = Json::object();
+    focus.set("macro", selectedMacro() + 1);
+    r.body = focus.dump();
+  }
   else if ((resource == "X-ModuleList" || resource == "X-ModuleCatalog")) r.body = paginate(moduleCatalog(), header, r.extraHeader).dump();
   else if (resource == "X-Patch") r.body = engine_.patch().toJson().dump();
   else if (resource == "X-ParamValues") r.body = paramValues().dump();

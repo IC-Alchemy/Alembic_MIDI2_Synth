@@ -267,6 +267,24 @@ TEST(ci_profiles_inquiry_and_switching) {
   CHECK(rig.ofType(ms::MessageType::Nak).size() == 1);
 }
 
+TEST(ci_pe_macro_focus_tracks_ui_selection_only) {
+  Rig rig;
+  rig.discover();
+  const auto getFocus = [&] {
+    const auto reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"X-MacroFocus"})");
+    CHECK(reply.ok);
+    CHECK(reply.header["status"].asInt() == 200);
+    return Json::parse(reply.body)["macro"].asInt();
+  };
+  CHECK(getFocus() == 0);
+  rig.inst.selectMacroFromUi(31);
+  CHECK(getFocus() == 32);
+  rig.inst.setMacro(2, 0.5f);
+  CHECK(getFocus() == 32);
+  rig.inst.selectMacroFromUi(-1);
+  CHECK(getFocus() == 0);
+}
+
 TEST(ci_pe_capabilities_and_foundational_resources) {
   Rig rig;
   rig.discover();
@@ -285,7 +303,11 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(r.ok);
   CHECK(r.header["status"].asInt() == 200);
   const Json list = Json::parse(r.body);
-  CHECK(list.isArray() && list.size() == 7);
+  CHECK(list.isArray() && list.size() == 8);
+  bool hasMacroFocus = false;
+  for (const auto& e : list.items())
+    if (e["resource"].asString() == "X-MacroFocus") hasMacroFocus = true;
+  CHECK(hasMacroFocus);
   bool hasPatch = false;
   for (const auto& e : list.items())
     if (e["resource"].asString() == "X-Patch") hasPatch = e["canSubscribe"].asBool() && e["canSet"].asString() == "full";
