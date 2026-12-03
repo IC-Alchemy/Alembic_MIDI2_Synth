@@ -493,16 +493,16 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
   CHECK(presets.front().toJson()["launchpad"]["X-PlayOptions"].isObject());
 }
 
-TEST(default_list_holds_duals_leads_keys_and_pads_and_archives_the_rest) {
+TEST(default_list_holds_duals_leads_keys_pads_and_sequencers_and_archives_the_rest) {
   const auto defaults = factoryPatches();
   const auto archived = factoryPatches(FactorySet::Archived);
   const auto all = factoryPatches(FactorySet::All);
-  CHECK(defaults.size() == 54);
+  CHECK(defaults.size() == 57);
   CHECK(all.size() == defaults.size() + archived.size());
-  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads"};
-  const int counts[] = {24, 8, 8, 8, 6};
+  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer"};
+  const int counts[] = {24, 8, 8, 8, 6, 3};
   size_t i = 0;
-  for (int group = 0; group < 5; ++group)
+  for (int group = 0; group < 6; ++group)
     for (int n = 0; n < counts[group]; ++n, ++i)
       CHECK_MSG(i < defaults.size() && defaults[i].category == order[group], "%zu: %s", i,
                 i < defaults.size() ? defaults[i].category.c_str() : "?");
@@ -513,7 +513,7 @@ TEST(default_list_holds_duals_leads_keys_and_pads_and_archives_the_rest) {
     CHECK_MSG(std::any_of(archived.begin(), archived.end(), [&](const Patch& p) { return p.name == name; }),
               "%s not archived", name);
   for (const auto& p : archived) {
-    CHECK(p.category != kDual && p.category != kPressurePads && p.category != "Pads");
+    CHECK(p.category != kDual && p.category != kPressurePads && p.category != "Pads" && p.category != "Sequencer");
     CHECK(p.keyScale < 0 && !p.launchpad.isObject());
   }
 }
@@ -586,12 +586,35 @@ TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
 
 TEST(preset_bank_shows_and_hides_the_archive) {
   PresetBank bank;
-  CHECK(bank.size() == 54 && !bank.showArchived());
+  CHECK(bank.size() == 57 && !bank.showArchived());
   CHECK(bank.find("First Light") < 0);
   bank.setShowArchived(true);
   const int first = bank.find("First Light");
-  CHECK(first >= 54 && bank.at(first).archived && bank.at(first).factory);
+  CHECK(first >= 57 && bank.at(first).archived && bank.at(first).factory);
   CHECK(bank.find("Northern Arc") == 0);
   bank.setShowArchived(false);
-  CHECK(bank.size() == 54 && bank.find("First Light") < 0);
+  CHECK(bank.size() == 57 && bank.find("First Light") < 0);
+}
+
+TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
+  const auto presets = factoryPatches();
+  int count = 0;
+  for (size_t index = 0; index < presets.size(); ++index) {
+    const auto& patch = presets[index];
+    if (patch.category != "Sequencer") continue;
+    ++count;
+    CHECK_MSG(index >= 54, "%s moved an earlier program number", patch.name.c_str());
+    const auto ids = patch.noteIns();
+    CHECK(ids.size() == 1 && patch.sequencers.count(ids.front()) == 1);
+    if (ids.empty() || !patch.sequencers.count(ids.front())) continue;
+    CHECK(patch.sequencers.at(ids.front()).mode != seq::Mode::Off);
+    // The Filter lane reaches a cutoff through Step Lanes.
+    bool filterRouted = false;
+    for (const auto& r : patch.mods) {
+      const auto* from = patch.find(r.from.module);
+      filterRouted = filterRouted || (from && from->type == "seq.lanes" && r.from.port == "filter" && r.to.port == "cutoff");
+    }
+    CHECK_MSG(filterRouted, "%s: Filter lane not routed to a cutoff", patch.name.c_str());
+  }
+  CHECK(count == 3);
 }

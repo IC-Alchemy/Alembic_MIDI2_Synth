@@ -10,6 +10,7 @@
 
 #include "core/json.h"
 #include "core/module.h"
+#include "core/step_sequencer.h"
 
 namespace alembic {
 
@@ -102,6 +103,9 @@ struct Patch {
   // Launchpad follows. -1: the patch leaves the key alone.
   int keyTonic = -1;
   int keyScale = -1;
+  // Each part's step sequencer and arpeggiator, by Note In id. A part with no
+  // entry has its sequencer off.
+  std::map<std::string, seq::Settings> sequencers;
 
   // Number of voice lanes the engine runs for this patch.
   int lanes() const;

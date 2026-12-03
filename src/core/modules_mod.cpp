@@ -607,6 +607,23 @@ struct Motion final : ModuleDsp {
   }
 };
 
+// --- seq.lanes: the part's step sequencer Filter and modulation lanes ------------------------------
+// Per voice: the values of the step that started the note, held while it sounds.
+// Global: the lanes as they step. Filter is bipolar around its neutral 0.5.
+struct StepLanes final : ModuleDsp {
+  void prepare(float) override {}
+  void process(ProcessArgs& a) override {
+    static const std::array<float, 5> neutral{0.5f, 0, 0, 0, 0};
+    const std::array<float, 5>& v = a.lane ? a.lane->seq : (a.global ? a.global->seqLive : neutral);
+    const float depth = a.p[0];
+    const float filter = (v[0] * 2.f - 1.f) * depth;
+    for (int n = 0; n < a.frames; ++n) {
+      a.out[0][n] = filter;
+      for (int k = 1; k < 5; ++k) a.out[k][n] = v[size_t(k)] * depth;
+    }
+  }
+};
+
 ModuleDef selectable(ModuleDef d) {
   d.rateSelectable = true;
   return d;
@@ -709,6 +726,13 @@ void registerModulation(std::vector<ModuleDef>& r) {
                              PE("scale", "S&H scale", scaleLabels(), 5), P("root", "S&H root", -24, 24, 0, Curve::Int, "st")});
     r.push_back(d);
   }
+  r.push_back(selectable(def<StepLanes>(
+      "seq.lanes", "Step Lanes", Q, "(engine) step sequencer lanes",
+      "The part's step sequencer: Filter (bipolar) and Mod A-D lanes. Per voice it holds the step that started the note; global, it follows the lanes.",
+      Rate::Voice, {},
+      {Out("filter", "Filter", PortKind::Cv), Out("moda", "Mod A", PortKind::Cv), Out("modb", "Mod B", PortKind::Cv),
+       Out("modc", "Mod C", PortKind::Cv), Out("modd", "Mod D", PortKind::Cv)},
+      {P("depth", "Depth", 0, 1, 1)})));
   {
     auto d = def<Motion>("seq.motion", "Motion Recorder", Q, "JoystickRecorder, cubicLagrangeInterpolate",
                          "Records two CVs (say, two macros) and loops them, smoothed.", Rate::Global,

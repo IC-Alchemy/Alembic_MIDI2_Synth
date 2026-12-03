@@ -435,6 +435,8 @@ std::vector<Patch> factoryPatches(FactorySet set) {
     for (const char* category : {"Pressure Pads", "Pads"})
       for (const auto& p : original)
         if (p.category == category) defaults.push_back(p);
+    // Sequencer presets last, so the numbers before them stay put.
+    presetdetail::addSequencerPresets(defaults);
     presetdetail::finishDefaultList(defaults);
   }
   if (set != FactorySet::Default)

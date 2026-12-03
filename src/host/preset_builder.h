@@ -46,6 +46,11 @@ class B {
     p_.mods.push_back(ModRoute{ref(from), ref(to), depth});
     return *this;
   }
+  // The part's step sequencer or arpeggiator (by its Note In's id).
+  B& sequencer(const char* noteIn, const seq::Settings& s) {
+    p_.sequencers[noteIn] = s;
+    return *this;
+  }
   B& macro(int i, float value, const char* name) {
     p_.macros[size_t(i)] = value;
     p_.macroNames[size_t(i)] = name;
@@ -139,7 +144,7 @@ void addFutureBassPresets(std::vector<Patch>& v);
 
 // The default list, in this order: the Dual presets (presets_dual.cpp), the
 // Moog mono leads and the dry keys and poly synths (presets_default.cpp),
-// then the pads.
+// then the pads and the Sequencer group (presets_sequencer.cpp).
 void addDualPresets(std::vector<Patch>& v);
 void addMonoLeadPresets(std::vector<Patch>& v);
 void addKeysPresets(std::vector<Patch>& v);
@@ -150,5 +155,6 @@ void addKeysPresets(std::vector<Patch>& v);
 void finishDefaultList(std::vector<Patch>& v);
 // True for the categories the default list treats as pads.
 bool isPadCategory(const std::string& category);
+void addSequencerPresets(std::vector<Patch>& v);
 
 }  // namespace alembic::presetdetail

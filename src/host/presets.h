@@ -21,8 +21,8 @@ struct Preset {
 
 // The factory set comes in two parts. The default list is what the preset
 // menu shows: the Dual presets, the classic Moog mono leads, the dry keys and
-// poly synths, then the pads. Every one of them sets the key and the Launchpad
-// settings it is played with. The archive holds every other factory preset,
+// poly synths, the pads, then the sequencer presets. Every one of them sets the
+// key and the Launchpad settings it is played with. The archive holds every other factory preset,
 // unchanged; the Presets page can show it again.
 enum class FactorySet { Default, Archived, All };
 std::vector<Patch> factoryPatches(FactorySet set = FactorySet::Default);

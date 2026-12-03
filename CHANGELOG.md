@@ -11,6 +11,28 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
+- Step sequencer and arpeggiator for every part, after Pico2Seq's polymetric
+  sequencer. Nine lanes (Gate, Note, Velocity, Octave, Filter and Mod A-D)
+  each loop on their own length, loop start and clock divide, so phrase and
+  tone drift in and out of phase. Notes follow the intonation's scale; keys
+  can play, transpose the sequence, or trigger it from its first step while
+  held. Arpeggiator mode takes the part's keys and plays Pico2Seq's 15
+  patterns over 1-4 octaves with latch, a Euclidean rhythm, accent, chance
+  and ratchets, while the Velocity, Octave, Filter and Mod lanes keep
+  stepping under it. Steps lock to the internal clock or MIDI clock.
+- Step Lanes module (`seq.lanes`): the Filter lane (bipolar) and Mod A-D as
+  modulation sources. Per voice it holds the step that started the note;
+  global, it follows the lanes as they step.
+- Sequencer page (F4): mode, rate, swing, gate, keys, octave and transpose;
+  the nine lanes with their lengths, starts, divides and playheads; the
+  arpeggiator's settings; and one button that routes the Filter lane into
+  the part's filters.
+- Sequencer presets (55 to 57): Polymeter Acid, Arp Cascade and Euclid
+  Glass. Patches store each part's sequencer under `sequencers` in the patch
+  JSON.
+- The Launchpad page reads X-SurfaceSettings: it shows the split mode and,
+  when the Launchpad is split, both halves side by side, each with its
+  channel, palette and play options.
 - 24 Dual presets for a split Launchpad: a pressure pad on channel 1 that
   stays silent under light pressure and blooms into reverb and echo, and a
   plucked Karplus-Strong lead through the Moog ladder on channel 2. Each
@@ -22,8 +44,8 @@ Everything so far. The first release will be 0.1.0, the version in
 - Show archived on the Presets page, saved in `settings.json`.
 
 ### Changed
-- The default preset list is now the 24 Duals, the Mono Leads, Keys & Poly
-  and the pads (54 presets). The other factory presets are archived and
+- The default preset list is now the 24 Duals, the Mono Leads, Keys & Poly,
+  the pads and the Sequencer presets (57 presets). The other factory presets are archived and
   listed only with Show archived, so program numbers changed.
 - Every default preset sets heavy aftertouch smoothing and response on the
   Launchpad, and a key rotating through Mixolydian, Dorian and Lydian

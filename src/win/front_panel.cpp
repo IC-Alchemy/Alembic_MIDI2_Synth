@@ -10,6 +10,7 @@
 #include "core/intonation.h"
 #include "host/remote_devices.h"
 #include "win/monitor_view.h"
+#include "win/sequencer_view.h"
 #include "win/win_common.h"
 
 namespace alembic::win {
@@ -32,9 +33,10 @@ constexpr float kEnvelopeKnobRadius = 13.f, kEnvelopeKnobY = 19.f;
 constexpr float kRouteDefault = 0.25f;  // depth of a new route
 constexpr float kLinkRowH = 52.f, kLinkDetailH = 64.f;  // rows that hold a scale/invert graph
 
-constexpr const wchar_t* kPageNames[] = {L"Play",    L"Presets", L"Intonation", L"Launchpad",
-                                       L"MIDI-CI", L"Monitor", L"Patch",      L"Clip Player"};
+constexpr const wchar_t* kPageNames[] = {L"Play",      L"Sequencer", L"Presets", L"Intonation", L"Launchpad",
+                                       L"MIDI-CI",   L"Monitor",   L"Patch",   L"Clip Player"};
 constexpr const wchar_t* kPageHints[] = {L"Performance controls (F2)",
+                                       L"Step sequencer and arpeggiator for each part (F4)",
                                        L"Browse presets and edit MIDI routing (F11)",
                                        L"Tuning, scales and pitch intervals (F6)",
                                        L"Scale and pad settings over MIDI-CI (F7)",
@@ -273,6 +275,7 @@ std::wstring paramText(const ModuleDef& d, const ParamSpec& spec, float value) {
 bool FrontPanel::setPageFromName(const std::wstring& name) {
   if (_wcsicmp(name.c_str(), L"clip") == 0) setPage(Clip);
   else if (_wcsicmp(name.c_str(), L"ci") == 0) setPage(Ci);
+  else if (_wcsicmp(name.c_str(), L"seq") == 0 || _wcsicmp(name.c_str(), L"arp") == 0) setPage(Sequencer);
   else if (_wcsicmp(name.c_str(), L"expression") == 0 || _wcsicmp(name.c_str(), L"mod") == 0 ||
            _wcsicmp(name.c_str(), L"modulation") == 0 || _wcsicmp(name.c_str(), L"fx") == 0 ||
            _wcsicmp(name.c_str(), L"effects") == 0) setPage(Play);
@@ -289,8 +292,9 @@ bool FrontPanel::setPageFromName(const std::wstring& name) {
 
 bool FrontPanel::handlePageShortcut(WPARAM key) {
   switch (key) {
-    case VK_F2: case VK_F4: case VK_F5: setPage(Play); break;
+    case VK_F2: case VK_F5: setPage(Play); break;
     case VK_F3: setPage(Monitor); break;
+    case VK_F4: setPage(Sequencer); break;
     case VK_F6: setPage(Intonation); break;
     case VK_F7: setPage(Launchpad); break;
     case VK_F8: setPage(Ci); break;
@@ -308,6 +312,9 @@ FrontPanel::FrontPanel(Ui& u, Instrument& i, FrontHost h) : ui(u), gfx(u.g()), i
   hooks.say = host.say;
   hooks.logsDir = host.logsDir;
   monitor_ = std::make_unique<MonitorView>(ui, inst, std::move(hooks));
+  SequencerView::Hooks seqHooks;
+  seqHooks.say = host.say;
+  sequencer_ = std::make_unique<SequencerView>(ui, inst, std::move(seqHooks));
 }
 
 FrontPanel::~FrontPanel() = default;
@@ -444,6 +451,7 @@ void FrontPanel::drawPage(Rect r) {
   gfx.fill(r, th::bg);
   switch (page_) {
     case Play: drawPlay(r); break;
+    case Sequencer: sequencer_->draw(r); break;
     case Presets: drawPresets(r); break;
     case Intonation: drawIntonation(r); break;
     case Launchpad: drawLaunchpad(r); break;
@@ -2508,14 +2516,64 @@ void FrontPanel::drawMacros(Rect r) {
 }
 
 // ------------------------------------------------------------------ Launchpad
+namespace {
+
+// Firmware with per-side play options names the second half's copy of a member
+// "upper" + the member ("upperVelocityMode" for "velocityMode").
+bool isUpperMember(const std::string& m) {
+  return m.size() > 5 && m.compare(0, 5, "upper") == 0 && std::isupper(static_cast<unsigned char>(m[5]));
+}
+
+std::string baseMember(const std::string& m) {
+  if (!isUpperMember(m)) return m;
+  std::string b = m.substr(5);
+  b[0] = char(std::tolower(static_cast<unsigned char>(b[0])));
+  return b;
+}
+
+// Members about the pad as a whole rather than one half.
+bool isGlobalMember(const std::string& m) { return m == "dinMirror"; }
+
+// A schema property under another title.
+Json titled(const Json& prop, const std::string& title) {
+  Json p = prop;
+  p.set("title", title);
+  return p;
+}
+
+// Greedy word wrap, for the short notes.
+std::vector<std::wstring> wrapText(Gfx& gfx, const std::wstring& s, Font f, float width) {
+  std::vector<std::wstring> lines;
+  std::wstring line;
+  for (size_t i = 0; i < s.size();) {
+    size_t e = s.find(L' ', i);
+    if (e == std::wstring::npos) e = s.size();
+    const std::wstring word = s.substr(i, e - i);
+    const std::wstring trial = line.empty() ? word : line + L" " + word;
+    if (!line.empty() && gfx.textWidth(trial, f) > width) {
+      lines.push_back(line);
+      line = word;
+    } else {
+      line = trial;
+    }
+    i = e + 1;
+  }
+  if (!line.empty()) lines.push_back(line);
+  return lines;
+}
+
+}  // namespace
+
 void FrontPanel::memberRow(Rect& body, const RemoteView& v, const std::string& res, const std::string& member,
-                           const Json& prop, const Json& value, float labelW) {
+                           const Json& prop, const Json& value, float labelW, RowStyle style) {
   RemoteDevices& devs = inst.devices();
+  const bool dense = style != RowStyle::Roomy;
   const std::wstring title = W(prop["title"].asString(member));
-  const std::wstring hint = memberHint(member);
-  Rect row = cutTop(body, 30, 4);
-  Rect label = cutLeft(row, labelW, 10);
+  const std::wstring hint = memberHint(baseMember(member));
+  Rect row = cutTop(body, dense ? 28.f : 30.f, dense ? 2.f : 4.f);
+  Rect label = cutLeft(row, labelW, dense ? 6.f : 10.f);
   gfx.text(title, label, Font::Small, th::dim);
+  if (dense && !hint.empty() && label.contains(ui.in.mx, ui.in.my)) ui.tooltip(hint);
   const uint64_t wid = id("lp", hs(res + "/" + member) ^ v.muid);
   const std::string type = prop["type"].asString("");
   auto set = [&](const Json& j) { devs.change(v.muid, res, member, j); };
@@ -2579,7 +2637,13 @@ void FrontPanel::memberRow(Rect& body, const RemoteView& v, const std::string& r
       if (opts[i] == cur) at = int(i);
     }
     int pick = -1;
-    if (opts.size() <= 5)
+    bool segment = opts.size() <= 5 && style != RowStyle::Narrow;
+    if (segment && style == RowStyle::Dense) {  // only where every option's name fits
+      float widest = 0;
+      for (const auto& it : items) widest = std::max(widest, gfx.textWidth(it, Font::Small));
+      segment = (widest + 14.f) * float(opts.size()) <= row.w;
+    }
+    if (segment)
       pick = ui.segmented(wid, cutLeft(row, std::min(row.w, float(opts.size()) * 96.f)), items, at);
     else
       pick = ui.dropdown(wid, cutLeft(row, std::min(row.w, 260.f)), at >= 0 ? items[size_t(at)] : W(cur), items, at);
@@ -2587,7 +2651,7 @@ void FrontPanel::memberRow(Rect& body, const RemoteView& v, const std::string& r
   } else {
     gfx.text(value.isString() ? W(value.asString()) : W(value.dump()), row, Font::Mono, th::text);
   }
-  if (!hint.empty()) {
+  if (!hint.empty() && !dense) {
     Rect h = cutTop(body, 16, 4);
     gfx.text(hint, Rect{h.x + labelW + 10, h.y, h.w - labelW - 10, h.h}, Font::Tiny, th::faint);
   }
@@ -2647,44 +2711,52 @@ void FrontPanel::drawLaunchpad(Rect r) {
     return;
   }
 
-  // Two columns of settings and a third that ties the pads to the sound.
-  const float colW = (view.w - 24) / 3.f;
-  auto column = [&](Rect c, const char* res, const wchar_t* title) {
-    gfx.fillRound(c, 6, th::panel);
-    gfx.strokeRound(c, 6, th::border);
-    Rect body = c.inset(14, 8);
-    const RemoteResource* rr = v->resource(res);
-    section(body, title);
+  // The scale, the pads (the surface and the play options) and a third column
+  // that ties the pads to the sound. A split gives the pads the room for a
+  // list per half.
+  const bool split = [&] {
+    const std::string mode = v->resource(RemoteDevices::kSurface) ? v->surface["splitMode"].asString("off") : "off";
+    return mode == "x" || mode == "y";
+  }();
+  float scaleW = (view.w - 24) / 3.f, padsW = scaleW;
+  if (split) {
+    scaleW = std::clamp(view.w * 0.28f, 340.f, 440.f);
+    padsW = view.w - 24 - scaleW - std::clamp(view.w * 0.22f, 280.f, 340.f);
+  }
+  Rect c1 = cutLeft(view, scaleW, 12);
+  Rect c2 = cutLeft(view, padsW, 12);
+
+  {
+    gfx.fillRound(c1, 6, th::panel);
+    gfx.strokeRound(c1, 6, th::border);
+    Rect body = c1.inset(14, 8);
+    const RemoteResource* rr = v->resource(RemoteDevices::kScale);
+    section(body, L"SCALE");
     if (!rr) {
       gfx.text(L"This device doesn't offer it.", cutTop(body, 20), Font::Small, th::faint);
-      return;
-    }
-    const Json& value = std::string(res) == RemoteDevices::kScale ? v->scale : v->play;
-    if (!value.isObject()) {
+    } else if (!v->scale.isObject()) {
       gfx.text(L"Waiting for its value...", cutTop(body, 20), Font::Small, th::faint);
-      return;
+    } else {
+      const Json& value = v->scale;
+      const bool tuned = value["tuning"].isNumber();
+      if (tuned) {
+        // Tuning and A4 are chosen on the Intonation page, which shows the whole library.
+        const intonation::TuningInfo t = intonation::tuningInfo(value["tuning"].asInt());
+        Rect row = cutTop(body, 30, 4);
+        gfx.text(L"Intonation", cutLeft(row, 130, 10), Font::Small, th::dim);
+        if (ui.button(id("lpito", v->muid), cutRight(row, 96, 8), L"Choose 26")) page_ = Intonation;
+        gfx.text(W(t.name) + L"  \x00B7  " + W(intonation::a4Text(value["a4Tenths"].asInt(intonation::kA4Default))), row,
+                 Font::Bold, th::text);
+      }
+      for (const auto& kv : rr->schema["properties"].members()) {
+        if (tuned && (kv.first == "tuning" || kv.first == "a4Tenths")) continue;
+        memberRow(body, *v, RemoteDevices::kScale, kv.first, kv.second, value[kv.first], 130,
+                  split ? RowStyle::Dense : RowStyle::Roomy);  // split: this column is narrower
+      }
+      if (!rr->canSet) gfx.text(L"Read only on this device.", cutTop(body, 20), Font::Small, th::faint);
     }
-    const bool scaleRes = std::string(res) == RemoteDevices::kScale;
-    const bool tuned = scaleRes && value["tuning"].isNumber();
-    if (tuned) {
-      // Tuning and A4 are chosen on the Intonation page, which shows the whole library.
-      const intonation::TuningInfo t = intonation::tuningInfo(value["tuning"].asInt());
-      Rect row = cutTop(body, 30, 4);
-      gfx.text(L"Intonation", cutLeft(row, 130, 10), Font::Small, th::dim);
-      if (ui.button(id("lpito", v->muid), cutRight(row, 96, 8), L"Choose 26")) page_ = Intonation;
-      gfx.text(W(t.name) + L"  \x00B7  " + W(intonation::a4Text(value["a4Tenths"].asInt(intonation::kA4Default))), row,
-               Font::Bold, th::text);
-    }
-    for (const auto& kv : rr->schema["properties"].members()) {
-      if (tuned && (kv.first == "tuning" || kv.first == "a4Tenths")) continue;
-      memberRow(body, *v, res, kv.first, kv.second, value[kv.first], 130);
-    }
-    if (!rr->canSet) gfx.text(L"Read only on this device.", cutTop(body, 20), Font::Small, th::faint);
-  };
-  Rect c1 = cutLeft(view, colW, 12);
-  Rect c2 = cutLeft(view, colW, 12);
-  column(c1, RemoteDevices::kScale, L"SCALE");
-  column(c2, RemoteDevices::kPlay, L"PADS");
+  }
+  drawLaunchpadPads(c2, *v);
 
   // The pads and the sound.
   gfx.fillRound(view, 6, th::panel);
@@ -2717,8 +2789,201 @@ void FrontPanel::drawLaunchpad(Rect r) {
     cutTop(body, 8);
   }
   cutTop(body, 6);
-  gfx.text(L"Pressure with Instant threshold starts at the first touch,", cutTop(body, 16), Font::Tiny, th::faint);
-  gfx.text(L"so a light hold already moves what pressure controls.", cutTop(body, 16), Font::Tiny, th::faint);
+  for (const auto& line : wrapText(gfx,
+                                   L"Pressure with Instant threshold starts at the first touch, "
+                                   L"so a light hold already moves what pressure controls.",
+                                   Font::Tiny, body.w))
+    gfx.text(line, cutTop(body, 16), Font::Tiny, th::faint);
+}
+
+// The pads: the surface (palette and split) on top, then the play options. Not
+// split, that is one list of the play options. Split, each half gets its own
+// list under a coloured header: the lower or left half is the unprefixed
+// members, the upper or right half the "upper" ones, and what is about the pad
+// as a whole (the DIN mirror) comes once below both.
+void FrontPanel::drawLaunchpadPads(Rect c, const RemoteView& v) {
+  RemoteDevices& devs = inst.devices();
+  gfx.fillRound(c, 6, th::panel);
+  gfx.strokeRound(c, 6, th::border);
+  Rect body = c.inset(14, 8);
+  static const Json none;
+  const RemoteResource* playRes = v.resource(RemoteDevices::kPlay);
+  const RemoteResource* surfRes = v.resource(RemoteDevices::kSurface);
+  const Json& playProps = playRes ? playRes->schema["properties"] : none;
+  const Json& surfProps = surfRes ? surfRes->schema["properties"] : none;
+  const std::string splitMode =
+      surfRes && v.surface.isObject() ? v.surface["splitMode"].asString("off") : std::string("off");
+  const bool split = splitMode == "x" || splitMode == "y";
+  const int lowerCh = v.play["channel"].asInt(0), upperCh = v.surface["upperChannel"].asInt(0);
+
+  // Small notes, wrapped to the width left of the labels.
+  auto note = [&](Rect& area, const std::wstring& text, Color color, float indent) {
+    for (const auto& line : wrapText(gfx, text, Font::Tiny, area.w - indent)) {
+      Rect l = cutTop(area, 14);
+      gfx.text(line, Rect{l.x + indent, l.y, l.w - indent, l.h}, Font::Tiny, color);
+    }
+    cutTop(area, 4);
+  };
+
+  // ---- the surface
+  if (surfRes) {
+    section(body, L"SURFACE");
+    if (!v.surface.isObject()) {
+      gfx.text(L"Waiting for its value...", cutTop(body, 20), Font::Small, th::faint);
+    } else {
+      if (surfProps["splitMode"].isObject()) {
+        std::vector<std::string> opts;
+        for (const auto& o : surfProps["splitMode"]["enum"].items())
+          if (o.isString()) opts.push_back(o.asString());
+        if (opts.empty()) opts = {"off", "x", "y"};
+        // x puts the seam across the X axis (the halves are one above the other), y down the middle.
+        auto nameOf = [](const std::string& o, bool wide) -> std::wstring {
+          if (o == "off") return wide ? L"Whole grid" : L"Whole";
+          if (o == "x") return wide ? L"Split: lower | upper" : L"Lower | upper";
+          if (o == "y") return wide ? L"Split: left | right" : L"Left | right";
+          return pretty(o);
+        };
+        Rect row = cutTop(body, 30, 4);
+        gfx.text(L"Split mode", cutLeft(row, 130, 10), Font::Small, th::dim);
+        float widest = 0;
+        for (const auto& o : opts) widest = std::max(widest, gfx.textWidth(nameOf(o, true), Font::Small));
+        const bool wide = widest + 16 <= row.w / float(opts.size());
+        std::vector<std::wstring> items;
+        int at = -1;
+        for (size_t i = 0; i < opts.size(); ++i) {
+          items.push_back(nameOf(opts[i], wide));
+          if (opts[i] == splitMode) at = int(i);
+        }
+        const int pick = ui.segmented(id("lp", hs(std::string(RemoteDevices::kSurface) + "/splitMode") ^ v.muid),
+                                      cutLeft(row, std::min(row.w, float(opts.size()) * 170.f)), items, at);
+        if (pick >= 0 && pick != at && surfRes->canSet)
+          devs.change(v.muid, RemoteDevices::kSurface, "splitMode", Json(opts[size_t(pick)]));
+        if (splitMode == "off")
+          note(body, L"One channel and palette for the whole grid.", th::faint, 140);
+        else if (lowerCh > 0 && lowerCh == upperCh)
+          note(body, L"Both halves are on channel " + std::to_wstring(lowerCh) + L", so they share notes.", th::warn, 140);
+        else if (splitMode == "x")
+          note(body, L"Rows 1-4 are the lower half, rows 5-8 the upper half.", th::faint, 140);
+        else
+          note(body, L"Columns 1-4 are the left half, columns 5-8 the right half.", th::faint, 140);
+      }
+      if (!split && surfProps.has("palette"))
+        memberRow(body, v, RemoteDevices::kSurface, "palette", titled(surfProps["palette"], "Palette"),
+                  v.surface["palette"], 130);
+    }
+  }
+
+  // ---- the play options
+  section(body, L"PADS");
+  if (!playRes) {
+    gfx.text(L"This device doesn't offer it.", cutTop(body, 20), Font::Small, th::faint);
+    return;
+  }
+  if (!v.play.isObject()) {
+    gfx.text(L"Waiting for its value...", cutTop(body, 20), Font::Small, th::faint);
+    return;
+  }
+  // A row is 34 high, 54 with its hint; when they do not all fit, the rows go dense (the hints become tooltips).
+  auto roomyHeight = [](const std::string& member) { return memberHint(baseMember(member)).empty() ? 34.f : 54.f; };
+  if (!split) {
+    float need = 24;  // with the note after the list
+    for (const auto& kv : playProps.members())
+      if (!isUpperMember(kv.first)) need += roomyHeight(kv.first);
+    const RowStyle style = need <= body.h ? RowStyle::Roomy : RowStyle::Dense;
+    for (const auto& kv : playProps.members()) {
+      if (isUpperMember(kv.first)) continue;  // the other half's, shown only when split
+      memberRow(body, v, RemoteDevices::kPlay, kv.first, kv.second, v.play[kv.first], 130, style);
+    }
+    if (!playRes->canSet) gfx.text(L"Read only on this device.", cutTop(body, 20), Font::Small, th::faint);
+    return;
+  }
+
+  struct Row {
+    std::string res, member;
+    Json prop;
+    const Json* value;
+  };
+  std::vector<Row> lower, upper, shared;
+  bool upperPlay = false;  // firmware with per-side play options
+  const std::string channelTitle = playProps["channel"]["title"].asString("MIDI channel");
+  if (playProps.has("channel"))
+    lower.push_back({RemoteDevices::kPlay, "channel", playProps["channel"], &v.play["channel"]});
+  if (surfProps.has("palette"))
+    lower.push_back({RemoteDevices::kSurface, "palette", titled(surfProps["palette"], "Palette"), &v.surface["palette"]});
+  if (surfProps.has("upperChannel"))
+    upper.push_back({RemoteDevices::kSurface, "upperChannel", titled(surfProps["upperChannel"], channelTitle),
+                     &v.surface["upperChannel"]});
+  if (surfProps.has("upperPalette"))
+    upper.push_back({RemoteDevices::kSurface, "upperPalette", titled(surfProps["upperPalette"], "Palette"),
+                     &v.surface["upperPalette"]});
+  for (const auto& kv : playProps.members()) {
+    const std::string& m = kv.first;
+    if (isGlobalMember(m)) {
+      shared.push_back({RemoteDevices::kPlay, m, kv.second, &v.play[m]});
+    } else if (isUpperMember(m)) {
+      upperPlay = true;
+      if (surfProps.has(m)) continue;  // already listed from the surface
+      // Titled after the member it copies, so both halves read the same.
+      const Json& base = playProps[baseMember(m)];
+      upper.push_back({RemoteDevices::kPlay, m, titled(kv.second, base["title"].asString(kv.second["title"].asString(m))),
+                       &v.play[m]});
+    } else if (m != "channel") {
+      lower.push_back({RemoteDevices::kPlay, m, kv.second, &v.play[m]});
+    }
+  }
+
+  const bool yAxis = splitMode == "y";
+  const float gap = 12;
+  const bool sideBySide = c.w >= 520;
+  const float sideW = sideBySide ? (body.w - gap) / 2 : body.w;
+  auto listHeight = [&](const std::vector<Row>& rows) {
+    float h = 0;
+    for (const auto& r : rows) h += roomyHeight(r.member);
+    return h;
+  };
+  // Narrow lists take drop-downs; wider ones keep the hints if the height allows.
+  const float roomyNeed = 32 + std::max(listHeight(lower), listHeight(upper)) +
+                          (shared.empty() ? 0.f : 34 + listHeight(shared)) + 24;
+  const RowStyle style = sideW < 480 ? RowStyle::Narrow : roomyNeed <= body.h ? RowStyle::Roomy : RowStyle::Dense;
+  const float labelW = style == RowStyle::Narrow ? 110.f : 130.f;
+  Rect second = body;
+  Rect first = sideBySide ? cutLeft(second, sideW, gap) : body;  // stacked, the second list follows the first
+  const float rowNeeds = style == RowStyle::Roomy ? 52.f : 32.f;  // a row, with its hint when roomy
+  bool clipped = false;
+
+  auto side = [&](Rect& col, const wchar_t* name, Color color, int channel, const std::vector<Row>& rows, bool oldNote) {
+    Rect head = cutTop(col, 26, 6);
+    gfx.fillRound(head, 13, alpha(color, 0.16f));
+    gfx.strokeRound(head, 13, alpha(color, 0.85f));
+    gfx.fillCircle(head.x + 13, head.cy(), 4, color);
+    std::wstring t = name;
+    if (channel > 0) t += L"  \x00B7  ch " + std::to_wstring(channel);
+    gfx.text(t, Rect{head.x + 26, head.y, head.w - 30, head.h}, Font::Header, th::text);
+    for (const auto& r : rows) {
+      if (col.h < rowNeeds) {  // too little height: the rest would run out of the panel
+        clipped = true;
+        break;
+      }
+      memberRow(col, v, r.res, r.member, r.prop, *r.value, labelW, style);
+    }
+    if (oldNote) note(col, L"This firmware has one set of play options for both halves.", th::faint, 0);
+  };
+  side(first, yAxis ? L"LEFT" : L"LOWER", th::glass, lowerCh, lower, false);
+  if (!sideBySide) cutTop(first, 8);
+  Rect& secondCol = sideBySide ? second : first;
+  side(secondCol, yAxis ? L"RIGHT" : L"UPPER", th::copper, upperCh, upper, !upperPlay);
+
+  // ---- what is about the pad as a whole
+  Rect rest = body;
+  rest.y = std::max(first.y, secondCol.y);
+  rest.h = c.b() - 8 - rest.y;
+  if (!shared.empty() && rest.h > 70) {
+    section(rest, L"BOTH HALVES");
+    const RowStyle sharedStyle = rest.h > 54.f * float(shared.size()) + 24 ? RowStyle::Roomy : RowStyle::Dense;
+    for (const auto& r : shared) memberRow(rest, v, r.res, r.member, r.prop, *r.value, labelW, sharedStyle);
+  }
+  if (!playRes->canSet) gfx.text(L"Read only on this device.", cutTop(rest, 20), Font::Small, th::faint);
+  if (clipped) gfx.text(L"Not every setting fits: make the window larger.", cutTop(rest, 20), Font::Small, th::faint);
 }
 
 // ------------------------------------------------------------------ Intonation
