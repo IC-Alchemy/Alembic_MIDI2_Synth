@@ -138,7 +138,7 @@ void addMultiPresets(std::vector<Patch>& v) {
   addMulti(v, "Sub & Tines", {{"bass", "Sub Pressure", 0, 0.5f, -0.2f}, {"keys", "Tine Piano", 0, 1.f, 0.2f}},
            false, &subTines);
   // String velocity opens the brass filter slightly.
-  const Link brassSection{"strings", "vel", "brass", "filt.ladder", "cutoff", 0.06f};
+  const Link brassSection{"strings", "vel", "brass", "filt.moog", "cutoff", 0.06f};
   addMulti(v, "Brass Section", {{"strings", "String Machine", 0, -2.5f, -0.2f},
                                {"brass", "Warm Brass", 0, 0.5f, 0.2f}}, false, &brassSection);
   // The acid gate brings up the plucks' room reflections.

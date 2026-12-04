@@ -18,7 +18,7 @@ B bass(const char* name, float subWave, const char* mid, float midLevel, float g
   b.poly(1).mode(VoiceMode::Mono).glide(glide).tempo(140.f)
       .m("note", "io.note")
       .m("sub", "osc.basic", {{"wave", subWave}})
-      .m("subLP", "filt.ladder", {{"cutoff", 245.f}, {"res", 0.30f}})
+      .m("subLP", "filt.moog", {{"cutoff", 245.f}, {"res", 0.30f}, {"comp", 0.25f}, {"quality", kMoogQuality}, {"level", 1.f}})
       .m("lowCut", "filt.svf", {{"cutoff", 145.f}, {"res", 0.30f}})
       .m("midHP", "filt.svf", {{"cutoff", 175.f}, {"res", 0.30f}})
       .m("sum", "util.mix", {{"a", 0.80f}, {"b", midLevel}})
@@ -95,7 +95,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .m("carrier", "osc.tzfm", {{"oct", 2.f}, {"index", 0.65f}})
       .m("whistle", "osc.formant", {{"oct", 1.f}, {"formant", 700.f}, {"decay", 0.9962f}, {"track", 0.30f}})
       .m("spectrum", "util.mix", {{"a", 0.53f}, {"b", 0.55f}})
-      .m("mouth", "filt.ladder", {{"cutoff", 875}, {"cvAmt", 2.4f}, {"track", 0.22f}, {"res", 0.326f}, {"drive", 1.55f}, {"pbg", 0.5f}})
+      .m("mouth", "filt.moog", {{"cutoff", 875}, {"cvAmt", 2.4f}, {"track", 0.22f}, {"res", 0.326f}, {"drive", 1.55f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.507f}})
       .c("operator.out", "carrier.tzfm")
       .c("carrier.out", "spectrum.a")
       .c("whistle.out", "spectrum.b")
@@ -116,8 +116,8 @@ void addFutureBassPresets(std::vector<Patch>& v) {
   lock.m("sync", "osc.sync", {{"oct", 2.f}, {"ratio", 17.f}})
       .m("pd", "osc.pdmorph", {{"oct", 1.f}, {"shape", 0.61f}, {"fine", -6.f}})
       .m("metal", "util.mix", {{"a", 0.51f}, {"b", 0.53f}})
-      .m("ladder", "filt.ladder", {{"cutoff", 740.f}, {"cvAmt", 2.75f}, {"res", 0.45f},
-                                  {"drive", 1.5f}, {"pbg", 0.4f}})
+      .m("ladder", "filt.moog", {{"cutoff", 740.f}, {"cvAmt", 2.75f}, {"res", 0.45f},
+                                {"drive", 1.5f}, {"comp", 0.4f}, {"quality", kMoogQuality}, {"level", 1.513f}})
       .m("edges", "util.slew", {{"time", 0.024f}, {"mode", 1.f}})
       .m("accent", "util.cv", {{"scale", 0.69f}, {"offset", 0.32f}})
       .m("punch", "util.vca")
@@ -130,9 +130,9 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .c("accent.out", "punch.cv")
       .c("ladder.out", "punch.in")
       .r("edges.out", "sync.ratio", 0.28f)
-      .r("note.vel", "ladder.res", 0.58f)
+      .r("note.vel", "ladder.res", 0.87f)
       .r("aftertouch.out", "sweep.depth", 0.42f)
-      .knob(0, "Ladder Drive", 0.5f, {{"ladder.drive", 0.40f}})
+      .knob(0, "Ladder Drive", 0.5f, {{"ladder.drive", 0.272f}})
       .knob(1, "Mid Level", 0.5f, {{"sum.b", 0.46f}});
   v.push_back(lock.done());
 
@@ -224,7 +224,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .m("phase", "osc.fbfm", {{"oct", 2.f}, {"index", 0.50f}, {"fbk", -0.26f}})
       .m("glass", "osc.prism", {{"oct", 1.f}, {"focus", 0.56f}, {"spread", 0.67f}})
       .m("layers", "util.mix", {{"a", 0.58f}, {"b", 0.30f}})
-      .m("shadow", "filt.ladder", {{"cutoff", 2437.5f}, {"cvAmt", 2.02f}, {"res", 0.275f}, {"drive", 1.05f}, {"pbg", 0.5f}})
+      .m("shadow", "filt.moog", {{"cutoff", 2437.5f}, {"cvAmt", 2.02f}, {"res", 0.275f}, {"drive", 1.05f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.062f}})
       .c("bursts.gate", "edges.in")
       .c("pulse.out", "phase.mod")
       .c("phase.out", "layers.a")

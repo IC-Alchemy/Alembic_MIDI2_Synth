@@ -45,8 +45,52 @@ endif()
 find_package(Threads REQUIRED)
 
 # rpDSP: header-only, every DSP algorithm in Alembic comes from it.
-add_library(rpdsp INTERFACE)
-target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
+# rpDSPx86 defines the rpdsp target itself, so its RPDSP_CPU profile (portable,
+# avx2, znver1..znver5) reaches every target that links it. Native x86-64
+# builds default to avx2 when the build machine has AVX2 and FMA. Cross builds,
+# such as the MinGW release zip, stay portable. Pass -DRPDSP_CPU=portable for a
+# binary to hand out, or -DRPDSP_CPU=znver3 (clang-cl or GCC) to tune for Zen 3.
+if(EXISTS "${ALEMBIC_RPDSP_DIR}/CMakeLists.txt")
+  if(NOT DEFINED CACHE{RPDSP_CPU} AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SIZEOF_VOID_P EQUAL 8
+     AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    include(CheckCXXSourceRuns)
+    check_cxx_source_runs([=[
+#if defined(_MSC_VER)
+#include <intrin.h>
+#include <immintrin.h>
+#if defined(__clang__)
+__attribute__((target("xsave")))
+#endif
+static unsigned long long xcr0() { return _xgetbv(0); }
+int main() {
+  int r[4];
+  __cpuid(r, 0);
+  if (r[0] < 7) return 1;
+  __cpuid(r, 1);
+  const int fma = (r[2] >> 12) & 1, osxsave = (r[2] >> 27) & 1, avx = (r[2] >> 28) & 1;
+  if (!fma || !osxsave || !avx || (xcr0() & 6) != 6) return 1;
+  __cpuidex(r, 7, 0);
+  return (r[1] >> 5) & 1 ? 0 : 1;
+}
+#else
+int main() {
+  __builtin_cpu_init();
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? 0 : 1;
+}
+#endif
+]=] ALEMBIC_HOST_HAS_AVX2_FMA)
+    if(ALEMBIC_HOST_HAS_AVX2_FMA)
+      set(RPDSP_CPU avx2 CACHE STRING "CPU target for rpDSP consumers")
+    endif()
+  endif()
+  add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdsp")
+  message(STATUS "Alembic: rpDSP CPU profile ${RPDSP_CPU}")
+else()
+  # An rpDSP checkout without a CMakeLists (upstream rpDSP): headers only.
+  add_library(rpdsp INTERFACE)
+  target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
+  message(STATUS "Alembic: rpDSP headers only, no CPU profile")
+endif()
 
 # Pico2Seq's tuning library (MIT), vendored unchanged.
 add_library(pico2seq_tuning STATIC

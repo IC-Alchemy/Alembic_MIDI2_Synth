@@ -25,7 +25,7 @@ std::vector<PortSpec> filterInputs() {
           In("rcv", "Resonance CV", PortKind::Cv)};
 }
 std::vector<ParamSpec> cutoffParams(float defHz) {
-  return {P("cutoff", "Cutoff", 20, 20000, defHz, Curve::Exp, "Hz"), P("cvAmt", "CV amount", -8, 8, 4, Curve::Linear, "oct"),
+  return {P("cutoff", "Cutoff", 10, 16000, defHz, Curve::Exp, "Hz"), P("cvAmt", "CV amount", -8, 8, 4, Curve::Linear, "oct"),
           P("track", "Key track", 0, 1, 0)};
 }
 inline int subFrames(const ProcessArgs& a, int start) {
@@ -66,11 +66,12 @@ struct Ladder final : ModuleDsp {
 // --- filt.moog: DesktopMoogLadder -------------------------------------------------------
 // Controls are read every sample (audio-rate filter FM). Only the knobs are
 // smoothed (~5 ms, cutoff in octaves), so patched CV keeps its full bandwidth.
+// Drive keeps the level steady above 1; Level is a plain output gain.
 struct MoogDesktop final : ModuleDsp {
   alembic::dsp::DesktopMoogLadder f;
   float sr = 48000;
   int os = 4;
-  float knobOct = 0, knobRes = 0, knobDrive = 1;
+  float knobOct = 0, knobRes = 0, knobDrive = 1, knobLevel = 1;
   float smooth = 1;
   bool primed = false;
   static int factorFor(float p) { return p < 0.5f ? 2 : p < 1.5f ? 4 : 8; }
@@ -97,16 +98,18 @@ struct MoogDesktop final : ModuleDsp {
       knobOct = oct;
       knobRes = a.p[4];
       knobDrive = a.p[5];
+      knobLevel = a.p[8];
       primed = true;
     }
     for (int n = 0; n < a.frames; ++n) {
       knobOct += (oct - knobOct) * smooth;
       knobRes += (a.p[4] - knobRes) * smooth;
       knobDrive += (a.p[5] - knobDrive) * smooth;
+      knobLevel += (a.p[8] - knobLevel) * smooth;
       f.setDrive(knobDrive);
       const float cvOct = a.in[1][n] * a.p[1] + a.p[2] * a.in[2][n];
       const float fc = exp2Fast(std::clamp(knobOct + cvOct, 2.f, 15.f));
-      a.out[0][n] = f.process(a.in[0][n], fc, knobRes + a.in[3][n]);
+      a.out[0][n] = f.process(a.in[0][n], fc, knobRes + a.in[3][n]) * knobLevel;
     }
   }
 };
@@ -357,6 +360,7 @@ void registerFilters(std::vector<ModuleDef>& r) {
     params.push_back(P("comp", "Bass compensation", 0, 1, 0.5f));
     params.push_back(PE("quality", "Oversampling", {"2x", "4x", "8x"}, 1));
     params.back().modulatable = false;
+    params.push_back(P("level", "Level", 0, 4, 1));
     r.push_back(def<MoogDesktop>(
         "filt.moog", "Desktop Moog Ladder", F, "DesktopMoogLadder",
         "Nonlinear zero-delay-feedback transistor ladder, half-band oversampled, audio-rate cutoff. "
