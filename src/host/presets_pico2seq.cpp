@@ -157,7 +157,7 @@ Patch prism(const char* name, float focus, float spread, float drift, const Chai
   B b(name, "Pico2Seq");
   b.poly(8)
       .m("prism", "osc.prism", {{"focus", focus}, {"spread", spread}})
-      .m("drift", "osc.chaos", {{"chaos", 0.65f}})
+      .m("drift", "osc.chaos", {{"chaos", 0.10f}})
       .m("mix", "util.mix", {{"a", 1 - drift}, {"b", drift}})
       .c("prism.out", "mix.a")
       .c("drift.out", "mix.b");

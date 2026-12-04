@@ -405,15 +405,16 @@ struct AppWindow::Impl {
     front = std::make_unique<FrontPanel>(ui, inst, std::move(h));
   }
 
-  // MIDI-CI Discovery on every open endpoint that can answer, so a Launchpad
-  // (or any MIDI-CI device) shows up on its own. `again` re-asks all of them.
+  // Probe open endpoints. In All inputs, a loopback could route our inquiry back into
+  // Alembic and cause it to change its MUID while the hardware replies are in flight.
   void discoverEndpoints(bool again) {
     if (!sv.midi) return;
     if (again) discovered.clear();
     int asked = 0;
     for (const auto& e : midiEndpoints) {
-      if (!e.canSend) continue;
-      if (!sv.midiId.empty() && e.id != sv.midiId) continue;
+      if (!e.canDiscover(sv.midiId)) continue;
+      if (std::none_of(openInputs.begin(), openInputs.end(), [&](const auto& input) { return input.second == e.source; }))
+        continue;
       if (!discovered.insert(e.source).second) continue;
       inst.devices().discover(e.source, 0);
       ++asked;

@@ -25,6 +25,11 @@ struct MidiEndpoint {
   bool nativeUmp = false;  // speaks MIDI 2.0 protocol natively
   bool canSend = false;    // MIDI-CI replies can go back to it
   uint16_t source = 0;     // Ump::source for its packets
+  bool loopback = false;
+
+  bool canDiscover(const std::wstring& selected) const {
+    return canSend && (selected.empty() ? !loopback : id == selected);
+  }
 };
 
 class MidiIo {

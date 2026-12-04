@@ -23,6 +23,9 @@ namespace {
 constexpr const char* kPressurePads = "Pressure Pads";
 constexpr const char* kFutureBass = "Future Bass";
 constexpr const char* kDual = "Dual";
+constexpr const char* kBareBones = "Bare Bones";
+constexpr const char* kBaroque = "Moog Baroque";
+constexpr int kDefaultPresetCount = 87;
 
 Patch mergePresets(std::initializer_list<const char*> names) {
   const auto presets = factoryPatches(FactorySet::All);
@@ -377,7 +380,7 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
         for (int ch : playing) {
           send(m2NoteOn(uint8_t(ch), uint8_t(n), 49151));
           // A dual preset's pad is silent until pressed hard.
-          if (patch.category == kDual) send(m2PolyPressure(uint8_t(ch), uint8_t(n), 0xffffffffu));
+          if (presetdetail::isSplitCategory(patch.category)) send(m2PolyPressure(uint8_t(ch), uint8_t(n), 0xffffffffu));
         }
       run(96000);
       for (int n : {48, 55, 60, 64})
@@ -405,9 +408,12 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
   int duals = 0;
   for (size_t index = 0; index < presets.size(); ++index) {
     const auto& patch = presets[index];
-    if (patch.category != kDual) continue;
-    ++duals;
-    CHECK_MSG(index < 24, "%s is not at the top of the default list", patch.name.c_str());
+    if (!presetdetail::isSplitCategory(patch.category)) continue;
+    const bool bare = patch.category == kBareBones;
+    if (!bare) {
+      ++duals;
+      CHECK_MSG(index < 24, "%s is not at the top of the default list", patch.name.c_str());
+    }
     CHECK(patch.noteIns() == std::vector<std::string>({"pad", "lead"}));
     const auto* pad = patch.find("pad");
     const auto* lead = patch.find("lead");
@@ -423,28 +429,67 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
       CHECK_MSG(m.type.rfind("filt.", 0) != 0 || m.type == "filt.moog", "%s: %s", patch.name.c_str(), m.type.c_str());
       ladders += m.type == "filt.moog";
     }
-    CHECK(ladders == 2);
-    // Each four-program group adds oscillators or modulation to the lead graph.
+    if (bare)
+      CHECK(ladders == (index >= 62 ? 2 : 0));
+    else
+      CHECK(ladders == 2);
+    // Each original four-program group adds oscillators or timbre controls.
     int oscillators = 0;
-    bool pwm = false, sync = false, chorus = false;
+    bool pwm = false, sync = false, echo = false;
     for (const auto& m : patch.modules) {
       CHECK_MSG(m.type != "osc.noise", "%s: noise", patch.name.c_str());
+      if (bare) CHECK(m.type.rfind("fx.", 0) != 0);
+      if (m.type.rfind("osc.", 0) == 0) {
+        const auto& def = *findModule(m.type);
+        CHECK_MSG(m.param(def, def.paramIndex("fine")) == 0.f, "%s: %s uses fine detune", patch.name.c_str(), m.id.c_str());
+      }
       if (patch.partOf(m) != "lead") continue;
       CHECK_MSG(m.type != "phys.string" && m.type != "phys.eks" && m.type != "phys.ks",
                 "%s: Karplus string in the lead part", patch.name.c_str());
-      oscillators += m.type == "osc.bspline" || m.type == "osc.sync";
+      oscillators += m.type == "osc.basic" || m.type == "osc.bspline" || m.type == "osc.sync";
       sync |= m.type == "osc.sync";
-      chorus |= m.type == "fx.chorus";
+      echo |= m.type == "fx.delay";
     }
     for (const auto& cable : patch.cables) {
       const auto* target = patch.find(cable.to.module);
       pwm |= target && patch.partOf(*target) == "lead" && cable.to.port == "pwm";
+      if (!target || target->type.rfind("osc.", 0) != 0) continue;
+      CHECK(cable.to.port != "fm" && cable.to.port != "tzfm" && cable.to.port != "sweep");
+      if (cable.to.port == "pitch") CHECK(patch.find(cable.from.module)->type == "io.note");
     }
-    CHECK_MSG(oscillators == int(std::min(index / 4 + 1, size_t(3))), "%s: %d lead oscillators",
-              patch.name.c_str(), oscillators);
-    CHECK(pwm == (index >= 12));
-    CHECK(sync == (index >= 16));
-    CHECK(chorus == (index >= 20));
+    for (const auto& route : patch.mods) {
+      const auto* target = patch.find(route.to.module);
+      if (!target || target->type.rfind("osc.", 0) != 0) continue;
+      CHECK(route.to.port != "fine" && route.to.port != "semi" && route.to.port != "oct");
+      if (target->type == "osc.sync" || target->type == "osc.revsync") CHECK(route.to.port != "ratio");
+    }
+    if (bare) {
+      const int expected = index < 61 ? 1 : index < 64 ? 2 : 3;
+      CHECK(oscillators == expected && !pwm && !sync && !echo);
+      if (index == 57) {
+        const auto& osc = *findModule("osc.basic");
+        const auto& finalDef = *findModule("io.final");
+        CHECK(final->param(finalDef, finalDef.paramIndex("clip")) == 0.f);
+        CHECK(final->param(finalDef, finalDef.paramIndex("comp")) == 0.f);
+        int sines = 0;
+        for (const auto& m : patch.modules) {
+          if (m.type == "io.out") {
+            const auto& out = *findModule("io.out");
+            CHECK(m.param(out, out.paramIndex("clip")) == 0.f);
+          }
+          if (m.type.rfind("osc.", 0) != 0) continue;
+          CHECK(m.type == "osc.basic");
+          if (m.type == "osc.basic" && m.param(osc, osc.paramIndex("wave")) == 0.f) ++sines;
+        }
+        CHECK(sines == 2);
+      }
+    } else {
+      CHECK_MSG(oscillators == int(std::min(index / 4 + 1, size_t(3))), "%s: %d lead oscillators",
+                patch.name.c_str(), oscillators);
+      CHECK(pwm == (index >= 12));
+      CHECK(sync == (index >= 16));
+      CHECK(echo == (index >= 20));
+    }
 
     // The Launchpad settings: split, pad below with instant aftertouch, lead above with the hard curve.
     const Json& surface = patch.launchpad["X-SurfaceSettings"];
@@ -515,27 +560,27 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
   CHECK(presets.front().toJson()["launchpad"]["X-PlayOptions"].isObject());
 }
 
-TEST(default_list_holds_duals_leads_keys_pads_and_sequencers_and_archives_the_rest) {
+TEST(default_list_keeps_existing_programs_and_appends_new_banks) {
   const auto defaults = factoryPatches();
   const auto archived = factoryPatches(FactorySet::Archived);
   const auto all = factoryPatches(FactorySet::All);
-  CHECK(defaults.size() == 57);
+  CHECK(defaults.size() == kDefaultPresetCount);
   CHECK(all.size() == defaults.size() + archived.size());
-  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer"};
-  const int counts[] = {24, 8, 8, 8, 6, 3};
+  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer", kBareBones, kBaroque};
+  const int counts[] = {24, 8, 8, 8, 6, 3, 8, 22};
   size_t i = 0;
-  for (int group = 0; group < 6; ++group)
+  for (size_t group = 0; group < std::size(order); ++group)
     for (int n = 0; n < counts[group]; ++n, ++i)
       CHECK_MSG(i < defaults.size() && defaults[i].category == order[group], "%zu: %s", i,
                 i < defaults.size() ? defaults[i].category.c_str() : "?");
-  // Nothing is lost: the archive holds every other original preset, unchanged.
+  // The archive still holds every other original preset.
   std::set<std::string> names;
   for (const auto& p : all) CHECK_MSG(names.insert(p.name).second, "duplicate %s", p.name.c_str());
   for (const char* name : {"First Light", "Plucked Garden", "FM Bells", "Antimatter Jaw", "Ladder Squelch"})
     CHECK_MSG(std::any_of(archived.begin(), archived.end(), [&](const Patch& p) { return p.name == name; }),
               "%s not archived", name);
   for (const auto& p : archived) {
-    CHECK(p.category != kDual && p.category != kPressurePads && p.category != "Pads" && p.category != "Sequencer");
+    CHECK(std::none_of(std::begin(order), std::end(order), [&](const char* category) { return p.category == category; }));
     CHECK(p.keyScale < 0 && !p.launchpad.isObject());
   }
 }
@@ -545,7 +590,7 @@ TEST(default_list_keys_and_launchpad_settings) {
   std::set<int> scales;
   for (size_t i = 0; i < defaults.size(); ++i) {
     const Patch& p = defaults[i];
-    CHECK(p.keyScale == kDefaultScales[i % 3]);
+    CHECK(p.keyScale == (p.category == kBaroque ? intonation::kChromatic : kDefaultScales[i % 3]));
     CHECK(p.keyTonic >= 0 && p.keyTonic < 12);
     scales.insert(p.keyScale);
     // The key survives a JSON round trip.
@@ -553,7 +598,7 @@ TEST(default_list_keys_and_launchpad_settings) {
     CHECK(q.keyScale == p.keyScale && q.keyTonic == p.keyTonic);
 
     const bool pad = p.category == kPressurePads || p.category == "Pads";
-    const bool dual = p.category == kDual;
+    const bool dual = presetdetail::isSplitCategory(p.category);
     const Json& surface = p.launchpad["X-SurfaceSettings"];
     const Json& play = p.launchpad["X-PlayOptions"];
     CHECK_MSG(play["pressureSmoothing"].asString("") == "heavy", "%s", p.name.c_str());
@@ -567,7 +612,7 @@ TEST(default_list_keys_and_launchpad_settings) {
       CHECK(play["velocityMode"].asString("") == "peakWindow" && play["velocityCurve"].asString("") == "linear");
     }
   }
-  CHECK(scales == std::set<int>({2, 3, 26}));  // Dorian, Mixolydian, Lydian Dominant
+  CHECK(scales == std::set<int>({2, 3, 26, intonation::kChromatic}));
   CHECK(std::string(intonation::scale(2).name) == "Dorian");
   CHECK(std::string(intonation::scale(3).name) == "Mixolydian");
   CHECK(std::string(intonation::scale(26).name) == "Lydian Dominant");
@@ -608,14 +653,14 @@ TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
 
 TEST(preset_bank_shows_and_hides_the_archive) {
   PresetBank bank;
-  CHECK(bank.size() == 57 && !bank.showArchived());
+  CHECK(bank.size() == kDefaultPresetCount && !bank.showArchived());
   CHECK(bank.find("First Light") < 0);
   bank.setShowArchived(true);
   const int first = bank.find("First Light");
   CHECK(first >= 57 && bank.at(first).archived && bank.at(first).factory);
   CHECK(bank.find("Northern Arc") == 0);
   bank.setShowArchived(false);
-  CHECK(bank.size() == 57 && bank.find("First Light") < 0);
+  CHECK(bank.size() == kDefaultPresetCount && bank.find("First Light") < 0);
 }
 
 TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
@@ -648,7 +693,7 @@ TEST(factory_presets_need_a_firmer_press_and_have_eased_pads) {
   for (const auto& p : factoryPatches(FactorySet::All)) {
     for (const auto& m : p.modules)
       if (m.type == "io.note") CHECK_MSG(m.param(noteDef, pcurve) == 1.f, "%s: linear pressure", p.name.c_str());
-    const bool pad = p.category == kPressurePads || p.category == "Pads" || p.category == kDual;
+    const bool pad = p.category == kPressurePads || p.category == "Pads" || presetdetail::isSplitCategory(p.category);
     if (!pad) continue;
     for (const auto& m : p.modules) CHECK_MSG(m.type != "osc.hypersaw", "%s: supersaw", p.name.c_str());
   }
@@ -731,7 +776,7 @@ double loudest(const Patch& patch, int channel, std::initializer_list<int> notes
 TEST(dual_leads_match_level_and_stay_above_pressed_pads) {
   constexpr double target = -21.8;
   for (const auto& patch : factoryPatches()) {
-    if (patch.category != kDual) continue;
+    if (!presetdetail::isSplitCategory(patch.category)) continue;
     // The worst pad: four held notes at full pressure, over the whole bloom.
     const double pad = std::max(loudest(patch, 0, {48, 55, 60, 64}, 0xffff, true, 8.0),
                                 loudest(patch, 0, {53, 57, 60, 65}, 0xffff, true, 8.0));

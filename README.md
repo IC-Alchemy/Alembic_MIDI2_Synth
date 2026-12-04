@@ -12,9 +12,11 @@ A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https
 
 ## Status
 
-Tested on Linux and MinGW cross-builds: unit tests, sanitizers, MIDI-CI with MIDI2Sound and the Launchpad firmware, and offline renders of every preset.
+Alembic has been extensively tested on Windows with physical MIDI hardware. The GUI, WASAPI audio, native Windows MIDI Services, and the full MIDI 2.0 feature set are working, including per-note expression and MIDI-CI.
 
-Not yet tested on real Windows: the GUI, WASAPI, the native MIDI backends and MIDI-CI with physical hardware. Treat those as unproven.
+All application and Launchpad settings work on Windows. Alembic communicates in both directions with a Launchpad Pro running our MIDI 2.0 firmware, including reading and changing its tuning, scale, split, and pad settings.
+
+Linux and MinGW cross-build testing also covered unit tests, sanitizers, MIDI-CI with MIDI2Sound and the Launchpad firmware, and offline renders of every preset.
 
 ## Download
 
@@ -75,13 +77,15 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Sequencer** gives each part Pico2Seq's polymetric step sequencer. Gate, Note, Velocity, Octave, Filter and Mod A-D are lanes, and each loops on its own length, start and divide: give the Filter lane 7 steps against a 16-step melody and the tone shifts on every pass. Notes are scale degrees of the intonation's scale. **Keys** decides what the part's keys do: Play them as usual, Transpose the sequence, or Trigger it from its first step while a key is held. **Arpeggiator** mode takes the keys instead and plays them Up, Down, Converge, Thumb Up and the other Pico2Seq patterns across 1-4 octaves, on a Euclidean rhythm with accent, chance and ratchets; the Velocity, Octave, Filter and Mod lanes keep stepping under it. The Filter lane and Mod A-D reach the sound through the Step Lanes module: **Route Filter lane to filters** wires the filter, and Mod A-D show up under Sources on the Play page. Try presets 55 to 57.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
-The default list holds 57 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. The keys rotate through Mixolydian, Dorian and Lydian Dominant.
+The default list holds 87 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. Most presets rotate through Mixolydian, Dorian and Lydian Dominant. Moog Baroque uses the chromatic scale.
 
-- **001 to 024, Dual:** the Launchpad splits in two. On channel 1, the lower half plays a pad that blooms into reverb and echo under pressure. On channel 2, the upper half plays classic synth leads through a Moog ladder. Programs 001–004 use one saw or pulse, 005–008 add a second oscillator, and 009–012 build three-oscillator stacks. Programs 013–016 add pulse-width modulation, 017–020 add swept hard sync, and 021–024 add stereo chorus and echo. Velocity shapes level and brightness. Aftertouch opens the filter and brings in vibrato on the layered leads. The upper half uses Two-stage velocity and the Hard curve. Firmware without per-side settings gets only the members it lists.
+- **001 to 024, Dual** — Channel 1 plays a pressure pad with reverb and echo. Channel 2 plays a velocity-sensitive lead through a Moog ladder. Programs 001–004 use one oscillator, 005–008 add a second, and 009–012 use three. Programs 013–016 add pulse-width modulation, 017–020 add fixed hard sync, and 021–024 add stereo echo. Oscillator pitch stays fixed relative to the played note. Aftertouch opens the lead filter. The upper half uses Two-stage velocity and the Hard curve. Firmware without per-side settings gets only the members it lists.
 - **025 to 032, Mono Leads:** classic monophonic leads, three band-limited oscillators into the Moog ladder, with glide.
 - **033 to 040, Keys & Poly:** dry, playable keyboard and poly-synth sounds.
 - **041 to 054, Pressure Pads and Pads:** start with a light chord and lean into one pad at a time.
 - **055 to 057, Sequencer:** patches that start with the part's step sequencer or arpeggiator running.
+- **058 to 065, Bare Bones** — Eight dry pad/lead splits. Both sides start with a single sine. Later programs introduce triangles, pulses and saws, then octave layers, a Moog ladder and filter sweeps.
+- **066 to 087, Moog Baroque** — Dry Wendy Carlos-inspired voices for electronic orchestration, including woodwinds, brass, strings, plucked keys, pipe stops, choir and pitched percussion.
 
 The older factory presets are archived, not deleted. **Show archived** on the Presets page lists them after the default ones, and the setting is saved.
 

@@ -13,6 +13,7 @@
 #include "ci/sysex7.h"
 #include "host/instrument.h"
 #include "test_main.h"
+#include "win/midi_io.h"
 
 using namespace alembic;
 namespace ms = ::WindowsMidiServicesCapabilityInquiry;
@@ -135,6 +136,22 @@ struct Rig {
 };
 
 }  // namespace
+
+TEST(ci_all_inputs_skips_discovery_on_loopbacks) {
+  alembic::win::MidiEndpoint hardware;
+  hardware.id = L"pico";
+  hardware.canSend = true;
+  alembic::win::MidiEndpoint loopback;
+  loopback.id = L"loop";
+  loopback.canSend = true;
+  loopback.loopback = true;
+  CHECK(hardware.canDiscover(L""));
+  CHECK(!loopback.canDiscover(L""));
+  CHECK(loopback.canDiscover(loopback.id));
+  CHECK(!hardware.canDiscover(loopback.id));
+  hardware.canSend = false;
+  CHECK(!hardware.canDiscover(L""));
+}
 
 TEST(ci_discovery_reply) {
   Rig rig;

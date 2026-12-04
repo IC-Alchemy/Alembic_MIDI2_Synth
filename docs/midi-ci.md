@@ -12,13 +12,27 @@
 
 Format 2 MUID, format 1 still accepted. Property Exchange is v1.2 ASCII JSON. Flow control or other encodings get 406 or 415. Large replies are chunked, and unknown messages get a NAK.
 
+Use **MIDI → All MIDI inputs** to keep both a Launchpad and a Pico open. **Find devices** sends
+Discovery on each open bidirectional endpoint. In All inputs it skips the Windows loopbacks
+that could feed Alembic's own inquiry back to it. Select a loopback explicitly to discover a
+peer through it.
+
 ## Initiator
 
 The initiator (`src/ci/ci_initiator.h`) does Get, Set and Subscribe. On a device with `X-ScaleSettings` and `X-PlayOptions`, like the Launchpad firmware, it builds controls from each resource's schema, so new firmware settings show up without an Alembic update. Firmware with intonation adds `tuning`, `a4Tenths` and `X-TuningList`. While linked, tuning, root, A4 and scale go out in one Set so the device never holds a mismatched pair.
 
 ## Macro knobs
 
-**View bank** picks which eight macros are shown. **MIDI knobs** picks the bank driven by CC 16 to 23 when the macro profile is on. **Follow** shows whichever bank MIDI is driving. CC 24 advances the bank, and knobs use pickup.
+The Alembic hardware macro knobs profile (`7D 00 00 41 02`) enables banked CC 16–23
+with pickup. CC 24 selects bank A, B, C, or D with values 0–31, 32–63, 64–95, or 96–127.
+MIDI 2.0 Assignable Controllers in bank 0 use the same page: indexes 0–7 address the
+knobs, and index 8 sets the page. **View bank** selects the eight macros shown.
+**Follow** shows the bank selected by **MIDI knobs** or by the incoming page control.
+
+Direct MIDI 2.0 Assignable Controllers in bank 1 address macros 1–32 by indexes 0–31
+while the profile is either enabled or disabled. GameUI's fixed faders and relative
+encoder use those direct addresses. Use **Get ChCtrlList** on Alembic to inspect its
+controller addresses. **Get DeviceInfo** on GameUI returns the controller's identity.
 
 Click or adjust a macro knob on screen to select it. A light outline marks the selection. Hardware
 controllers can Get the read-only `X-MacroFocus` resource to bind that knob. The JSON body contains

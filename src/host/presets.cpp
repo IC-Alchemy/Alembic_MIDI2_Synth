@@ -323,7 +323,7 @@ std::vector<Patch> originalPatches() {
                   .c("sync.out", "ring.in")
                   .c("rev.out", "ring.carrier")
                   .c("ring.out", "shift.in")
-                  .c("env.env", "sync.sweep")
+                  .r("env.env", "sync.ratio", 0.006f)
                   .c("shift.out", "amp.in")
                   .c("env.env", "amp.cv")
                   .c("amp.out", "voice.in")
@@ -443,8 +443,10 @@ std::vector<Patch> factoryPatches(FactorySet set) {
     for (const char* category : {"Pressure Pads", "Pads"})
       for (const auto& p : original)
         if (p.category == category) defaults.push_back(p);
-    // Sequencer presets last, so the numbers before them stay put.
+    // Append new banks so existing default MIDI program numbers stay put.
     presetdetail::addSequencerPresets(defaults);
+    presetdetail::addBareBonesPresets(defaults);
+    presetdetail::addBaroquePresets(defaults);
     presetdetail::finishDefaultList(defaults);
   }
   if (set != FactorySet::Default)

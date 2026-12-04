@@ -250,6 +250,8 @@ class WinmmBackend final : public Backend {
       e.name = caps.szPname;
       e.transport = L"WinMM";
       e.canSend = findOutputFor(e.name) >= 0;
+      const auto key = deviceKey(e.name);
+      e.loopback = key == L"default loopback a" || key == L"default loopback b";
       e.source = sources_->indexFor(e.id, e.name);
       out.push_back(std::move(e));
     }

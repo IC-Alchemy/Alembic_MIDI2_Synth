@@ -131,6 +131,7 @@ add_library(alembic_core STATIC
   src/host/presets.cpp
   src/host/presets_library.cpp
   src/host/presets_dual.cpp
+  src/host/presets_baroque.cpp
   src/host/presets_default.cpp
   src/host/presets_sequencer.cpp
   src/host/presets_multi.cpp
@@ -252,13 +253,19 @@ endif()
 # ---------------------------------------------------------------- Windows app
 if(WIN32 AND ALEMBIC_BUILD_APP)
   set(_have_wms OFF)
+  set(_wms_inbox_api OFF)
   if(MSVC AND ALEMBIC_WMS)
-    # Windows MIDI Services: generate the C++/WinRT projection of the
-    # installed SDK runtime's winmd at configure time (same approach as
-    # MIDI2Sound). Without it the app builds WinMM-only.
+    # Prefer the modern Windows MIDI Services API. Keep the old App SDK usable
+    # for builds whose SDK directory still has only the legacy metadata.
     set(ALEMBIC_MIDI2_SDK_DIR "C:/Program Files/Windows MIDI Services/Desktop App SDK Runtime"
-        CACHE PATH "Folder containing Microsoft.Windows.Devices.Midi2.winmd")
-    set(_winmd "${ALEMBIC_MIDI2_SDK_DIR}/Microsoft.Windows.Devices.Midi2.winmd")
+        CACHE PATH "Folder containing Windows.Devices.Midi2.winmd or Microsoft.Windows.Devices.Midi2.winmd")
+    if(EXISTS "${ALEMBIC_MIDI2_SDK_DIR}/Windows.Devices.Midi2.winmd")
+      set(_midi2_namespace Windows.Devices.Midi2)
+      set(_wms_inbox_api ON)
+    else()
+      set(_midi2_namespace Microsoft.Windows.Devices.Midi2)
+    endif()
+    set(_winmd "${ALEMBIC_MIDI2_SDK_DIR}/${_midi2_namespace}.winmd")
     set(_sdk_ver "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
     if(NOT _sdk_ver)
       set(_sdk_ver "${CMAKE_SYSTEM_VERSION}")
@@ -273,7 +280,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     set(_cppwinrt_out "${CMAKE_BINARY_DIR}/cppwinrt")
     if(EXISTS "${_winmd}" AND ALEMBIC_CPPWINRT_EXE)
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_winmd}")
-      set(_marker "${_cppwinrt_out}/winrt/Microsoft.Windows.Devices.Midi2.h")
+      set(_marker "${_cppwinrt_out}/winrt/${_midi2_namespace}.h")
       if(NOT EXISTS "${_marker}" OR "${_winmd}" IS_NEWER_THAN "${_marker}")
         message(STATUS "Alembic: generating the C++/WinRT projection for Windows MIDI Services")
         execute_process(
@@ -289,7 +296,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     endif()
   endif()
   if(_have_wms)
-    message(STATUS "Alembic: Windows MIDI Services backend ENABLED")
+    message(STATUS "Alembic: Windows MIDI Services backend ENABLED (${_midi2_namespace})")
   else()
     message(STATUS "Alembic: Windows MIDI Services SDK not found or not MSVC - WinMM only")
   endif()
@@ -313,7 +320,7 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     d2d1 dwrite avrt winmm ole32 uuid dwmapi windowscodecs shell32)
   if(_have_wms)
     target_include_directories(Alembic BEFORE PRIVATE "${_cppwinrt_out}")
-    target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=1)
+    target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=1 ALEMBIC_WMS_INBOX_API=$<BOOL:${_wms_inbox_api}>)
     target_link_libraries(Alembic PRIVATE windowsapp)
   else()
     target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=0)

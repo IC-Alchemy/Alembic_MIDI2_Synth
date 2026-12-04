@@ -129,14 +129,14 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .c("edges.out", "accent.in")
       .c("accent.out", "punch.cv")
       .c("ladder.out", "punch.in")
-      .r("edges.out", "sync.ratio", 0.28f)
+      .r("edges.out", "sync.ratio", 0.008f)
       .r("note.vel", "ladder.res", 0.87f)
       .r("aftertouch.out", "sweep.depth", 0.42f)
       .knob(0, "Ladder Drive", 0.5f, {{"ladder.drive", 0.272f}})
       .knob(1, "Mid Level", 0.5f, {{"sum.b", 0.46f}});
   v.push_back(lock.done());
 
-  // Snap a reverse-sync oscillator to eight points in each bar's rising scan.
+  // Snap the level of a fixed reverse-sync oscillator to eight points in each bar's rising scan.
   auto shards = bass("Lattice Shards", kSine, "limiter.out", 0.76f, 0.018f, 0.082f);
   lfo(shards, "scan", Division::Whole, 2.f, 0.86f);
   rhythm(shards, "sampleGrid", Division::Sixteenth, 16.f, 0xA92D, 0.67f);
@@ -155,7 +155,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .c("scan.out", "sample.in")
       .c("sampleGrid.trig", "sample.trig")
       .c("sample.out", "edges.in")
-      .c("edges.out", "reverse.ratio")
+      .r("edges.out", "grit.a", 0.20f)
       .c("reverse.out", "diodes.in")
       .c("carrier.out", "carrierLevel.in")
       .c("carrierLevel.out", "diodes.carrier")
@@ -175,7 +175,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
   lfo(tide, "orbit", Division::Eighth, 0.f, 0.97f);
   tide.m("glass", "osc.dsf", {{"oct", 2.f}, {"ratio", 0.85f}, {"bright", 0.55f}})
       .m("prism", "osc.prism", {{"oct", 2.f}, {"focus", 0.46f}, {"spread", 0.50f}})
-      .m("shift", "shape.shift", {{"hz", 12.f}, {"cvHz", 25.f}, {"mix", 0.83f}})
+      .m("shift", "shape.shift", {{"hz", 2.f}, {"cvHz", 1.f}, {"mix", 0.35f}})
       .m("alloy", "util.mix", {{"a", 0.45f}, {"b", 0.50f}})
       .c("glass.out", "alloy.a")
       .c("prism.out", "shift.in")
@@ -185,7 +185,7 @@ void addFutureBassPresets(std::vector<Patch>& v) {
       .r("orbit.out", "alloy.a", 0.18f)
       .r("orbit.out", "alloy.b", -0.20f)
       .r("note.vel", "glass.ratio", 0.22f)
-      .r("aftertouch.out", "shift.hz", 0.019f)
+      .r("aftertouch.out", "prism.spread", 0.42f)
       .knob(0, "Glass Brightness", 0.5f, {{"glass.bright", 0.40f}})
       .knob(1, "Mid Level", 0.5f, {{"sum.b", 0.35f}});
   v.push_back(tide.done());

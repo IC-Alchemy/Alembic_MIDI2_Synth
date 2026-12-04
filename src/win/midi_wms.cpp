@@ -1,5 +1,5 @@
 // Windows MIDI Services backend (native UMP / MIDI 2.0) through the
-// Microsoft.Windows.Devices.Midi2 app SDK. The C++/WinRT projection is
+// Windows.Devices.Midi2 API or the legacy App SDK. The C++/WinRT projection is
 // generated at configure time (see CMakeLists.txt); without it this file
 // compiles to a stub and the app uses WinMM.
 //
@@ -13,20 +13,42 @@
 #include "win/win_common.h"
 
 #include "ci/sysex7.h"
-#include "win/midi2_initializer.hpp"
 #include "win/mta_thread.h"
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#if ALEMBIC_WMS_INBOX_API
+#include <winrt/Windows.Devices.Midi2.h>
+#include <winrt/Windows.Devices.Midi2.Enumeration.h>
+#else
+#include "win/midi2_initializer.hpp"
 #include <winrt/Microsoft.Windows.Devices.Midi2.h>
+#endif
 
 #include <cwchar>
 
 namespace alembic::win::midi_detail {
 
+#if ALEMBIC_WMS_INBOX_API
+namespace midi2 = winrt::Windows::Devices::Midi2;
+namespace midiEnum = midi2::Enumeration;
+#else
 namespace midi2 = winrt::Microsoft::Windows::Devices::Midi2;
+namespace midiEnum = midi2;
+#endif
 
 namespace {
+
+#if ALEMBIC_WMS_INBOX_API
+bool supportsMidiApi() {
+  using RtlGetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+  const auto getVersion = reinterpret_cast<RtlGetVersion>(
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+  OSVERSIONINFOW version{};
+  version.dwOSVersionInfoSize = sizeof(version);
+  return getVersion && getVersion(&version) == 0 && version.dwBuildNumber >= 26200;  // 11 25H2
+}
+#endif
 
 std::wstring hrText(HRESULT hr) {
   wchar_t buf[32];
@@ -68,6 +90,18 @@ class WmsBackend final : public Backend {
   bool start(std::wstring* status) {
     return mta_.run([&]() -> bool {
       try {
+        std::wstring api;
+#if ALEMBIC_WMS_INBOX_API
+        if (!supportsMidiApi()) {
+          *status = L"Windows.Devices.Midi2 requires Windows 11 25H2 or later";
+          return false;
+        }
+        if (!midi2::MidiApi::EnsureServiceAvailable()) {
+          *status = L"Windows MIDI Services API could not reach the MIDI service";
+          return false;
+        }
+        api = midi2::MidiApi::IsSystemProvided() ? L"system API" : L"app-local API";
+#else
         HRESULT hr = sdkinit::MidiDesktopAppSdkInitializer::IsServiceInstalled();
         if (FAILED(hr)) {
           *status = L"Windows MIDI Services not installed (MidiSrvTransport " + hrText(hr) + L")";
@@ -81,26 +115,25 @@ class WmsBackend final : public Backend {
           init_.reset();
           return false;
         }
-        sdkVersion_ = init_->InstalledSdkVersion();
+        api = L"SDK " + init_->InstalledSdkVersion();
         hr = init_->EnsureServiceAvailable();
         if (FAILED(hr)) {
-          *status = L"Windows MIDI Services SDK " + sdkVersion_ + L" could not reach the MIDI service (" +
+          *status = L"Windows MIDI Services " + api + L" could not reach the MIDI service (" +
                     hrText(hr) + L")";
-          init_->ShutdownSdkRuntime();
-          init_.reset();
+          shutdownSdk();
           return false;
         }
+#endif
         const uint64_t freq = midi2::MidiClock::TimestampFrequency();
         timestampsAreQpc_ = static_cast<int64_t>(freq) == qpcFrequency();
 
         session_ = midi2::MidiSession::Create(L"Alembic");
         if (!session_) {
           *status = L"MidiSession::Create failed";
-          init_->ShutdownSdkRuntime();
-          init_.reset();
+          shutdownSdk();
           return false;
         }
-        *status = L"Windows MIDI Services SDK " + sdkVersion_ + L" (UMP)" +
+        *status = L"Windows MIDI Services " + api + L" (UMP)" +
                   (timestampsAreQpc_ ? L"" : L" [MidiClock is not QPC-based; using receive time]");
         return true;
       } catch (const winrt::hresult_error& e) {
@@ -109,8 +142,7 @@ class WmsBackend final : public Backend {
         *status = L"Windows MIDI Services: unknown error during initialization";
       }
       session_ = nullptr;
-      if (init_) init_->ShutdownSdkRuntime();
-      init_.reset();
+      shutdownSdk();
       return false;
     });
   }
@@ -122,7 +154,7 @@ class WmsBackend final : public Backend {
     return mta_.run([&] {
       std::vector<MidiEndpoint> out;
       try {
-        enumerate(out, nullptr);
+        enumerate(out);
       } catch (...) {
       }
       return out;
@@ -150,8 +182,7 @@ class WmsBackend final : public Backend {
       int opened = 0, failed = 0;
       try {
         std::vector<MidiEndpoint> list;
-        std::vector<midi2::MidiEndpointDeviceInformation> devs;
-        enumerate(list, &devs);
+        enumerate(list);
         for (size_t i = 0; i < list.size(); ++i) {
           if (!id.empty() && _wcsicmp(list[i].id.c_str(), id.c_str()) != 0) continue;
           if (openOne(list[i], &err)) ++opened;
@@ -221,28 +252,37 @@ class WmsBackend final : public Backend {
     uint16_t source = 0;
   };
 
-  void enumerate(std::vector<MidiEndpoint>& out, std::vector<midi2::MidiEndpointDeviceInformation>* devsOut) {
-    using F = midi2::MidiEndpointDeviceInformationFilters;
+  void enumerate(std::vector<MidiEndpoint>& out) {
+    using F = midiEnum::MidiEndpointDeviceInformationFilters;
     const auto filters = static_cast<F>(static_cast<uint32_t>(F::AllStandardEndpoints) |
                                         static_cast<uint32_t>(F::DiagnosticLoopback));
-    auto all = midi2::MidiEndpointDeviceInformation::FindAll(
-        midi2::MidiEndpointDeviceInformationSortOrder::Name, filters);
+    auto all = midiEnum::MidiEndpointDeviceInformation::FindAll(
+        midiEnum::MidiEndpointDeviceInformationSortOrder::Name, filters);
     for (const auto& d : all) {
       const auto purpose = d.EndpointPurpose();
-      if (purpose == midi2::MidiEndpointDevicePurpose::DiagnosticPing ||
-          purpose == midi2::MidiEndpointDevicePurpose::VirtualDeviceResponder ||
-          purpose == midi2::MidiEndpointDevicePurpose::InBoxGeneralMidiSynth)
+      if (purpose == midiEnum::MidiEndpointDevicePurpose::DiagnosticPing ||
+          purpose == midiEnum::MidiEndpointDevicePurpose::VirtualDeviceResponder ||
+          purpose == midiEnum::MidiEndpointDevicePurpose::InBoxGeneralMidiSynth)
         continue;
       MidiEndpoint info;
       info.id = std::wstring(d.EndpointDeviceId());
       info.name = std::wstring(d.Name());
       const auto t = d.GetTransportSuppliedInfo();
-      info.transport = transportLabel(std::wstring(t.TransportCode));
-      info.nativeUmp = t.NativeDataFormat == midi2::MidiEndpointNativeDataFormat::UniversalMidiPacketFormat;
+#if ALEMBIC_WMS_INBOX_API
+      const std::wstring code(t.TransportCode());
+      const auto format = t.NativeDataFormat();
+#else
+      const std::wstring code(t.TransportCode);
+      const auto format = t.NativeDataFormat;
+#endif
+      info.transport = transportLabel(code);
+      info.loopback = _wcsicmp(code.c_str(), L"LOOP") == 0 ||
+                      _wcsicmp(code.c_str(), L"BLOOP") == 0 ||
+                      _wcsicmp(code.c_str(), L"DIAG") == 0;
+      info.nativeUmp = format == midiEnum::MidiEndpointNativeDataFormat::UniversalMidiPacketFormat;
       info.canSend = true;  // every Windows MIDI Services connection is bidirectional
       info.source = sources_->indexFor(info.id, info.name);
       out.push_back(std::move(info));
-      if (devsOut) devsOut->push_back(d);
     }
   }
 
@@ -311,20 +351,27 @@ class WmsBackend final : public Backend {
     } catch (...) {
     }
     session_ = nullptr;
+    shutdownSdk();
+    winrt::uninit_apartment();
+  }
+
+  void shutdownSdk() {
+#if !ALEMBIC_WMS_INBOX_API
     if (init_) {
       init_->ShutdownSdkRuntime();
       init_.reset();
     }
-    winrt::uninit_apartment();
+#endif
   }
 
   std::shared_ptr<Dispatcher> dispatcher_;
   std::shared_ptr<SourceRegistry> sources_;
   // Touched only on the MTA thread:
+#if !ALEMBIC_WMS_INBOX_API
   std::unique_ptr<sdkinit::MidiDesktopAppSdkInitializer> init_;
+#endif
   midi2::MidiSession session_{nullptr};
   std::vector<Conn> conns_;
-  std::wstring sdkVersion_;
   bool timestampsAreQpc_ = true;
   // Declared last: constructed after (and stopped before) the members its thread uses.
   MtaThread mta_;

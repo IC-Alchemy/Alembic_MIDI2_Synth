@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <string>
 
+#include "core/intonation.h"
 #include "host/preset_builder.h"
 #include "host/remote_devices.h"
 
@@ -65,7 +66,7 @@ Patch monoLead(const MonoSpec& s) {
       .c("flt.out", "amp.in")
       .c("env.env", "amp.cv")
       .c("amp.out", "voice.in")
-      .r("note.press", "vib.depth", 0.03f)
+      .r("note.press", "vib.depth", 0.004f)
       .r("note.press", "flt.cutoff", 0.15f);
   if (s.pwmRate > 0.f) b.m("pwm", "mod.lfo", {{"rate", s.pwmRate}, {"depth", 0.25f}});
   const char* ids[3] = {"osc1", "osc2", "osc3"};
@@ -183,7 +184,7 @@ Patch keys(const KeysSpec& s) {
     case KeysKind::SyncKeys:
       b.m("sync", "osc.sync", {{"ratio", 7.f}})
           .m("saw", "osc.bspline", {{"fine", 6.f}})
-          .c("fenv.env", "sync.sweep")
+          .r("fenv.env", "sync.ratio", 0.01f)
           .c("sync.out", "mix.a")
           .c("saw.out", "mix.b");
       break;
@@ -197,6 +198,7 @@ void setMember(Json& section, const char* key, Json value) { section.set(key, st
 }  // namespace
 
 bool isPadCategory(const std::string& category) { return category == "Pressure Pads" || category == "Pads"; }
+bool isSplitCategory(const std::string& category) { return category == "Dual" || category == "Bare Bones"; }
 
 void addMonoLeadPresets(std::vector<Patch>& v) {
   using O = Osc;
@@ -218,7 +220,7 @@ void addMonoLeadPresets(std::vector<Patch>& v) {
        1100, 0.85f, 1.4f, 2.5f, 0.5f, 0.4f, 0.01f, 0.3f, 0.07f},
       {"Sync Shriek",
        {{O::Sync, 0, 0, 0, 12.f, 0.45f}, {O::Saw, 0, 0, 6}, {O::Pulse, -1, 0, 0, 0.5f, 0.25f}},
-       1600, 0.3f, 2.2f, 2.f, 0.6f, 0.3f, 0.003f, 0.25f, 0.04f, 0.f, 0.3f},
+       1600, 0.3f, 2.2f, 2.f, 0.6f, 0.3f, 0.003f, 0.25f, 0.04f, 0.f, 0.01f},
       {"PWM Singer",
        {{O::Pulse, 0, 0, -5, 0.4f}, {O::Pulse, 0, 0, 5, 0.6f}, {O::Saw, -1, 0, 0, 0.5f, 0.22f}},
        950, 0.3f, 1.6f, 2.5f, 0.6f, 0.5f, 0.04f, 0.35f, 0.07f, 0.7f},
@@ -253,10 +255,11 @@ void finishDefaultList(std::vector<Patch>& v) {
   static constexpr int kTonics[4] = {2, 9, 4, 7};  // D, A, E, G
   for (size_t i = 0; i < v.size(); ++i) {
     Patch& p = v[i];
-    p.keyScale = kDefaultScales[i % 3];
-    p.keyTonic = kTonics[i % 4];
+    const bool baroque = p.category == "Moog Baroque";
+    p.keyScale = baroque ? intonation::kChromatic : kDefaultScales[i % 3];
+    p.keyTonic = baroque ? 0 : kTonics[i % 4];
 
-    const bool dual = p.category == "Dual";
+    const bool dual = isSplitCategory(p.category);
     const bool pad = isPadCategory(p.category);
     Json lp = p.launchpad.isObject() ? p.launchpad : Json::object();
     Json surface = lp["X-SurfaceSettings"].isObject() ? lp["X-SurfaceSettings"] : Json::object();

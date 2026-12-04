@@ -35,12 +35,10 @@ void addPressurePresets(std::vector<Patch>& v) {
   // A glass fundamental gives way to bands of inharmonic light.
   auto opal = pressurePad("Opal Strata", "tones.out", 0.24f, 1.15f, 0.50f, 0.48f);
   opal.m("prism", "osc.prism", {{"focus", 0.08f}, {"spread", 0.42f}})
-      .m("glass", "osc.dsf", {{"oct", 1.f}, {"fine", 7.f}, {"ratio", 1.47f}, {"bright", 0.23f}})
-      .m("drift", "mod.randcubic", {{"rate", 0.42f}, {"depth", 0.004f}})
+      .m("glass", "osc.dsf", {{"oct", 1.f}, {"ratio", 1.47f}, {"bright", 0.23f}})
       .m("tones", "util.mix", {{"a", 0.72f}, {"b", 0.14f}})
       .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 335.f}, {"ratio", 1.68f}, {"fb", 0.31f}, {"mix", 0.26f}})
       .m("verb", "fx.dark", {{"decay", 8.5f}, {"damp", 7000.f}, {"lowcut", 155.f}, {"mix", 0.44f}, {"width", 1.32f}})
-      .c("drift.out", "glass.fm")
       .c("prism.out", "tones.a")
       .c("glass.out", "tones.b")
       .r("pressure.out", "prism.focus", 0.60f)
@@ -52,15 +50,13 @@ void addPressurePresets(std::vector<Patch>& v) {
 
   // Two breathy formants converge on an open vowel, then smear into tape echoes.
   auto choir = pressurePad("Antenna Choir", "air.out", 0.48f, 1.7f, 0.72f, 0.55f);
-  choir.m("alto", "osc.formant", {{"formant", 340.f}, {"decay", 0.9978f}, {"fine", -7.f}})
-      .m("soprano", "osc.formant", {{"formant", 1280.f}, {"decay", 0.9972f}, {"fine", 6.f}})
+  choir.m("alto", "osc.formant", {{"formant", 340.f}, {"decay", 0.9978f}, {"fine", -1.f}})
+      .m("soprano", "osc.formant", {{"formant", 1280.f}, {"decay", 0.9972f}, {"fine", 1.f}})
       .m("chest", "osc.basic", {{"wave", 1.f}})
-      .m("breath", "mod.randcubic", {{"rate", 0.57f}, {"depth", 0.008f}})
       .m("choir", "util.mix", {{"a", 0.62f}, {"b", 0.39f}, {"c", 0.22f}})
       .m("air", "filt.moog", {{"cutoff", 3312.5f}, {"track", 0.25f}, {"res", 0.224f}, {"drive", 1.27f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.195f}})
       .m("delay", "fx.tape", {{"ms", 516.f}, {"wow", 0.37f}, {"fb", 0.38f}, {"mix", 0.19f}})
       .m("verb", "fx.dark", {{"decay", 10.f}, {"damp", 4250.f}, {"lowcut", 170.f}, {"mix", 0.46f}})
-      .c("breath.out", "alto.fm")
       .c("pressure.out", "alto.fcv")
       .c("soprano.out", "choir.b")
       .c("alto.out", "choir.a")
@@ -73,10 +69,10 @@ void addPressurePresets(std::vector<Patch>& v) {
   pressureEcho(choir, 0.40f, 0.33f);
   v.push_back(choir.done());
 
-  // Slow pulse-width motion cuts through a detuned string section under the ladder.
+  // Slow pulse-width motion cuts through octave strings under the ladder.
   auto velvet = pressurePad("Velvet Orbit", "ladder.out", 0.34f, 0.93f, 0.72f, 0.37f);
-  velvet.m("low", "osc.bspline", {{"fine", -7.f}})
-      .m("high", "osc.bspline", {{"fine", 7.f}})
+  velvet.m("low", "osc.bspline")
+      .m("high", "osc.bspline", {{"oct", 1.f}})
       .m("strings", "util.mix", {{"a", 0.17f}, {"b", 0.17f}})
       .c("low.out", "strings.a")
       .c("high.out", "strings.b")
@@ -92,7 +88,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .c("pulse.out", "ensemble.b")
       .c("ensemble.out", "ladder.in")
       .c("pressure.out", "ladder.cv")
-      .r("pressure.out", "high.fine", 0.04f)
+      .r("pressure.out", "strings.b", 0.10f)
       .knob(0, "Silk", 0.5f, {{"ladder.cutoff", 0.24f}})
       .knob(1, "Ensemble", 0.5f, {{"chorus.mix", 0.46f}})
       .out("voice", {"chorus", "delay", "verb"}, -5.f);
@@ -119,21 +115,19 @@ void addPressurePresets(std::vector<Patch>& v) {
   pressureEcho(copper, 0.28f, 0.30f);
   v.push_back(copper.done());
 
-  // Through-zero FM adds cold sidebands while a slightly shifted octave beats against the core.
+  // Through-zero FM adds cold sidebands against a fixed octave.
   auto ice = pressurePad("Icebound Signal", "spectrum.out", 0.27f, 1.35f, 0.55f, 0.46f, true);
-  ice.m("modulator", "osc.basic", {{"oct", 1.f}, {"semi", 7.f}, {"fine", -8.f}})
+  ice.m("modulator", "osc.basic", {{"oct", 1.f}, {"semi", 7.f}})
       .m("carrier", "osc.tzfm", {{"index", 0.15f}})
       .m("octave", "osc.basic", {{"oct", 1.f}})
-      .m("shift", "shape.shift", {{"hz", -2.7f}, {"mix", 1.f}})
       .m("swim", "mod.lfo", {{"rate", 0.15f}, {"depth", 0.28f}, {"spread", 1.f}})
       .m("spectrum", "util.mix", {{"a", 0.68f}, {"b", 0.17f}})
       .m("diffuse", "fx.diffuse", {{"size", 0.71f}, {"mix", 0.36f}})
       .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 607.f}, {"ratio", 0.76f}, {"fb", 0.51f}, {"mix", 0.29f}})
       .m("verb", "fx.dark", {{"decay", 12.f}, {"damp", 6300.f}, {"lowcut", 230.f}, {"mix", 0.48f}, {"width", 1.4f}})
       .c("modulator.out", "carrier.tzfm")
-      .c("octave.out", "shift.in")
       .c("carrier.out", "spectrum.a")
-      .c("shift.out", "spectrum.b")
+      .c("octave.out", "spectrum.b")
       .c("swim.out", "voice.pan")
       .r("pressure.out", "carrier.index", 0.25f)
       .knob(0, "Sidebands", 0.5f, {{"spectrum.b", 0.14f}})
@@ -141,9 +135,9 @@ void addPressurePresets(std::vector<Patch>& v) {
       .out("voice", {"diffuse", "delay", "verb"}, -5.f);
   v.push_back(ice.done());
 
-  // A wandering sine and an octave of a filtered pulse gradually acquire a rough edge.
+  // A phase-distorted sine and an octave of a filtered pulse acquire a rough edge.
   auto ash = pressurePad("Ash Breathing", "body.out", 0.58f, 1.6f, 0.58f, 0.36f);
-  ash.m("ember", "osc.chaos", {{"chaos", 0.20f}})
+  ash.m("ember", "osc.pdmorph", {{"shape", 0.16f}})
       .m("air", "osc.bspline", {{"wave", 1.f}, {"oct", 1.f}, {"pw", 0.3f}})
       .m("band", "filt.svf", {{"cutoff", 520.f}, {"track", 0.85f}, {"cvAmt", 1.2f}, {"res", 0.74f}})
       .m("waver", "mod.hesitate", {{"rate", 0.91f}, {"linger", 0.64f}, {"depth", 0.14f}})
@@ -154,7 +148,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .c("waver.out", "band.cv")
       .c("ember.out", "body.a")
       .c("band.bp", "body.b")
-      .r("pressure.out", "ember.chaos", 0.24f)
+      .r("pressure.out", "ember.shape", 0.20f)
       .r("pressure.out", "band.cutoff", 0.15f)
       .knob(0, "Ash", 0.5f, {{"body.b", 0.22f}})
       .knob(1, "Tape Drift", 0.5f, {{"delay.wow", 0.50f}})
@@ -165,16 +159,17 @@ void addPressurePresets(std::vector<Patch>& v) {
   auto paper = pressurePad("Paper Satellites", "paper.out", 0.20f, 0.88f, 0.52f, 0.34f, true);
   paper.m("reverse", "osc.revsync", {{"ratio", 1.7f}})
       .m("orbit", "mod.lfo", {{"rate", 0.34f}, {"shape", 1.f}, {"depth", 0.48f}, {"spread", 1.f}})
-      .m("fiber", "osc.pdmorph", {{"fine", -9.f}, {"shape", 0.17f}})
-      .m("layers", "util.mix", {{"a", 0.43f}, {"b", 0.47f}})
+      .m("fiber", "osc.pdmorph", {{"shape", 0.17f}})
+      .m("body", "osc.basic", {{"wave", 1.f}, {"oct", -1.f}})
+      .m("layers", "util.mix", {{"a", 0.43f}, {"b", 0.47f}, {"c", 0.28f}})
       .m("paper", "filt.moog", {{"cutoff", 2187.5f}, {"track", 0.35f}, {"res", 0.255f}, {"drive", 1.38f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.286f}})
       .m("grains", "fx.grain", {{"spread", 0.67f}, {"mix", 0.52f}})
       .m("delay", "fx.bbd", {{"ms", 389.f}, {"fb", 0.22f}, {"mix", 0.22f}})
       .m("verb", "fx.dark", {{"decay", 7.1f}, {"damp", 5000.f}, {"lowcut", 170.f}, {"mix", 0.41f}})
-      .c("orbit.out", "reverse.ratio")
       .c("orbit.out", "voice.pan")
       .c("reverse.out", "layers.a")
       .c("fiber.out", "layers.b")
+      .c("body.out", "layers.c")
       .c("layers.out", "paper.in")
       .r("pressure.out", "fiber.shape", 0.42f)
       .knob(0, "Paper Grain", 0.5f, {{"grains.mix", 0.50f}})
