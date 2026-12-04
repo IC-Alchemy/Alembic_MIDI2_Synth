@@ -1,14 +1,7 @@
-// Dual presets: a pressure pad and a plucked lead on two sides of a split
-// Launchpad. The pad plays on MIDI channel 1 (the lower half) and stays silent
-// until a note's pressure passes a quarter, then blooms into a wide space. The
-// lead plays on channel 2 (the upper half): a rich Karplus string through the
-// Moog ladder, and each preset makes velocity matter in its own way (pick
-// hardness, pick position, sympathetic strings, body, stiffness, an octave
-// string, drive or the pluck's length, with a second target per preset).
-// Pressure keeps the string ringing and opens it. Neither side uses a noise
-// oscillator. Each preset carries the Launchpad settings for both halves, which
-// Alembic sends to a linked Launchpad when the preset loads (the pressure and
-// velocity settings themselves come from finishDefaultList()).
+// Dual presets split a Launchpad between a pressure pad on MIDI channel 1
+// and a velocity-sensitive subtractive lead on channel 2. In bank order the
+// leads progress from one oscillator to detuned pairs, three-oscillator stacks,
+// PWM, swept hard sync, then chorus. Each patch carries its Launchpad settings.
 
 #include "host/preset_builder.h"
 
@@ -30,35 +23,36 @@ struct PadSpec {
   float level = 0.6f;
 };
 
-// The lead's string, and the way velocity shapes it first.
-enum class LeadKind {
-  Course,  // two-string course plus a quiet octave string; velocity hardens the pick
-  Bridge,  // two-string course over a low string; velocity moves the pick toward the bridge
-  Sitar,   // plucked string with sympathetic strings;       velocity wakes the sympathetics
-  Koto,    // plucked string in a wooden body;         velocity drives the body
-  Wire,    // stiff piano-wire course; velocity adds stiffness, a bell-like bite
-  Twin,    // two Karplus strings an interval apart; velocity brings in the upper one
-  Drive,   // course into a waveshaper; velocity pushes the drive
-  Harp,    // plucked string with a soft pick; velocity opens the pluck, brighter
-};
-// A second velocity target, different for each preset of a kind.
-enum class VelTwist {
-  Cutoff,     // the Moog ladder opens
-  Resonance,  // the ladder's resonance rises
-  Heat,       // the ladder's drive rises
-  Sustain,    // the string rings longer
-  Shine,      // the string's loop stays brighter
+enum class Osc { Saw, Pulse, Sync };
+
+struct OscSpec {
+  Osc kind = Osc::Saw;
+  float level = 0.f;
+  float fine = 0.f, oct = 0.f, semi = 0.f;
+  float shape = 0.f;  // Pulse width, or the slave offset in semitones for hard sync.
 };
 
+constexpr OscSpec saw(float level, float fine = 0.f, float oct = 0.f, float semi = 0.f) {
+  return {Osc::Saw, level, fine, oct, semi};
+}
+
+constexpr OscSpec pulse(float level, float width, float fine = 0.f, float oct = 0.f, float semi = 0.f) {
+  return {Osc::Pulse, level, fine, oct, semi, width};
+}
+
+constexpr OscSpec syncedSaw(float level, float slaveSemitones, float fine = 0.f) {
+  return {Osc::Sync, level, fine, 0.f, 0.f, slaveSemitones};
+}
+
 struct LeadSpec {
-  LeadKind kind;
-  VelTwist twist;
-  int voices;  // 1 plays mono (each note plucks again)
+  int voices;
+  OscSpec oscillators[3];
   float cutoff, res, drive;
-  float ring;   // how long a plucked note rings, in seconds
-  float color;  // each kind's main timbre control, 0..1
-  float delayMs, delayMix;
-  float level = 1.6f;
+  float filterEnv, decay, sustain, release;
+  float vibrato = 0.f;   // Pitch depth in octaves at full aftertouch.
+  float pwmRate = 0.f;
+  float syncSweep = 0.f;  // Normalized filter-envelope modulation of slave pitch.
+  float chorusMix = 0.f;
 };
 
 // The Launchpad settings every dual preset starts with: split across the X
@@ -194,121 +188,57 @@ Patch padSide(const std::string& name, const PadSpec& s) {
 
 Patch leadSide(const std::string& name, const LeadSpec& s) {
   B b(name.c_str(), "Dual");
-  // Mono, not legato: a string only plucks on a new gate.
   if (s.voices == 1) b.mode(VoiceMode::Mono);
-  // The second string's level: full for the courses, nearly silent for the twin
-  // until velocity brings it in.
-  const float second = s.kind == LeadKind::Course || s.kind == LeadKind::Bridge ? 1.f
-                       : s.kind == LeadKind::Twin                               ? 0.05f
-                                                                                : 0.f;
   b.poly(s.voices)
       .m("note", "io.note")
-      .m("src", "util.mix", {{"a", 1.f}, {"b", second}, {"c", 0.f}})
-      .m("fenv", "env.adsr", {{"a", 0.001f}, {"d", 0.25f + 0.2f * s.color}, {"s", 0.15f}, {"r", 0.3f},
-                              {"velAmt", 0.f}})
-      .m("flt", "filt.moog", {{"cutoff", s.cutoff}, {"res", s.res}, {"cvAmt", 2.5f}, {"track", 0.6f},
-                              {"drive", s.drive}, {"comp", 0.5f}, {"quality", 0.f}})
-      .m("voice", "io.voice", {{"level", s.level}, {"spread", 0.2f}})
-      .c("src.out", "flt.in")
+      .m("mix", "util.mix", {{"a", s.oscillators[0].level}, {"b", s.oscillators[1].level},
+                            {"c", s.oscillators[2].level}})
+      .m("fenv", "env.adsr", {{"a", 0.003f}, {"d", s.decay}, {"s", 0.35f}, {"r", s.release}, {"velAmt", 0.5f}})
+      .m("flt", "filt.moog", {{"cutoff", s.cutoff}, {"res", s.res}, {"cvAmt", s.filterEnv}, {"track", 0.55f},
+                             {"drive", s.drive}, {"comp", 0.5f}, {"quality", kMoogQuality}})
+      .m("env", "env.adsr", {{"a", 0.006f}, {"d", s.decay}, {"s", s.sustain}, {"r", s.release}, {"velAmt", 0.72f}})
+      .m("amp", "util.vca")
+      .m("voice", "io.voice", {{"level", 0.65f}, {"spread", 0.2f}})
+      .c("mix.out", "flt.in")
       .c("fenv.env", "flt.cv")
-      .c("flt.out", "voice.in")
-      // Pressure holds the string open: a longer ring (set below) and a brighter ladder.
-      .r("note.press", "flt.cutoff", 0.12f);
-  // Each kind names the parameter that sets how long its string rings, so pressure
-  // and the Sustain twist can lengthen it while the note sounds.
-  const char* sustain = "str.t60";
-  float sustainPress = 0.18f, sustainVel = 0.12f;
-  const char* shine = "str.bright";
-  const float ksDecay = std::clamp(1.f - 6.9f / (s.ring * 220.f), 0.9f, 0.9995f);  // ring time at A3
-  switch (s.kind) {
-    case LeadKind::Course:
-      b.m("str", "phys.string", {{"t60", s.ring}, {"bright", 0.4f + 0.2f * s.color}, {"pick", 0.16f},
-                                 {"hard", 0.1f}, {"stiff", 0.05f}, {"detune", 4.f + 6.f * s.color}, {"level", 1.f},
-                                 {"mute", 0.5f}})
-          .m("oct", "phys.ks", {{"decay", ksDecay}, {"tune", 12.f}, {"level", 0.25f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .c("oct.out", "src.b")
-          .r("note.vel", "str.hard", 0.8f);
-      break;
-    case LeadKind::Bridge:
-      b.m("str", "phys.string", {{"t60", s.ring}, {"bright", 0.5f}, {"pick", 0.42f}, {"hard", 0.45f},
-                                 {"stiff", 0.08f}, {"detune", 3.f + 5.f * s.color}, {"level", 1.f}, {"mute", 0.5f}})
-          .m("low", "phys.ks", {{"decay", ksDecay}, {"tune", -12.f}, {"level", 0.35f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .c("low.out", "src.b")
-          .r("note.vel", "str.pick", -0.6f);
-      break;
-    case LeadKind::Sitar:
-      b.m("str", "phys.eks", {{"decay", ksDecay}, {"bright", 0.55f}, {"pick", 0.12f}, {"excite", 1.f},
-                              {"tone", 0.55f}, {"symDetune", 0.25f + 0.4f * s.color}, {"symLevel", 0.05f},
-                              {"bodyHz", 260.f}, {"body", 0.2f}, {"level", 1.f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .r("note.vel", "str.symLevel", 0.65f);
-      sustain = "str.decay";
-      sustainPress = 0.03f;
-      sustainVel = 0.02f;
-      break;
-    case LeadKind::Koto:
-      b.m("str", "phys.eks", {{"decay", ksDecay}, {"bright", 0.45f}, {"pick", 0.22f}, {"excite", 1.f},
-                              {"tone", 0.6f}, {"symDetune", 0.1f}, {"symLevel", 0.08f},
-                              {"bodyHz", 160.f + 220.f * s.color}, {"body", 0.1f}, {"level", 1.f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .r("note.vel", "str.body", 0.7f);
-      sustain = "str.decay";
-      sustainPress = 0.03f;
-      sustainVel = 0.02f;
-      break;
-    case LeadKind::Wire:
-      b.m("str", "phys.string", {{"t60", s.ring}, {"bright", 0.55f}, {"pick", 0.12f}, {"hard", 0.65f},
-                                 {"stiff", 0.02f}, {"detune", 2.f + 4.f * s.color}, {"level", 1.f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .r("note.vel", "str.stiff", 0.55f);
-      break;
-    case LeadKind::Twin:
-      // The upper string sits an octave up, or a fifth above that on the brighter presets.
-      b.m("str", "phys.ks", {{"decay", ksDecay}, {"level", 0.8f}, {"mute", 0.5f}})
-          .m("upper", "phys.ks", {{"decay", ksDecay}, {"tune", s.color > 0.5f ? 19.f : 12.f}, {"level", 0.8f},
-                                  {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .c("upper.out", "src.b")
-          .r("note.vel", "src.b", 0.4f);
-      sustain = "str.decay";
-      sustainPress = 0.03f;
-      sustainVel = 0.02f;
-      shine = nullptr;
-      break;
-    case LeadKind::Drive:
-      b.m("str", "phys.string", {{"t60", s.ring}, {"bright", 0.5f}, {"pick", 0.2f}, {"hard", 0.5f},
-                                 {"stiff", 0.06f}, {"detune", 5.f + 5.f * s.color}, {"level", 1.f}, {"mute", 0.5f}})
-          .m("hot", "shape.drive", {{"drive", 1.2f + 1.5f * s.color}, {"gain", 0.55f}})
-          .c("str.out", "hot.in")
-          .c("hot.out", "src.a")
-          .r("note.vel", "hot.drive", 0.35f);
-      break;
-    case LeadKind::Harp:
-      b.m("str", "phys.eks", {{"decay", ksDecay}, {"bright", 0.5f}, {"pick", 0.3f}, {"excite", 1.f},
-                              {"tone", 0.15f}, {"symDetune", 0.15f}, {"symLevel", 0.06f}, {"bodyHz", 140.f},
-                              {"body", 0.25f}, {"level", 1.f}, {"mute", 0.5f}})
-          .c("str.out", "src.a")
-          .r("note.vel", "str.tone", 0.7f);
-      sustain = "str.decay";
-      sustainPress = 0.03f;
-      sustainVel = 0.02f;
-      break;
+      .c("flt.out", "amp.in")
+      .c("env.env", "amp.cv")
+      .c("amp.out", "voice.in")
+      .r("note.press", "flt.cutoff", 0.08f);
+  if (s.vibrato > 0.f) {
+    b.m("vib", "mod.lfo", {{"rate", 5.3f}, {"depth", 0.f}})
+        .r("note.press", "vib.depth", s.vibrato);
   }
-  b.r("note.press", sustain, sustainPress);
-  if (shine) b.r("note.press", shine, 0.15f);
-  switch (s.twist) {
-    case VelTwist::Cutoff: b.r("note.vel", "flt.cutoff", 0.15f); break;
-    case VelTwist::Resonance: b.r("note.vel", "flt.res", 0.25f); break;
-    case VelTwist::Heat: b.r("note.vel", "flt.drive", 0.2f); break;
-    case VelTwist::Sustain: b.r("note.vel", sustain, sustainVel); break;
-    case VelTwist::Shine: b.r("note.vel", shine ? shine : "flt.cutoff", 0.3f); break;
+  if (s.pwmRate > 0.f) b.m("pwm", "mod.lfo", {{"rate", s.pwmRate}, {"depth", 0.24f}});
+
+  const char* ids[] = {"osc1", "osc2", "osc3"};
+  const char* mixInputs[] = {"mix.a", "mix.b", "mix.c"};
+  for (size_t i = 0; i < 3; ++i) {
+    const auto& osc = s.oscillators[i];
+    if (osc.level == 0.f) continue;
+    const std::string id = ids[i];
+    if (osc.kind == Osc::Sync) {
+      b.m(ids[i], "osc.sync", {{"fine", osc.fine}, {"ratio", osc.shape}})
+          .r("fenv.env", (id + ".ratio").c_str(), s.syncSweep);
+    } else {
+      const bool isPulse = osc.kind == Osc::Pulse;
+      b.m(ids[i], "osc.bspline", {{"oct", osc.oct}, {"semi", osc.semi}, {"fine", osc.fine},
+                                 {"wave", isPulse ? 1.f : 0.f}, {"pw", isPulse ? osc.shape : 0.5f}});
+      if (isPulse && s.pwmRate > 0.f) b.c("pwm.out", (id + ".pwm").c_str());
+    }
+    if (s.vibrato > 0.f) b.c("vib.out", (id + ".fm").c_str());
+    b.c((id + ".out").c_str(), mixInputs[i]);
   }
-  b.m("echo", "fx.delay", {{"sync", 0.f}, {"ms", s.delayMs}, {"ratio", 1.5f}, {"fb", 0.22f}, {"mix", s.delayMix * 0.7f}})
-      .knob(0, "Lead Cutoff", 0.5f, {{"flt.cutoff", 0.3f}})
-      .knob(1, "Lead Ring", 0.5f, {{sustain, sustainPress}})
-      .out("voice", {"echo"}, -2.f);
+
+  b.knob(0, "Lead Cutoff", 0.5f, {{"flt.cutoff", 0.3f}})
+      .knob(1, "Lead Sweep", 0.5f, {{"flt.cvAmt", 0.2f}});
+  if (s.chorusMix > 0.f) {
+    b.m("chorus", "fx.chorus", {{"rate", 0.35f}, {"depth", 2.5f}, {"mix", s.chorusMix}})
+        .m("echo", "fx.delay", {{"sync", 0.f}, {"ms", 310.f}, {"ratio", 1.5f}, {"fb", 0.19f}, {"mix", 0.13f}})
+        .out("voice", {"chorus", "echo"}, -2.f);
+  } else {
+    b.out("voice", {}, -2.f);
+  }
   return b.done();
 }
 
@@ -370,61 +300,93 @@ void addDual(std::vector<Patch>& bank, const char* name, const PadSpec& padSpec,
 
 void addDualPresets(std::vector<Patch>& v) {
   using P = PadKind;
-  using L = LeadKind;
-  using T = VelTwist;
-  // name, pad {kind, attack, release, cutoff, res, color, delay ms, verb decay, verb mix},
-  // lead {kind, velocity twist, voices, cutoff, res, drive, ring seconds, color, delay ms, delay mix},
-  // pad dB, lead dB. The levels are set from measurements so a medium-velocity
-  // lead note stays above the pad held at four notes and full pressure. Every lead pairs its kind with a different twist, so no two
-  // presets answer velocity the same way.
+  // Keep the factory program order. The lead side grows in four-preset groups.
+  // The last two values are mixer trims in dB. The leads are matched by
+  // K-weighted loudness, where a medium-velocity note sits above a fully
+  // pressed four-note pad chord.
+  // A straight saw, round square, swept saw and narrow pulse.
   addDual(v, "Northern Arc", {P::Glass, 0.25f, 1.2f, 900, 0.2f, 0.4f, 340, 8.5f, 0.4f},
-          {L::Course, T::Cutoff, 6, 2200, 0.2f, 1.3f, 3.f, 0.4f, 375, 0.18f}, -10.2f, 8.2f);
+          {6, {saw(0.76f)},
+           1350, 0.18f, 1.1f, 1.8f, 0.32f, 0.84f, 0.14f}, -10.2f, -2.6f);
   addDual(v, "Halo Runner", {P::Choir, 0.45f, 1.6f, 1400, 0.15f, 0.3f, 510, 10, 0.44f},
-          {L::Bridge, T::Resonance, 1, 1800, 0.3f, 1.2f, 2.5f, 0.3f, 330, 0.16f}, -13.4f, 4.8f);
+          {1, {pulse(0.62f, 0.50f)},
+           905, 0.24f, 1.15f, 1.5f, 0.40f, 0.86f, 0.16f}, -13.4f, -5.0f);
   addDual(v, "Quartz Comet", {P::Ice, 0.3f, 1.4f, 1800, 0.25f, 0.5f, 600, 12, 0.46f},
-          {L::Sitar, T::Heat, 6, 2600, 0.15f, 1.3f, 3.5f, 0.5f, 290, 0.2f}, -13.0f, 11.6f);
+          {6, {saw(0.78f)},
+           820, 0.36f, 1.2f, 3.4f, 0.23f, 0.73f, 0.11f}, -13.0f, -1.7f);
   addDual(v, "Saffron Drift", {P::Strings, 0.35f, 1.0f, 700, 0.3f, 0.5f, 280, 6, 0.36f},
-          {L::Koto, T::Sustain, 6, 2400, 0.2f, 1.2f, 2.f, 0.4f, 410, 0.15f}, -6.3f, 12.0f);
+          {6, {pulse(0.69f, 0.24f)},
+           1720, 0.24f, 1.12f, 1.7f, 0.29f, 0.85f, 0.15f}, -6.3f, -4.9f);
+
+  // Two oscillators: beating saws, reed and saw, octave pulse and a parallel fifth.
   addDual(v, "Ion Cathedral", {P::Metal, 0.18f, 0.9f, 2200, 0.2f, 0.4f, 440, 9, 0.44f},
-          {L::Wire, T::Shine, 6, 3000, 0.15f, 1.1f, 3.5f, 0.5f, 360, 0.18f}, -7.7f, 2.8f);
+          {6, {saw(0.47f, -6.f), saw(0.40f, 6.f)},
+           1000, 0.25f, 1.25f, 2.6f, 0.36f, 0.82f, 0.16f, 0.016f}, -7.7f, -0.8f);
   addDual(v, "Moth and Lantern", {P::Ember, 0.55f, 1.5f, 1100, 0.25f, 0.4f, 380, 7.5f, 0.4f},
-          {L::Twin, T::Cutoff, 6, 2000, 0.25f, 1.3f, 2.5f, 0.3f, 300, 0.16f}, -11.5f, 1.0f);
+          {6, {pulse(0.55f, 0.38f, -4.f), saw(0.26f, 5.f)},
+           1280, 0.27f, 1.18f, 1.8f, 0.35f, 0.83f, 0.18f, 0.019f}, -11.5f, -4.5f);
   addDual(v, "Tidal Signal", {P::Morph, 0.4f, 1.3f, 900, 0.3f, 0.6f, 520, 9, 0.42f},
-          {L::Drive, T::Resonance, 6, 1600, 0.3f, 1.4f, 3.f, 0.5f, 350, 0.18f}, -13.4f, 3.0f);
+          {6, {pulse(0.58f, 0.46f), pulse(0.20f, 0.28f, 3.f, 1.f)},
+           1190, 0.27f, 1.3f, 2.4f, 0.38f, 0.83f, 0.16f, 0.022f}, -13.4f, -4.6f);
   addDual(v, "Cinder Bloom", {P::Mirror, 0.3f, 1.2f, 1300, 0.2f, 0.4f, 470, 8, 0.42f},
-          {L::Harp, T::Shine, 1, 2800, 0.15f, 1.2f, 3.f, 0.4f, 315, 0.15f}, -13.4f, 9.9f);
+          {1, {saw(0.58f, -3.f), saw(0.29f, 5.f, 0.f, 7.f)},
+           1040, 0.34f, 1.45f, 2.6f, 0.39f, 0.82f, 0.18f, 0.024f}, -13.4f, -1.2f);
+
+  // Three VCOs: sub-octave saws, bright octave brass, hollow reeds and a driven fifth.
   addDual(v, "Polar Relay", {P::Glass, 0.3f, 1.6f, 1600, 0.15f, 0.8f, 620, 11, 0.46f},
-          {L::Course, T::Sustain, 6, 2600, 0.15f, 1.2f, 2.5f, 0.8f, 270, 0.2f}, -10.6f, 6.8f);
+          {6, {saw(0.42f, -7.f), saw(0.34f, 7.f), saw(0.19f, 1.f, -1.f)},
+           810, 0.28f, 1.45f, 2.9f, 0.39f, 0.84f, 0.18f, 0.019f}, -10.6f, -0.3f);
   addDual(v, "Silver Monsoon", {P::Metal, 0.2f, 1.1f, 1500, 0.25f, 0.8f, 360, 7, 0.4f},
-          {L::Wire, T::Heat, 1, 2400, 0.2f, 1.3f, 4.f, 0.8f, 400, 0.16f}, -7.1f, 8.7f);
+          {1, {saw(0.54f, -5.f), pulse(0.21f, 0.40f, 5.f, 1.f), saw(0.25f, 4.f)},
+           1100, 0.3f, 1.4f, 2.8f, 0.46f, 0.86f, 0.2f, 0.025f}, -7.1f, -1.8f);
   addDual(v, "Lumen Chase", {P::Strings, 0.3f, 1.2f, 1000, 0.25f, 0.2f, 420, 8, 0.4f},
-          {L::Bridge, T::Shine, 1, 2000, 0.25f, 1.2f, 2.f, 0.7f, 250, 0.2f}, -7.3f, 1.8f);
+          {1, {pulse(0.42f, 0.43f, -5.f), pulse(0.25f, 0.28f, 5.f), saw(0.19f, 1.f, -1.f)},
+           960, 0.34f, 1.35f, 2.3f, 0.33f, 0.79f, 0.15f, 0.022f}, -7.3f, -2.7f);
   addDual(v, "Basalt Choir", {P::Choir, 0.6f, 1.8f, 1000, 0.2f, 0.7f, 560, 11, 0.46f},
-          {L::Drive, T::Sustain, 6, 1500, 0.25f, 1.5f, 3.5f, 0.3f, 345, 0.14f}, -13.7f, 3.0f);
+          {6, {saw(0.55f, -5.f), saw(0.26f, 4.f, 0.f, 7.f), pulse(0.20f, 0.47f, 0.f, -1.f)},
+           690, 0.39f, 2.1f, 3.4f, 0.34f, 0.78f, 0.17f, 0.024f}, -13.7f, -0.4f);
+
+  // Three VCOs with pulse-width modulation, from slow chorusing to animated reeds.
   addDual(v, "Orbit Whistle", {P::Ice, 0.35f, 1.7f, 2400, 0.2f, 0.2f, 700, 13, 0.48f},
-          {L::Twin, T::Resonance, 1, 2600, 0.2f, 1.2f, 3.f, 0.8f, 380, 0.18f}, -13.1f, 1.4f);
+          {1, {pulse(0.49f, 0.43f, -5.f), pulse(0.27f, 0.58f, 6.f), saw(0.17f, 0.f, -1.f)},
+           990, 0.27f, 1.35f, 2.2f, 0.39f, 0.89f, 0.20f, 0.026f, 0.31f}, -13.1f, -4.6f);
   addDual(v, "Cobalt Nocturne", {P::Morph, 0.5f, 1.6f, 700, 0.35f, 0.2f, 480, 10, 0.44f},
-          {L::Koto, T::Resonance, 1, 2200, 0.25f, 1.2f, 2.5f, 0.7f, 430, 0.16f}, -14.2f, 12.0f);
+          {1, {saw(0.43f, -7.f), saw(0.30f, 7.f), pulse(0.30f, 0.36f, 2.f, 1.f)},
+           1040, 0.26f, 1.5f, 2.4f, 0.47f, 0.85f, 0.22f, 0.021f, 0.48f}, -14.2f, -2.4f);
   addDual(v, "Mirage Engine", {P::Mirror, 0.25f, 1.0f, 1700, 0.25f, 0.8f, 330, 7, 0.38f},
-          {L::Sitar, T::Cutoff, 1, 2000, 0.2f, 1.3f, 3.f, 0.2f, 300, 0.17f}, -13.6f, 12.0f);
+          {1, {pulse(0.55f, 0.32f, -4.f), pulse(0.21f, 0.49f, 4.f, 1.f), saw(0.22f, 3.f)},
+           1400, 0.33f, 1.28f, 2.3f, 0.31f, 0.78f, 0.18f, 0.027f, 0.70f}, -13.6f, -4.0f);
   addDual(v, "Glacier Wire", {P::Ice, 0.25f, 1.3f, 2000, 0.3f, 0.8f, 560, 10, 0.44f},
-          {L::Harp, T::Sustain, 6, 3200, 0.1f, 1.1f, 2.5f, 0.2f, 320, 0.18f}, -12.1f, 12.0f);
+          {6, {pulse(0.46f, 0.53f, -5.f), pulse(0.30f, 0.29f, 7.f), pulse(0.21f, 0.39f, 0.f, -1.f)},
+           1020, 0.31f, 1.4f, 2.7f, 0.44f, 0.82f, 0.20f, 0.019f, 0.94f}, -12.1f, -3.7f);
+
+  // Swept hard sync with a moving pulse and a third oscillator underneath.
   addDual(v, "Static Garden", {P::Ember, 0.45f, 1.3f, 1400, 0.2f, 0.8f, 410, 8.5f, 0.42f},
-          {L::Course, T::Heat, 6, 2000, 0.2f, 1.3f, 3.f, 0.9f, 290, 0.17f}, -12.0f, 7.4f);
+          {6, {syncedSaw(0.55f, 7.f), pulse(0.24f, 0.43f, -5.f), saw(0.21f, 0.f, -1.f)},
+           1320, 0.3f, 1.45f, 2.4f, 0.30f, 0.80f, 0.18f, 0.022f, 0.40f, 0.19f}, -12.0f, -2.5f);
   addDual(v, "Amber Tether", {P::Strings, 0.4f, 1.4f, 800, 0.3f, 0.8f, 500, 9, 0.42f},
-          {L::Koto, T::Heat, 1, 1800, 0.2f, 1.3f, 2.f, 0.8f, 360, 0.16f}, -6.5f, 12.0f);
+          {1, {syncedSaw(0.56f, 12.f, -3.f), pulse(0.27f, 0.38f, 5.f), saw(0.22f)},
+           900, 0.32f, 1.6f, 3.2f, 0.44f, 0.81f, 0.21f, 0.028f, 0.65f, 0.24f}, -6.5f, -2.5f);
   addDual(v, "Night Ferry", {P::Choir, 0.5f, 1.7f, 1200, 0.2f, 0.5f, 640, 12, 0.46f},
-          {L::Drive, T::Shine, 6, 1700, 0.3f, 1.4f, 3.f, 0.8f, 390, 0.16f}, -14.1f, -4.0f);
+          {6, {syncedSaw(0.48f, 7.f), pulse(0.24f, 0.41f, 4.f, 1.f), saw(0.30f, -6.f)},
+           1500, 0.29f, 1.2f, 2.5f, 0.21f, 0.76f, 0.15f, 0.021f, 0.86f, 0.21f}, -14.1f, -1.4f);
   addDual(v, "Hollow Sun", {P::Glass, 0.2f, 1.0f, 1200, 0.25f, 0.1f, 300, 7, 0.38f},
-          {L::Twin, T::Sustain, 6, 2400, 0.15f, 1.2f, 2.5f, 0.1f, 280, 0.18f}, -11.1f, 0.6f);
+          {6, {syncedSaw(0.56f, 14.f, 3.f), pulse(0.28f, 0.36f, -5.f), pulse(0.21f, 0.51f, 0.f, -1.f)},
+           1100, 0.41f, 1.65f, 2.7f, 0.52f, 0.85f, 0.20f, 0.024f, 0.53f, 0.25f}, -11.1f, -3.2f);
+
+  // The widest leads add stereo chorus and a short echo to the sync and PWM stack.
   addDual(v, "Fathom Call", {P::Metal, 0.25f, 1.4f, 1100, 0.3f, 0.1f, 590, 12, 0.46f},
-          {L::Harp, T::Cutoff, 6, 2600, 0.2f, 1.2f, 3.5f, 0.1f, 410, 0.17f}, -7.4f, 11.9f);
+          {6, {syncedSaw(0.48f, 7.f, 3.f), pulse(0.27f, 0.42f, 4.f, 1.f), saw(0.29f, -6.f)},
+           1210, 0.23f, 1.45f, 2.7f, 0.45f, 0.84f, 0.24f, 0.026f, 0.48f, 0.20f, 0.20f}, -7.4f, 0.6f);
   addDual(v, "Velvet Ignition", {P::Morph, 0.35f, 1.2f, 1100, 0.3f, 0.9f, 400, 8, 0.4f},
-          {L::Wire, T::Resonance, 6, 2200, 0.25f, 1.3f, 3.f, 0.9f, 300, 0.15f}, -13.2f, 9.8f);
+          {6, {syncedSaw(0.48f, 11.f, -3.f), pulse(0.31f, 0.39f, 5.f), saw(0.27f, 0.f, -1.f)},
+           760, 0.30f, 2.f, 3.3f, 0.38f, 0.78f, 0.22f, 0.023f, 0.72f, 0.28f, 0.25f}, -13.2f, 1.0f);
   addDual(v, "Prism Courier", {P::Mirror, 0.35f, 1.5f, 1500, 0.2f, 0.1f, 540, 10, 0.44f},
-          {L::Bridge, T::Cutoff, 6, 2400, 0.2f, 1.2f, 2.5f, 0.1f, 330, 0.18f}, -13.9f, 4.4f);
+          {6, {syncedSaw(0.56f, 15.f), pulse(0.20f, 0.32f, 6.f), saw(0.26f, -5.f, 0.f, 7.f)},
+           1440, 0.40f, 1.5f, 2.8f, 0.31f, 0.78f, 0.21f, 0.028f, 0.92f, 0.24f, 0.23f}, -13.9f, 0.1f);
   addDual(v, "Dusk Cartographer", {P::Ember, 0.6f, 1.8f, 900, 0.3f, 0.1f, 660, 12, 0.48f},
-          {L::Sitar, T::Shine, 6, 2200, 0.2f, 1.3f, 3.5f, 0.1f, 440, 0.16f}, -11.8f, 10.2f);
+          {6, {syncedSaw(0.53f, 9.f, 4.f), pulse(0.27f, 0.51f, -7.f), pulse(0.24f, 0.33f, 2.f, -1.f)},
+           1140, 0.32f, 1.7f, 3.0f, 0.55f, 0.86f, 0.25f, 0.029f, 0.64f, 0.28f, 0.30f}, -11.8f, -0.6f);
 }
 
 }  // namespace alembic::presetdetail
