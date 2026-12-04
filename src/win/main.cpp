@@ -4,9 +4,9 @@
 //   Alembic.exe                       normal start (last devices and preset)
 //   Alembic.exe --no-audio --no-midi  editor only (the window renders the engine)
 //   Alembic.exe --screenshot ui.png [--size 1600x960] [--frames 20]
-//               [--preset "Glass Formants"] [--add-preset "Hyper Stack"]... [--select vcf]
+//               [--preset "Opal Strata"] [--add-preset "Tape Memory"]... [--select vcf]
 //               [--tab module|patch|ci] [--chord]
-//               [--page play|intonation|launchpad|ci|monitor|patch|clip|presets]
+//               [--page play|sequencer|intonation|launchpad|ci|monitor|patch|clip|presets]
 //   Alembic.exe --clip performance.midi2
 //   Alembic.exe song.mid              (.mid, .midi or .midi2 opens in Clip Player)
 //
@@ -55,6 +55,7 @@ struct Settings {
   std::string preset;
   intonation::Setting intonation;
   bool intonationLink = true;
+  bool showArchivedPresets = false;
 
   static Settings load(const std::filesystem::path& file) {
     Settings s;
@@ -74,6 +75,7 @@ struct Settings {
       s.intonation.scale = it["scale"].asInt(0);
       s.intonationLink = it["link"].asBool(true);
     }
+    s.showArchivedPresets = j["showArchivedPresets"].asBool(false);
     return s;
   }
 
@@ -91,6 +93,7 @@ struct Settings {
     it.set("scale", intonation.scale);
     it.set("link", intonationLink);
     j.set("intonation", it);
+    j.set("showArchivedPresets", showArchivedPresets);
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     f << j.dump(true);
   }
@@ -182,6 +185,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
   Instrument inst;
   inst.presets().loadUserFolder(dir / L"Presets");
+  // The archived factory presets stay hidden unless the Presets page was set to show them.
+  inst.setShowArchivedPresets(settings.showArchivedPresets);
   // Recording timestamps share the MIDI backends' QPC microsecond base.
   inst.setClock([] { return nowMicros(); });
 
@@ -314,6 +319,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (prog >= 0 && prog < inst.presets().size()) settings.preset = inst.presets().at(prog).patch.name;
     settings.intonation = inst.intonation();
     settings.intonationLink = inst.intonationLinked();
+    settings.showArchivedPresets = inst.presets().showArchived();
     settings.save(settingsFile);
   }
   return code;

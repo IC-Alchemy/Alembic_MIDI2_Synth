@@ -159,6 +159,6 @@ if [[ "$mode" == win ]]; then
     [[ -f "$build_dir/$exe" ]] && echo "  $build_dir/$exe"
   done
 else
-  echo "  $build_dir/alembic-render --preset \"Glass Formants\" -o glass.wav"
+  echo "  $build_dir/alembic-render --preset \"Funk Clav\" -o clav.wav"
 fi
 exit 0

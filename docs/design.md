@@ -116,6 +116,31 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
 - MIDI clock (with the Clock profile on) drives `rpdsp::transport`, which
   sequencers and clock dividers read; otherwise an internal tempo runs.
 
+## Step sequencer and arpeggiator
+
+Each part (Note In) can run `seq::Generator` (src/core/step_sequencer.*), a
+port of Pico2Seq's polymetric sequencer, with `arp::Arp`
+(src/core/arpeggiator.*) for Arpeggiator mode. Its settings are plain data in
+`Patch::sequencers`, keyed by Note In id.
+
+- Edits from the UI go through `Engine::setSequencer`: the control thread
+  stores them in the patch and posts a copy to a fixed mailbox (one letter per
+  part in flight, so edits land in order). A commit carries them in the plan
+  as well. Nothing recompiles for a step edit.
+- On the audio thread the generator runs once per block, after the clock,
+  over the block's span of beats `[from, to)`. Grid steps whose time falls in
+  it are played; note-ons and note-offs are scheduled in a fixed queue and
+  sent through the ordinary `noteOn` / `noteOff` with their own address
+  (`clipGroup` -2), so voice allocation, glide and mono stacks treat them like
+  any note. A stop, a relocation or a mode change ends what sounds.
+- Keys reach the generator instead of voices while it captures them
+  (Arpeggiator, or Sequencer with Transpose or Trigger keys). Turning capture
+  on releases voices the keys had started.
+- A note started by the generator stamps its lane with the step's Filter and
+  Mod A-D values (`LaneInfo::seq`); the part's `GlobalInfo::seqLive` follows
+  the lanes as they step. The Step Lanes module (`seq.lanes`) is the visible
+  way to reach them, per voice or once.
+
 ## MIDI-CI
 
 `CiResponder` is transport-agnostic: bytes in (`receive`), bytes out through a

@@ -20,6 +20,11 @@ The initiator (`src/ci/ci_initiator.h`) does Get, Set and Subscribe. On a device
 
 **View bank** picks which eight macros are shown. **MIDI knobs** picks the bank driven by CC 16 to 23 when the macro profile is on. **Follow** shows whichever bank MIDI is driving. CC 24 advances the bank, and knobs use pickup.
 
+Click or adjust a macro knob on screen to select it. A light outline marks the selection. Hardware
+controllers can Get the read-only `X-MacroFocus` resource to bind that knob. The JSON body contains
+`{"macro": N}` with a macro number from 1 to 32, or 0 before a knob is selected. Incoming MIDI
+and Property Exchange edits to macro values leave the selection alone.
+
 ## Network MIDI 2.0
 
 On a Windows MIDI Services build with Network MIDI 2.0, connect a peer in Network MIDI Setup and pick its endpoint in the MIDI menu. To test, play across it, then use Find devices and read its ResourceList. See [Windows Network MIDI 2.0 transport](https://microsoft.github.io/MIDI/kb/network-midi2-transport/).
@@ -30,4 +35,4 @@ Relative registered and assignable messages nudge the matching absolute controll
 
 ## Tuning
 
-12-tone tunings keep key names. Other tunings map consecutive keys to consecutive degrees from MIDI note 60 plus the tonic. MIDI 2.0 notes with an explicit pitch keep it. Turning on the Launchpad link pushes Alembic's settings to the device, and after that changes sync both ways.
+12-tone tunings keep key names. Other tunings map consecutive keys to consecutive degrees from MIDI note 60 plus the tonic. MIDI 2.0 notes with an explicit pitch keep it. Turning on the Launchpad link pushes Alembic's settings to the device, and after that changes sync both ways. A patch can also carry Launchpad settings (`launchpad` in the patch JSON, an object of `X-SurfaceSettings` and `X-PlayOptions` members). While linked, Alembic sends them when the patch loads, when the link turns on and when a Launchpad appears, as partial Sets of at most about 200 bytes, the surface first. Members or enum values missing from the device's schema are skipped.

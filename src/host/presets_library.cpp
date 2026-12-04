@@ -382,10 +382,11 @@ void addLibraryPresets(std::vector<Patch>& v) {
   // Pads
   // ======================================================================
 
-  // String machine: hypersaw through a high-shelf-ish band, ensemble chorus.
+  // String machine: two detuned saws through a high-shelf-ish band, ensemble chorus.
   v.push_back(B("String Machine", "Pads")
                   .poly(10)
-                  .m("hs", "osc.hypersaw", {{"detune", 0.5f}, {"mix", 0.75f}})
+                  .m("saw1", "osc.bspline", {{"fine", -8}})
+                  .m("saw2", "osc.bspline", {{"fine", 8}})
                   .m("oct", "osc.bspline", {{"oct", 1}, {"fine", 4}})
                   .m("mix", "util.mix", {{"a", 0.7f}, {"b", 0.2f}})
                   .m("flt", "filt.moog", {{"cutoff", 4375}, {"cvAmt", 0}, {"track", 0.4f}, {"res", 0.2f}, {"drive", 1.16f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.143f}})
@@ -395,8 +396,9 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .m("voice", "io.voice", {{"level", 0.9f}, {"spread", 0.8f}})
                   .m("ens", "fx.chorus", {{"rate", 0.7f}, {"depth", 5}, {"base", 9}, {"mix", 0.5f}})
                   .m("room", "fx.room", {{"size", 0.75f}, {"mix", 0.25f}})
-                  .c("hs.out", "mix.a")
+                  .c("saw1.out", "mix.a")
                   .c("oct.out", "mix.b")
+                  .c("saw2.out", "mix.c")
                   .c("mix.out", "flt.in")
                   .c("flt.out", "hp.in")
                   .c("hp.hp", "amp.in")
@@ -464,12 +466,13 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .out("voice", {"tape", "echo", "verb"})
                   .done());
 
-  // Wind tunnel: dark noise through a resonant band-pass that each voice
-  // sweeps on its own; play chords for gusts in different registers.
+  // Wind tunnel: a little dark noise and a saw through resonant band-passes that
+  // each voice sweeps on its own; play chords for gusts in different registers.
   v.push_back(B("Wind Tunnel", "Pads")
                   .poly(6)
                   .m("note", "io.note")
-                  .m("noise", "osc.noise", {{"tone", 2500}})
+                  .m("noise", "osc.noise", {{"tone", 2500}, {"level", 0.45f}})
+                  .m("saw", "osc.bspline")
                   .m("gust", "mod.randcubic", {{"rate", 0.4f}, {"depth", 1}})
                   .m("flt", "filt.svf", {{"cutoff", 600}, {"res", 0.9f}, {"cvAmt", 1.2f}, {"track", 1}})
                   .m("flt2", "filt.svf", {{"cutoff", 1200}, {"res", 0.85f}, {"cvAmt", -0.8f}, {"track", 1}})
@@ -479,7 +482,7 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .m("voice", "io.voice", {{"level", 0.6f}, {"spread", 1}})
                   .m("verb", "fx.dark", {{"decay", 12}, {"mix", 0.45f}})
                   .c("noise.dark", "flt.in")
-                  .c("noise.white", "flt2.in")
+                  .c("saw.out", "flt2.in")
                   .c("gust.out", "flt.cv")
                   .c("gust.out", "flt2.cv")
                   .c("flt.bp", "mix.a")
@@ -759,7 +762,7 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .m("ctl", "io.controls", {}, true)
                   .m("src", "osc.fbfm", {{"fbk", 0.9f}, {"index", 0}})
                   .m("air", "osc.noise", {{"tone", 1200}})
-                  .m("mix", "util.mix", {{"a", 0.5f}, {"b", 0.35f}})
+                  .m("mix", "util.mix", {{"a", 0.55f}, {"b", 0.15f}})
                   .m("env", "env.adsr", {{"a", 0.9f}, {"d", 2}, {"s", 0.7f}, {"r", 4}})
                   .m("amp", "util.vca")
                   .m("comb", "filt.comb", {{"tune", 0}, {"fb", 0.86f}, {"apfb", 0.5f}, {"apLen", 0.6f}, {"mix", 0.8f}})
@@ -790,7 +793,7 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .knob(0, "Bloom", 0.5f, {{"bloom.bloom", 0.3f}})
                   .knob(1, "Resonance", 0.5f, {{"comb.fb", 0.1f}})
                   .knob(2, "Self-control", 0.5f, {{"tame.scale", -0.08f}})
-                  .knob(3, "Air", 0.5f, {{"mix.b", 0.25f}})
+                  .knob(3, "Air", 0.5f, {{"mix.b", 0.12f}})
                   .knob(4, "Swarm", 0.5f, {{"swarm.mix", 0.4f}})
                   .knob(5, "Space", 0.5f, {{"verb.mix", 0.4f}})
                   .out("voice", {"swarm", "verb"}, -5)
@@ -901,7 +904,7 @@ void addLibraryPresets(std::vector<Patch>& v) {
                   .out("voice", {"tape", "verb"})
                   .done());
 
-  // 4. Spectral Smear. A hypersaw is shifted (not transposed) by a smooth
+  // 4. Spectral Smear. Two detuned saws are shifted (not transposed) by a smooth
   // random plus per-note timbre, so its partials stop being harmonic; a comb
   // a fifth up re-tunes what's left, its feedback ducked by the source's own
   // envelope so attacks stay clean and tails ring. Grains, diffusion and an
@@ -909,7 +912,11 @@ void addLibraryPresets(std::vector<Patch>& v) {
   v.push_back(B("Spectral Smear", "Experimental")
                   .poly(6)
                   .m("note", "io.note")
-                  .m("hs", "osc.hypersaw", {{"detune", 0.55f}, {"mix", 0.8f}})
+                  .m("saw1", "osc.bspline", {{"fine", -12}})
+                  .m("saw2", "osc.bspline", {{"fine", 12}})
+                  .m("hs", "util.mix", {{"a", 0.17f}, {"b", 0.17f}})
+                  .c("saw1.out", "hs.a")
+                  .c("saw2.out", "hs.b")
                   .m("rc", "mod.randcubic", {{"rate", 0.6f}, {"depth", 1}})
                   .m("scv", "util.mix", {{"a", 0.6f}, {"b", 1}})
                   .m("shift", "shape.shift", {{"hz", 0}, {"cvHz", 90}, {"mix", 0.5f}})

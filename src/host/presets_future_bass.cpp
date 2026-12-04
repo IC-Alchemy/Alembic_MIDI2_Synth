@@ -13,7 +13,7 @@ constexpr float kTriangle = 1.f;
 // Keep the fundamental centered and outside the moving midrange signal path.
 B bass(const char* name, float subWave, const char* mid, float midLevel, float glide,
        float pressureTime) {
-  constexpr float deadZone = 0.08f;
+  constexpr float deadZone = 0.08f * 0.08f;  // 8% of the physical pressure, before the Firm curve
   B b(name, "Future Bass");
   b.poly(1).mode(VoiceMode::Mono).glide(glide).tempo(140.f)
       .m("note", "io.note")

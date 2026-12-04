@@ -15,7 +15,7 @@
 //   3. Heights. Each module asks for the height that lines its sockets up with its
 //      neighbours'; an isotonic fit (pool adjacent violators) gives every module in a
 //      column the closest height to what it asked for without changing the order or
-//      overlapping cards. Straight cables where possible, short S-bends elsewhere.
+//      overlapping cards. Straight cables where possible, short jogs elsewhere.
 //
 // A gentle tilt runs through steps 2 and 3: a module that receives more modulation than
 // it sends (sockets along its top) leans down; one that sends more than it receives
@@ -76,6 +76,8 @@ struct Edge {
   float weight = 1;
   bool route = false;     // a modulation route rather than a cable
   bool vertical = false;  // leaves a bottom socket (anything but audio)
+  PatchPoint fromN, toN;  // socket normals and lane, for routing it as the canvas does
+  int lane = 0;
 };
 
 struct Graph {
@@ -119,6 +121,9 @@ Graph buildGraph(Patch& p, const std::vector<size_t>& members) {
     e.toY = to.y;
     e.route = route;
     e.vertical = route || kind != PortKind::Audio;
+    e.fromN = patchJackNormal(kind, false);
+    e.toN = patchJackNormal(db.inputs[size_t(ii)].kind, true);
+    e.lane = patchCableLane(from.module, from.port);
     e.weight = route ? kRouteWeight : (kind == PortKind::Audio ? kAudioWeight : kSignalWeight);
     if (route || kind != PortKind::Audio) {
       ++modOut[size_t(e.from)];
@@ -282,26 +287,53 @@ struct Score {
   }
 };
 
-// The cables as the canvas draws them (see cableCurve in app_window.cpp), as short
-// polylines: how many pairs cross, and how much cable there is. Cables that share a
-// socket fan out from it rather than cross, so those pairs are skipped.
+// The part of polyline `pts` between `lo` and `hi` units along it.
+std::vector<PatchPoint> slice(const std::vector<PatchPoint>& pts, float lo, float hi) {
+  std::vector<PatchPoint> out;
+  float at = 0;
+  for (size_t i = 1; i < pts.size(); ++i) {
+    const PatchPoint p = pts[i - 1], q = pts[i];
+    const float len = std::hypot(q.x - p.x, q.y - p.y), s0 = at, s1 = at + len;
+    at = s1;
+    if (len <= 0.f || s1 < lo || s0 > hi) continue;
+    const auto along = [&](float s) {
+      const float t = std::clamp((s - s0) / len, 0.f, 1.f);
+      return PatchPoint{p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t};
+    };
+    if (out.empty()) out.push_back(along(std::max(lo, s0)));
+    out.push_back(along(std::min(hi, s1)));
+  }
+  return out;
+}
+
+// The cables as the canvas draws them (patchCableRoute, which app_window.cpp draws and
+// hit tests with), flattened to polylines: how many pairs cross, and how much cable
+// there is. Cables that share a socket fan out from it rather than cross, so those pairs
+// are skipped.
 Score score(const Graph& g) {
-  constexpr int kSegments = 10;
   struct Line {
-    float pts[kSegments + 1][2];
-    float x0, y0, x1, y1;  // bounding box
+    std::vector<PatchPoint> pts;  // the cable less its stubs
+    float x0, y0, x1, y1;         // bounding box
     int from, to;
     float fromX, fromY, toX, toY;
   };
   std::vector<Line> lines;
   lines.reserve(g.edges.size());
+  std::vector<PatchRect> cards;
+  cards.reserve(g.nodes.size());
+  for (const Node& n : g.nodes) cards.push_back({n.x, n.y, n.w, n.h});
+  std::vector<PatchPoint> flat;
   Score s;
   for (const auto& e : g.edges) {
-    const Node &a = g.nodes[size_t(e.from)], &b = g.nodes[size_t(e.to)];
-    const float ax = a.x + e.fromX, ay = a.y + e.fromY, bx = b.x + e.toX, by = b.y + e.toY;
-    const float bend = patchCableBend(bx - ax, by - ay);
-    const float c1x = e.vertical ? ax : ax + bend, c1y = e.vertical ? ay + bend : ay;
-    const float c2x = e.vertical ? bx : bx - bend, c2y = e.vertical ? by - bend : by;
+    const PatchRect &fromCard = cards[size_t(e.from)], &toCard = cards[size_t(e.to)];
+    const PatchCablePath path =
+        patchCableRoute({fromCard.x + e.fromX, fromCard.y + e.fromY}, e.fromN, {toCard.x + e.toX, toCard.y + e.toY},
+                        e.toN, &fromCard, &toCard, e.lane, cards.data(), cards.size());
+    flat.clear();
+    patchCableFlatten(path, flat);
+    float total = 0;
+    for (size_t i = 1; i < flat.size(); ++i) total += std::hypot(flat[i].x - flat[i - 1].x, flat[i].y - flat[i - 1].y);
+    s.length += total;
     Line l{};
     l.from = e.from;
     l.to = e.to;
@@ -309,26 +341,21 @@ Score score(const Graph& g) {
     l.fromY = e.fromY;
     l.toX = e.toX;
     l.toY = e.toY;
+    // Leave the stub at each socket out: cables meeting at one card touch there.
+    const float stub = std::min(kPatchCableStub, total * 0.25f);
+    l.pts = slice(flat, stub, total - stub);
     l.x0 = l.y0 = 1e9f;
     l.x1 = l.y1 = -1e9f;
-    for (int i = 0; i <= kSegments; ++i) {
-      const float t = float(i) / kSegments, u = 1 - t;
-      const float x = u * u * u * ax + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * bx;
-      const float y = u * u * u * ay + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * by;
-      l.pts[i][0] = x;
-      l.pts[i][1] = y;
-      l.x0 = std::min(l.x0, x);
-      l.y0 = std::min(l.y0, y);
-      l.x1 = std::max(l.x1, x);
-      l.y1 = std::max(l.y1, y);
-      if (i > 0) s.length += std::hypot(x - l.pts[i - 1][0], y - l.pts[i - 1][1]);
+    for (const PatchPoint& p : l.pts) {
+      l.x0 = std::min(l.x0, p.x);
+      l.y0 = std::min(l.y0, p.y);
+      l.x1 = std::max(l.x1, p.x);
+      l.y1 = std::max(l.y1, p.y);
     }
-    lines.push_back(l);
+    lines.push_back(std::move(l));
   }
-  auto cross = [](const float* p, const float* q, const float* r, const float* t) {
-    auto side = [](const float* o, const float* a, const float* b) {
-      return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    };
+  auto cross = [](PatchPoint p, PatchPoint q, PatchPoint r, PatchPoint t) {
+    auto side = [](PatchPoint o, PatchPoint a, PatchPoint b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
     const float d1 = side(r, t, p), d2 = side(r, t, q), d3 = side(p, q, r), d4 = side(p, q, t);
     return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
   };
@@ -340,9 +367,8 @@ Score score(const Graph& g) {
       if (l.from == m.from && l.fromX == m.fromX && l.fromY == m.fromY) continue;
       if (l.to == m.to && l.toX == m.toX && l.toY == m.toY) continue;
       bool hit = false;
-      // Leave the segment at each socket out: cables meeting at one card touch there.
-      for (int a = 1; a + 1 < kSegments && !hit; ++a)
-        for (int b = 1; b + 1 < kSegments && !hit; ++b) hit = cross(l.pts[a], l.pts[a + 1], m.pts[b], m.pts[b + 1]);
+      for (size_t a = 0; a + 1 < l.pts.size() && !hit; ++a)
+        for (size_t b = 0; b + 1 < m.pts.size() && !hit; ++b) hit = cross(l.pts[a], l.pts[a + 1], m.pts[b], m.pts[b + 1]);
       s.crossings += hit;
     }
   }

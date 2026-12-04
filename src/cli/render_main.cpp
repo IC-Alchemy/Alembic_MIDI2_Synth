@@ -4,10 +4,10 @@
 //
 //   alembic-render --list
 //   alembic-render --modules
-//   alembic-render --preset "Glass Formants" -o glass.wav
-//   alembic-render --preset "Full Band" --channels 1-8 --summary
+//   alembic-render --preset "Funk Clav" -o clav.wav
+//   alembic-render --preset "Opal Strata" --pressure 0.8 --summary
 //   alembic-render --patch my.alembic.json --notes 48,55,60 --hold 3 --tail 4 -o out.wav
-//   alembic-render --preset 4 --arp 0.25 --notes 60,64,67,72 -o arp.wav
+//   alembic-render --preset 1 --arp 0.25 --notes 60,64,67,72 -o arp.wav
 
 #include <algorithm>
 #include <charconv>
@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
       return argv[++i];
     };
     if (a == "--list") {
-      const auto presets = factoryPatches();
+      const auto presets = factoryPatches(FactorySet::All);
       for (size_t p = 0; p < presets.size(); ++p) {
         std::printf("%2zu  %-18s %zu modules\n", p, presets[p].name.c_str(), presets[p].modules.size());
       }
@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
     patch = Patch::fromJson(j, &problems);
     for (const auto& p : problems) std::fprintf(stderr, "%s: %s\n", patchFile.c_str(), p.c_str());
   } else {
-    const auto presets = factoryPatches();
+    const auto presets = factoryPatches(FactorySet::All);
     char* end = nullptr;
     const long idx = std::strtol(presetArg.c_str(), &end, 10);
     int found = -1;

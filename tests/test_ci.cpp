@@ -36,12 +36,16 @@ struct Rig {
   uint8_t nextRequest = 1;
 
   Rig() {
+    // These tests were written around the original first preset, a single
+    // part with "flt" and "env" modules; it is archived now, so show it.
+    inst.setShowArchivedPresets(true);
+    inst.prepare(48000, 256);
+    inst.loadProgram(inst.presets().find("First Light"));
     inst.setCiSend([this](uint16_t s, uint8_t g, const uint8_t* p, size_t n) {
       Sent x{s, g, std::vector<uint8_t>(p, p + n), {}};
       if (ms::Parse(x.payload.data(), x.payload.size(), x.msg) != ms::ParseStatus::Ok) x.msg.Type = ms::MessageType::Unknown;
       out.push_back(std::move(x));
     });
-    inst.prepare(48000, 256);
   }
   void deliver(const std::vector<uint8_t>& payload, uint16_t source = 2, uint8_t group = 0) {
     inst.receiveSysEx(source, group, payload.data(), payload.size());
@@ -263,6 +267,24 @@ TEST(ci_profiles_inquiry_and_switching) {
   CHECK(rig.ofType(ms::MessageType::Nak).size() == 1);
 }
 
+TEST(ci_pe_macro_focus_tracks_ui_selection_only) {
+  Rig rig;
+  rig.discover();
+  const auto getFocus = [&] {
+    const auto reply = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"X-MacroFocus"})");
+    CHECK(reply.ok);
+    CHECK(reply.header["status"].asInt() == 200);
+    return Json::parse(reply.body)["macro"].asInt();
+  };
+  CHECK(getFocus() == 0);
+  rig.inst.selectMacroFromUi(31);
+  CHECK(getFocus() == 32);
+  rig.inst.setMacro(2, 0.5f);
+  CHECK(getFocus() == 32);
+  rig.inst.selectMacroFromUi(-1);
+  CHECK(getFocus() == 0);
+}
+
 TEST(ci_pe_capabilities_and_foundational_resources) {
   Rig rig;
   rig.discover();
@@ -281,7 +303,11 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   CHECK(r.ok);
   CHECK(r.header["status"].asInt() == 200);
   const Json list = Json::parse(r.body);
-  CHECK(list.isArray() && list.size() == 7);
+  CHECK(list.isArray() && list.size() == 8);
+  bool hasMacroFocus = false;
+  for (const auto& e : list.items())
+    if (e["resource"].asString() == "X-MacroFocus") hasMacroFocus = true;
+  CHECK(hasMacroFocus);
   bool hasPatch = false;
   for (const auto& e : list.items())
     if (e["resource"].asString() == "X-Patch") hasPatch = e["canSubscribe"].asBool() && e["canSet"].asString() == "full";
@@ -382,13 +408,13 @@ TEST(ci_pe_set_params_and_patch) {
   CHECK(r.header["status"].asInt() == 405);
 
   // A whole patch, sent in many small chunks.
-  Patch p = rig.inst.presets().at(rig.inst.presets().find("Plucked Garden")).patch;
+  Patch p = rig.inst.presets().at(rig.inst.presets().find("Echo Pluck")).patch;
   p.name = "Sent over PE";
   const std::string body = p.toJson().dump();
   r = rig.pe(ms::MessageType::PropertySetDataInquiry, R"({"resource":"X-Patch"})", body, 100);
   CHECK(r.header["status"].asInt() == 200);
   CHECK(rig.inst.engine().patch().name == "Sent over PE");
-  CHECK(rig.inst.engine().patch().find("ks") != nullptr);
+  CHECK(rig.inst.engine().patch().find("penv") != nullptr);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"X-Patch"})");
   CHECK(Json::parse(r.body)["name"].asString() == "Sent over PE");
@@ -484,7 +510,7 @@ TEST(ci_pe_subscriptions_notify) {
 
   // A program change: full patch to X-Patch subscribers, full values to param subscribers.
   rig.out.clear();
-  rig.inst.loadProgram(rig.inst.presets().find("FM Bells"));
+  rig.inst.loadProgram(rig.inst.presets().find("Tape Memory"));
   int patchFull = 0, valuesFull = 0;
   for (const auto& s : rig.out) {
     if (s.msg.Type != ms::MessageType::PropertySubscriptionInquiry || s.msg.PropertyExchange.ChunkNumber != 1) continue;

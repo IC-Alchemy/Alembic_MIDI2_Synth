@@ -3,24 +3,6 @@
 #include "core/patch_layout.h"
 
 namespace alembic::presetdetail {
-namespace {
-
-struct Part {
-  const char* role;
-  const char* preset;
-  int voices;  // 0 uses the source's voice count.
-  float level;  // Final Output trim in dB, set from solo renders.
-  float pan = 0.f;
-};
-
-struct Link {
-  const char* sourceRole;
-  const char* sourcePort;
-  const char* targetRole;
-  const char* targetType;
-  const char* targetParam;
-  float depth;
-};
 
 // The mixer labels channels with Output ids. Free up a role id if it
 // was already used by an internal module in one of the source patches.
@@ -48,6 +30,25 @@ const PatchModule* partModule(const Patch& p, const char* type, const char* role
     if (m.type == type && p.partOf(m) == role) return &m;
   return nullptr;
 }
+
+namespace {
+
+struct Part {
+  const char* role;
+  const char* preset;
+  int voices;  // 0 uses the source's voice count.
+  float level;  // Final Output trim in dB, set from solo renders.
+  float pan = 0.f;
+};
+
+struct Link {
+  const char* sourceRole;
+  const char* sourcePort;
+  const char* targetRole;
+  const char* targetType;
+  const char* targetParam;
+  float depth;
+};
 
 void addMulti(std::vector<Patch>& bank, const char* name, std::initializer_list<Part> parts,
               bool layer = false, const Link* link = nullptr) {

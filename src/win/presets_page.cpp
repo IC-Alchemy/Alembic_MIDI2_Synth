@@ -21,19 +21,22 @@ struct CatalogGroup {
 };
 
 std::vector<CatalogGroup> catalogGroups(const PresetBank& bank) {
-  std::map<std::wstring, std::vector<int>> factory;
+  std::map<std::wstring, std::vector<int>> factory, archived;
   CatalogGroup user{L"User presets", {}};
   for (int i = 0; i < bank.size(); ++i) {
     const auto& preset = bank.at(i);
     if (preset.factory) {
       const auto& category = preset.patch.category;
-      factory[category.empty() ? L"Other" : widen(category)].push_back(i);
+      auto& groups = preset.archived ? archived : factory;
+      groups[category.empty() ? L"Other" : widen(category)].push_back(i);
     } else {
       user.entries.push_back(i);
     }
   }
   std::vector<CatalogGroup> groups;
   for (auto& [name, entries] : factory) groups.push_back({name, std::move(entries)});
+  // Archived factory presets (shown only when asked for) follow the default ones.
+  for (auto& [name, entries] : archived) groups.push_back({L"Archived \u00B7 " + name, std::move(entries)});
   groups.push_back(std::move(user));
   for (auto& group : groups) {
     std::stable_sort(group.entries.begin(), group.entries.end(), [&](int a, int b) {
@@ -179,11 +182,24 @@ void FrontPanel::drawPresets(Rect r) {
   ui.panelBox(details);
 
   const auto& bank = inst.presets();
-  const auto groups = catalogGroups(bank);
-  if (presetPreview_ >= bank.size()) presetPreview_ = -1;
 
   Rect list = catalog.inset(12.f, 10.f);
-  cutTop(list, 22.f);
+  {
+    // The header row: the panel's title on the left, the archive switch on the right.
+    Rect header = cutTop(list, 22.f);
+    const bool on = bank.showArchived();
+    const uint64_t archiveId = id("preset-archive");
+    if (ui.chip(archiveId, cutRight(header, 112.f).inset(0.f, 1.f), L"Show archived", on, th::copper)) {
+      inst.setShowArchivedPresets(!on);
+      presetPreview_ = -1;
+      presetCategory_ = 0;
+      presetsCatalogScroll_ = 0.f;
+    }
+    if (ui.isHot(archiveId)) ui.tooltip(L"List the older factory presets that are kept out of the default list");
+  }
+  // Grouped after the switch, so a click there never leaves rows pointing past the bank.
+  const auto groups = catalogGroups(bank);
+  if (presetPreview_ >= bank.size()) presetPreview_ = -1;
   Rect current = cutTop(list, 43.f, 10.f);
   const uint64_t currentId = id("preset-current");
   const bool currentHot = ui.hit(currentId, current);
@@ -213,7 +229,6 @@ void FrontPanel::drawPresets(Rect r) {
   Rect labels = cutTop(list, 20.f, 2.f).inset(9.f, 0.f);
   cutRight(labels, 11.f);
   gfx.text(L"Inputs", cutRight(labels, 50.f), Font::Small, th::dim, HA::C);
-  gfx.text(L"Voices", cutRight(labels, 50.f), Font::Small, th::dim, HA::C);
   gfx.text(L"Preset", labels, Font::Small, th::dim);
 
   float listHeight = 0.f;
@@ -251,15 +266,12 @@ void FrontPanel::drawPresets(Rect r) {
       const bool selected = presetPreview_ == index;
       if (selected || hot) gfx.fillRound(row.inset(0.f, 1.f), 3.f, selected ? alpha(th::copper, 0.20f) : th::panelHi);
       const Patch& preset = bank.at(index).patch;
-      const auto parts = preset.partLayout();
-      int lanes = 0, inputs = 0;
-      for (const auto& part : parts) {
-        lanes += part.lanes;
+      int inputs = 0;
+      for (const auto& part : preset.partLayout()) {
         if (part.noteIn) ++inputs;
       }
       Rect fields = row.inset(9.f, 0.f);
       gfx.text(std::to_wstring(inputs), cutRight(fields, 50.f), Font::MonoSmall, th::dim, HA::C);
-      gfx.text(std::to_wstring(lanes), cutRight(fields, 50.f), Font::MonoSmall, th::dim, HA::C);
       gfx.text(widen(preset.name), fields, selected ? Font::Bold : Font::Normal, th::text);
     }
   }

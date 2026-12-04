@@ -6,6 +6,7 @@
 #include <cctype>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -25,11 +26,15 @@ using presetdetail::problemLog;
 
 std::vector<std::string> factoryPatchProblems() {
   problemLog().clear();
-  factoryPatches();
+  factoryPatches(FactorySet::All);
   return problemLog();
 }
 
-std::vector<Patch> factoryPatches() {
+namespace {
+
+// Every factory preset from before the default list was trimmed, in its old
+// program order (the Dual presets, which came last, are built separately).
+std::vector<Patch> originalPatches() {
   std::vector<Patch> v;
 
   // 1. The two-minute patch: saw, filter, envelope.
@@ -53,11 +58,17 @@ std::vector<Patch> factoryPatches() {
                   .out("voice", {})
                   .done());
 
-  // 2. Supersaw pad through a ladder, chorus and the dark reverb.
+  // 2. Detuned-saw pad through a ladder, chorus and the dark reverb.
   v.push_back(B("Hyper Stack", "Pads")
                   .poly(8)
-                  .m("osc", "osc.hypersaw", {{"detune", 0.4f}, {"mix", 0.7f}})
-                  .m("flt", "filt.moog", {{"cutoff", 1100}, {"res", 0.4f}, {"cvAmt", 2.5f}, {"drive", 1.4f}, {"comp", 0.25f}, {"quality", kMoogQuality}, {"level", 1.378f}})
+                  .m("saw1", "osc.bspline")
+                  .m("saw2", "osc.bspline", {{"fine", -9}})
+                  .m("saw3", "osc.bspline", {{"fine", 9}})
+                  .m("osc", "util.mix", {{"a", 0.15f}, {"b", 0.11f}, {"c", 0.11f}})
+                  .c("saw1.out", "osc.a")
+                  .c("saw2.out", "osc.b")
+                  .c("saw3.out", "osc.c")
+                  .m("flt", "filt.ladder", {{"cutoff", 1100}, {"res", 0.4f}, {"cvAmt", 2.5f}, {"drive", 1.4f}})
                   .m("fenv", "env.analog", {{"a", 0.8f}, {"d", 1.5f}, {"s", 0.4f}, {"r", 1.8f}})
                   .m("aenv", "env.analog", {{"a", 0.6f}, {"d", 1}, {"s", 0.85f}, {"r", 2.2f}})
                   .m("amp", "util.vca")
@@ -74,7 +85,8 @@ std::vector<Patch> factoryPatches() {
                   .r("lfo.out", "flt.cutoff", 0.12f)
                   .r("mac.m1", "flt.cutoff", 0.5f)
                   .r("mac.m2", "verb.mix", 0.5f)
-                  .r("mac.m3", "osc.detune", 0.5f)
+                  .r("mac.m3", "saw2.fine", -0.05f)
+                  .r("mac.m3", "saw3.fine", 0.05f)
                   .macro(0, 0.3f, "Filter")
                   .macro(1, 0.2f, "Space")
                   .macro(2, 0.3f, "Detune")
@@ -418,8 +430,48 @@ std::vector<Patch> factoryPatches() {
   return v;
 }
 
-PresetBank::PresetBank() {
-  for (auto& p : factoryPatches()) presets_.push_back(Preset{std::move(p), true, {}});
+}  // namespace
+
+std::vector<Patch> factoryPatches(FactorySet set) {
+  std::vector<Patch> original = originalPatches();
+  std::vector<Patch> defaults, archived;
+  if (set != FactorySet::Archived) {
+    presetdetail::addDualPresets(defaults);
+    presetdetail::addMonoLeadPresets(defaults);
+    presetdetail::addKeysPresets(defaults);
+    // The pads: the pressure pads first, then the rest in their old order.
+    for (const char* category : {"Pressure Pads", "Pads"})
+      for (const auto& p : original)
+        if (p.category == category) defaults.push_back(p);
+    // Sequencer presets last, so the numbers before them stay put.
+    presetdetail::addSequencerPresets(defaults);
+    presetdetail::finishDefaultList(defaults);
+  }
+  if (set != FactorySet::Default)
+    for (auto& p : original)
+      if (!presetdetail::isPadCategory(p.category)) archived.push_back(std::move(p));
+  if (set == FactorySet::Archived) return archived;
+  for (auto& p : archived) defaults.push_back(std::move(p));
+  return defaults;
+}
+
+PresetBank::PresetBank(bool showArchived) : showArchived_(showArchived) {
+  for (auto& p : factoryPatches()) presets_.push_back(Preset{std::move(p), true, false, {}});
+  if (showArchived_)
+    for (auto& p : factoryPatches(FactorySet::Archived)) presets_.push_back(Preset{std::move(p), true, true, {}});
+}
+
+void PresetBank::setShowArchived(bool on) {
+  if (on == showArchived_) return;
+  showArchived_ = on;
+  presets_.erase(std::remove_if(presets_.begin(), presets_.end(), [](const Preset& p) { return p.archived; }),
+                 presets_.end());
+  if (!on) return;
+  // Archived presets go after the default list and before the user presets.
+  const auto userStart = std::find_if(presets_.begin(), presets_.end(), [](const Preset& p) { return !p.factory; });
+  std::vector<Preset> archived;
+  for (auto& p : factoryPatches(FactorySet::Archived)) archived.push_back(Preset{std::move(p), true, true, {}});
+  presets_.insert(userStart, std::make_move_iterator(archived.begin()), std::make_move_iterator(archived.end()));
 }
 
 namespace {
@@ -477,7 +529,7 @@ std::vector<std::string> PresetBank::loadUserFolder(const std::filesystem::path&
     std::vector<std::string> pr;
     Patch p = Patch::fromJson(j, &pr);
     for (const auto& s : pr) problems.push_back(utf8(f.filename()) + ": " + s);
-    presets_.push_back(Preset{std::move(p), false, f});
+    presets_.push_back(Preset{std::move(p), false, false, f});
   }
   return problems;
 }
@@ -501,7 +553,7 @@ int PresetBank::saveUser(const Patch& patch, std::string* error) {
       presets_[size_t(i)].patch = patch;
       return i;
     }
-  presets_.push_back(Preset{patch, false, path});
+  presets_.push_back(Preset{patch, false, false, path});
   return size() - 1;
 }
 

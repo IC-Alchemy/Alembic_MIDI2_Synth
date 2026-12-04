@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/module.h"
+#include "core/patch_cable_route.h"  // how cables run between the sockets placed here
 
 namespace alembic {
 
@@ -56,8 +57,10 @@ inline PatchJackOffset patchJackOffset(const ModuleDef& d, size_t index, bool in
           input ? 0.f : patchCardHeight(d) + extraHeight};
 }
 
-// How far a cable's Bezier handles reach out of its sockets, from the distance between
-// them. The canvas draws with it and Tidy scores layouts with it.
-inline float patchCableBend(float dx, float dy) { return std::clamp(std::hypot(dx, dy) * 0.5f, 40.f, 220.f); }
+// The way a cable leaves a socket: straight out of the card edge the socket sits on.
+inline PatchPoint patchJackNormal(PortKind kind, bool input) {
+  const float sign = input ? -1.f : 1.f;
+  return kind == PortKind::Audio ? PatchPoint{sign, 0.f} : PatchPoint{0.f, sign};
+}
 
 }  // namespace alembic
