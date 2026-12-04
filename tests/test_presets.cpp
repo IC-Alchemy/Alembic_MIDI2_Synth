@@ -402,7 +402,6 @@ TEST(multi_presets_sound_on_each_part_with_master_headroom) {
 TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
   const auto presets = factoryPatches(FactorySet::All);
   const auto& note = *findModule("io.note");
-  std::set<std::string> velocityWays;
   int duals = 0;
   for (size_t index = 0; index < presets.size(); ++index) {
     const auto& patch = presets[index];
@@ -425,26 +424,27 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
       ladders += m.type == "filt.moog";
     }
     CHECK(ladders == 2);
-    // No noise on either side; the lead is a Karplus string.
-    int strings = 0;
+    // Each four-program group adds oscillators or modulation to the lead graph.
+    int oscillators = 0;
+    bool pwm = false, sync = false, chorus = false;
     for (const auto& m : patch.modules) {
       CHECK_MSG(m.type != "osc.noise", "%s: noise", patch.name.c_str());
-      strings += m.type == "phys.string" || m.type == "phys.eks" || m.type == "phys.ks";
+      if (patch.partOf(m) != "lead") continue;
+      CHECK_MSG(m.type != "phys.string" && m.type != "phys.eks" && m.type != "phys.ks",
+                "%s: Karplus string in the lead part", patch.name.c_str());
+      oscillators += m.type == "osc.bspline" || m.type == "osc.sync";
+      sync |= m.type == "osc.sync";
+      chorus |= m.type == "fx.chorus";
     }
-    CHECK_MSG(strings >= 1, "%s: no Karplus string", patch.name.c_str());
-    // Each lead answers velocity in its own way.
-    std::vector<std::string> targets;
-    for (const auto& r : patch.mods)
-      if (r.from.module == "lead" && r.from.port == "vel") {
-        const auto* m = patch.find(r.to.module);
-        targets.push_back((m ? m->type : r.to.module) + "." + r.to.port);
-      }
-    std::sort(targets.begin(), targets.end());
-    std::string joined;
-    for (const auto& t : targets) joined += t + " ";
-    CHECK_MSG(targets.size() >= 2, "%s: %zu velocity targets", patch.name.c_str(), targets.size());
-    CHECK_MSG(velocityWays.insert(joined).second, "%s: velocity like another dual (%s)", patch.name.c_str(),
-              joined.c_str());
+    for (const auto& cable : patch.cables) {
+      const auto* target = patch.find(cable.to.module);
+      pwm |= target && patch.partOf(*target) == "lead" && cable.to.port == "pwm";
+    }
+    CHECK_MSG(oscillators == int(std::min(index / 4 + 1, size_t(3))), "%s: %d lead oscillators",
+              patch.name.c_str(), oscillators);
+    CHECK(pwm == (index >= 12));
+    CHECK(sync == (index >= 16));
+    CHECK(chorus == (index >= 20));
 
     // The Launchpad settings: split, pad below with instant aftertouch, lead above with the hard curve.
     const Json& surface = patch.launchpad["X-SurfaceSettings"];
@@ -728,7 +728,8 @@ double loudest(const Patch& patch, int channel, std::initializer_list<int> notes
 }
 }  // namespace
 
-TEST(dual_leads_stay_above_a_four_note_pad_at_full_pressure) {
+TEST(dual_leads_match_level_and_stay_above_pressed_pads) {
+  constexpr double target = -21.8;
   for (const auto& patch : factoryPatches()) {
     if (patch.category != kDual) continue;
     // The worst pad: four held notes at full pressure, over the whole bloom.
@@ -740,7 +741,8 @@ TEST(dual_leads_stay_above_a_four_note_pad_at_full_pressure) {
       mid += loudest(patch, 1, {n}, 0xb333, false, 0.6) / 3;
     }
     // A single lead note, no pressure: clearly above at medium velocity, still
-    // there when played softly.
+    // there when played softly. Match the perceived level across the bank.
+    CHECK_MSG(std::abs(mid - target) < 1.0, "%s: medium lead %.1f dB", patch.name.c_str(), mid);
     CHECK_MSG(mid > pad + 3.0, "%s: lead %.1f dB, pad %.1f dB", patch.name.c_str(), mid, pad);
     CHECK_MSG(soft > pad - 4.0, "%s: soft lead %.1f dB, pad %.1f dB", patch.name.c_str(), soft, pad);
   }
