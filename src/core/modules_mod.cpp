@@ -703,7 +703,7 @@ void registerModulation(std::vector<ModuleDef>& r) {
                                    {P("time", "Time", 0.001f, 4, 0.08f, Curve::Exp, "s"),
                                     PE("mode", "Mode", {"Analog catch-up", "Linear"}, 0)})));
   r.push_back(selectable(def<Quantizer>("util.quant", "Quantizer", U, "kScaleTable, kScaleNames",
-                                        "Snaps pitch to one of rpDSP's 13 scales. Clock input makes it sample-and-hold.",
+                                        "Snaps pitch to one of rpDSPx86's 13 scales. Clock input makes it sample-and-hold.",
                                         Rate::Voice, {In("in", "Pitch in", PortKind::Pitch), In("clock", "Clock", PortKind::Gate)},
                                         {Out("out", "Pitch out", PortKind::Pitch)},
                                         {PE("scale", "Scale", scaleLabels(), 0), PE("root", "Root", noteLabels(), 0),

@@ -34,7 +34,7 @@ void usage() {
       "alembic-render: render an Alembic preset or patch to a WAV file\n"
       "\n"
       "  --list                 list the factory presets\n"
-      "  --modules              print every module and the rpDSP code inside it (Markdown)\n"
+      "  --modules              print every module and the rpDSPx86 code inside it (Markdown)\n"
       "  --preset NAME|INDEX    factory preset to play (default 0)\n"
       "  --patch FILE           a saved .alembic.json patch instead\n"
       "  --notes N,N,...        MIDI notes (default 48,55,60,64)\n"
@@ -77,7 +77,7 @@ const char* rateName(const ModuleDef& d) {
 }
 
 void printModules() {
-  std::puts("| Category | Module | Type | Runs | rpDSP inside |");
+  std::puts("| Category | Module | Type | Runs | rpDSPx86 inside |");
   std::puts("|---|---|---|---|---|");
   for (const char* cat : {"I/O", "Sources", "Physical", "Filters", "Shapers", "Envelopes", "Modulation", "Utility",
                           "Sequencing", "Effects", "Dynamics"}) {

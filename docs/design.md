@@ -21,7 +21,7 @@ and turns the other way on what sits above it:
 | MIDI2Sound | Alembic |
 |---|---|
 | One voice architecture, chosen at compile time | A patch graph, edited live; 68 module types |
-| A handful of rpDSP classes | 31 of rpDSP's 35 headers, every algorithm in a module |
+| A handful of rpDSPx86 classes | 31 of rpDSPx86's 35 headers, every algorithm in a module |
 | Parameters are fields in a store | Parameters belong to module instances; any output can modulate any parameter |
 | MIDI-CI initiator for testing other gear | MIDI-CI responder that exposes the instrument: profiles, patch, catalogue and parameters over Property Exchange |
 | Panels per feature | One canvas plus an inspector |
@@ -29,7 +29,7 @@ and turns the other way on what sits above it:
 ## Layers
 
 ```
-src/core   engine, patch, module registry, rpDSP module wrappers   (portable)
+src/core   engine, patch, module registry, rpDSPx86 module wrappers   (portable)
 src/ci     MIDI-CI responder and initiator over SysEx7              (portable)
 src/host   Instrument: engine + presets + CI + profiles + devices   (portable)
 src/win    WASAPI, MIDI backends, window, UI                        (Windows)
@@ -60,7 +60,7 @@ same JSON that presets, `X-Patch` and the `.alembic.json` files use.
 
 `Engine::commit` compiles the patch into a `Plan` on the control thread:
 
-1. Each module gets an `Instance` (its rpDSP objects and output buffers). An
+1. Each module gets an `Instance` (its rpDSPx86 objects and output buffers). An
    instance is reused if the previous plan had one with the same id, type, rate
    and lane count, so patching a cable never resets a reverb tail or a sequencer.
 2. Nodes are ordered by dependency. A cable that would close a loop reads the

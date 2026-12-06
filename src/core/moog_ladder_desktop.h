@@ -1,7 +1,7 @@
 #pragma once
 // Desktop Moog ladder: a nonlinear, implicitly solved transistor-ladder model
 // with properly filtered oversampling. Written for desktop CPU budgets; the
-// rpDSP LadderFilter (filt.ladder) stays as the Legacy model.
+// rpDSPx86 LadderFilter (filt.ladder) stays as the Legacy model.
 //
 // Model (Huovilainen's nonlinear ladder, per-stage form):
 //   dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),   i = 1..4

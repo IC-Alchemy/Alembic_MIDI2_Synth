@@ -10,8 +10,8 @@
 // by peak height, and drive keeps the level within about 1 dB of the SVF.
 // Analog keeps the firmware's own rpDSP ladder (filt.ladder). The rest use the
 // Desktop Moog Ladder (filt.moog) with the same cutoff, resonance and
-// compensation (they match the rpDSP ladder's small-signal response to within
-// 1 dB), and a Level that holds each render's RMS within 0.1 dB of the rpDSP
+// compensation (they match the rpDSPx86 ladder's small-signal response to within
+// 1 dB), and a Level that holds each render's RMS within 0.1 dB of the rpDSPx86
 // ladder version.
 // Its sequencer lanes become macros here. The resting cutoff is the preset's
 // lane centre and the envelope sweep is the 2 octaves a lane at 0.5 gives.
@@ -25,7 +25,7 @@ namespace alembic::presetdetail {
 
 namespace {
 
-// Ladder: the rpDSP ladder (filt.ladder). Moog: the Desktop Moog Ladder (filt.moog).
+// Ladder: the rpDSPx86 ladder (filt.ladder). Moog: the Desktop Moog Ladder (filt.moog).
 enum class Flt { None, Ladder, Moog };
 
 // The shared Pico2Seq chain after the source.

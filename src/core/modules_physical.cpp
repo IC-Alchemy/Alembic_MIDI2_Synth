@@ -1,4 +1,4 @@
-// Physical models and complete voices: the rpDSP waveguides, modal resonators
+// Physical models and complete voices: the rpDSPx86 waveguides, modal resonators
 // and the TriggeredSynthVoice.
 
 #include <cmath>

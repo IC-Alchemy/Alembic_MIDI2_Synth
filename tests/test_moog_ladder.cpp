@@ -1,7 +1,7 @@
 // DSP verification for the desktop Moog ladder (src/core/moog_ladder_desktop.h):
 // tanh approximation, half-band resampler specs and delay, small-signal response
 // against the analog prototype, HP/BP mode mixing, self-oscillation, aliasing
-// against the rpDSP Legacy ladder, robustness, Newton cost and (opt-in) speed.
+// against the rpDSPx86 Legacy ladder, robustness, Newton cost and (opt-in) speed.
 //
 // Gains are measured on steady-state sines by correlating with sin/cos over a
 // whole number of cycles, so they are immune to the filter's latency.

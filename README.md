@@ -3,7 +3,7 @@
 [![CI](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml/badge.svg)](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSP](https://github.com/IC-Alchemy/rpdsp) block is a module you can patch, 72 in all.
+A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86) block is a module you can patch, 72 in all.
 
 - Per-note MIDI 2.0. Pitch bend, pressure, timbre and per-note controllers go straight to their voice. MIDI 1.0 and MPE are up-converted to the same model.
 - MIDI-CI in both directions. Another device can read and edit your patch, and Alembic can edit the devices it finds.
@@ -24,7 +24,7 @@ Windows builds will be on the [Releases](https://github.com/IC-Alchemy/Alembic_M
 
 ## Build
 
-rpDSP is a pinned submodule (rpDSPx86, our Windows x64 build of rpDSP).
+Alembic uses [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86), our Windows x64 build of [rpDSP](https://github.com/IC-Alchemy/rpdsp), as a pinned submodule. The folder (`external/rpdsp`), CMake target, namespace and include paths keep the shorter `rpdsp` name.
 
     git clone --recurse-submodules https://github.com/IC-Alchemy/Alembic_MIDI2_Synth.git
 
@@ -36,7 +36,7 @@ rpDSP is a pinned submodule (rpDSPx86, our Windows x64 build of rpDSP).
 
 With the Windows MIDI Services SDK Runtime installed you get native UMP. Without it you get a WinMM-only build. Set `ALEMBIC_MIDI2_SDK_DIR` if the runtime is somewhere other than the default.
 
-**CPU tuning.** rpDSPx86's `RPDSP_CPU` profile applies to the whole build, and Configure prints the profile it chose (`Alembic: rpDSP CPU profile ...`).
+**CPU tuning.** rpDSPx86's `RPDSP_CPU` profile applies to the whole build, and Configure prints the profile it chose (`Alembic: rpDSPx86 CPU profile ...`).
 
 - The build scripts default to `portable`, so their binaries run on any x86-64 CPU.
 - `scripts\build-alembic.ps1 -Zen3` (clang-cl) and `scripts/build-linux.sh --znver3` (Clang or GCC) tune for AMD Zen 3; those binaries may not start on other CPUs.
@@ -52,7 +52,7 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
     scripts/build-linux.sh          # release build; --help for options
     build/alembic-render --preset "Funk Clav" -o clav.wav
 
-`alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSP code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
+`alembic-render` turns any preset into a WAV offline. `--channels`, `--notes`, `--pressure`, `--hold` and `--tail` shape the render, and `--modules` prints every module with the rpDSPx86 code inside it. Sanitizer and interop notes are in [tests/README.md](tests/README.md).
 <img width="1600" height="960" alt="image" src="https://github.com/user-attachments/assets/e9f8e590-8ac0-4d52-908f-5ef43accdf1f" />
 ## Playing it
 
@@ -98,7 +98,7 @@ The older factory presets are archived, not deleted. **Show archived** on the Pr
 
 Source layout: engine, patch compiler and modules in `src/core`, MIDI-CI in `src/ci`, instrument and presets in `src/host`, the Windows app in `src/win`, the renderer in `src/cli`. Everything except `src/win` builds on Linux.
 
-31 of rpDSP's 35 headers are in use. The other four drive Pico hardware.
+31 of rpDSPx86's 35 headers are in use. The other four drive Pico hardware.
 
 ## Credits
 
@@ -113,4 +113,4 @@ Reports from real Windows machines with real MIDI hardware help most. Use the [i
 
 ## License
 
-GPL v3.0, the same as rpDSP. See `LICENSE`. The third-party files above keep their own compatible licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+GPL v3.0, the same as rpDSPx86. See `LICENSE`. The third-party files above keep their own compatible licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

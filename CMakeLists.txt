@@ -25,7 +25,7 @@ set(ALEMBIC_LAUNCHPAD_DIR "" CACHE PATH "A launchpad-pro-MIDI2 checkout: builds 
 set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSPx86 checkout (git submodule)")
 
 if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
-  message(FATAL_ERROR "rpDSP not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
+  message(FATAL_ERROR "rpDSPx86 not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
 endif()
 
 if(MSVC)
@@ -44,7 +44,7 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# rpDSP: header-only, every DSP algorithm in Alembic comes from it.
+# rpDSPx86: header-only, every DSP algorithm in Alembic comes from it.
 # rpDSPx86 defines the rpdsp target itself, so its RPDSP_CPU profile (portable,
 # avx2, znver1..znver5) reaches every target that links it. Native x86-64
 # builds default to avx2 when the build machine has AVX2 and FMA. Cross builds,
@@ -80,16 +80,16 @@ int main() {
 #endif
 ]=] ALEMBIC_HOST_HAS_AVX2_FMA)
     if(ALEMBIC_HOST_HAS_AVX2_FMA)
-      set(RPDSP_CPU avx2 CACHE STRING "CPU target for rpDSP consumers")
+      set(RPDSP_CPU avx2 CACHE STRING "CPU target for rpDSPx86 consumers")
     endif()
   endif()
   add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdsp")
-  message(STATUS "Alembic: rpDSP CPU profile ${RPDSP_CPU}")
+  message(STATUS "Alembic: rpDSPx86 CPU profile ${RPDSP_CPU}")
 else()
   # An rpDSP checkout without a CMakeLists (upstream rpDSP): headers only.
   add_library(rpdsp INTERFACE)
   target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
-  message(STATUS "Alembic: rpDSP headers only, no CPU profile")
+  message(STATUS "Alembic: not an rpDSPx86 checkout (no CMakeLists.txt), headers only, no CPU profile")
 endif()
 
 # Pico2Seq's tuning library (MIT), vendored unchanged.

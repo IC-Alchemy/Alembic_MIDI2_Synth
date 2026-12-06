@@ -25,7 +25,7 @@ Build type (pick one; default Release):
 
 Other options:
   --znver3           Tune for AMD Zen 3 (RPDSP_CPU=znver3; needs Clang or GCC)
-  --cpu PROFILE      rpDSP CPU profile: portable (default), avx2, znver1..znver5
+  --cpu PROFILE      rpDSPx86 CPU profile: portable (default), avx2, znver1..znver5
   --native           Add -march=native to every target (instead of --cpu)
   --clean            Delete the build directory first
   --build-dir DIR    Use DIR instead of the default build directory
@@ -69,7 +69,7 @@ say() { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 not found. $2"; }
 
-# -march=native and a fixed rpDSP profile would fight over the same flag.
+# -march=native and a fixed rpDSPx86 profile would fight over the same flag.
 if [[ $native -eq 1 && "$cpu" != portable ]]; then
   die "--native and --cpu/--znver3 are mutually exclusive"
 fi
@@ -107,7 +107,7 @@ build_dir="${build_dir:-$root/$default_dir}"
 case "$build_dir" in /*) ;; *) build_dir="$PWD/$build_dir" ;; esac
 cmake_args+=(-B "$build_dir")
 
-# ---------------------------------------------------------------- rpDSP
+# ---------------------------------------------------------------- rpDSPx86
 # Priority: --rpdsp, then the submodule, then a clone at the submodule's pinned commit.
 has_rpdsp() { [[ -f "$1/src/rpdsp/knob_bank.h" ]]; }
 if [[ -n "$rpdsp_dir" ]]; then
@@ -115,7 +115,7 @@ if [[ -n "$rpdsp_dir" ]]; then
 elif has_rpdsp "$root/external/rpdsp"; then
   rpdsp_dir="$root/external/rpdsp"
 else
-  say "rpDSP submodule missing: trying git submodule update --init"
+  say "rpDSPx86 submodule missing: trying git submodule update --init"
   if git -C "$root" submodule update --init external/rpdsp && has_rpdsp "$root/external/rpdsp"; then
     rpdsp_dir="$root/external/rpdsp"
   else

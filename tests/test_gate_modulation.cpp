@@ -50,7 +50,7 @@ struct PatchBuilder {
 };
 
 struct Rig {
-  // Engine publishes to rpDSP's shared transport; leave other tests' state intact.
+  // Engine publishes to rpDSPx86's shared transport; leave other tests' state intact.
   rpdsp::transport::State saved = rpdsp::transport::read();
   uint32_t ppqn = rpdsp::transport::ppqn();
   float sampleRate = rpdsp::transport::sampleRate();
