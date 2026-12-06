@@ -1,4 +1,4 @@
-// Filters and shapers: every rpDSP filter class, the filter recipes, the comb
+// Filters and shapers: every rpDSPx86 filter class, the filter recipes, the comb
 // and allpass templates, and the waveshaping / ring-mod / octave recipes.
 
 #include <array>
@@ -322,7 +322,7 @@ struct Shift final : ModuleDsp {
     for (float& s : st) s = 0;
   }
   void process(ProcessArgs& a) override {
-    // rpDSP's convention: positive shifts down. The module's knob shifts up for positive values.
+    // rpDSPx86's convention: positive shifts down. The module's knob shifts up for positive values.
     const float mix = a.p[2];
     if (a.connected[1]) {
       for (int n = 0; n < a.frames; ++n) {

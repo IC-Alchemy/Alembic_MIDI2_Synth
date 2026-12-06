@@ -1,4 +1,4 @@
-// Sources: every rpDSP oscillator class and oscillator recipe as a module.
+// Sources: every rpDSPx86 oscillator class and oscillator recipe as a module.
 
 #include <array>
 

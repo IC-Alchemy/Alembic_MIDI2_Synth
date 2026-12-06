@@ -1,5 +1,5 @@
 #pragma once
-// Module system. A module type (ModuleDef) wraps one or more rpDSP classes or
+// Module system. A module type (ModuleDef) wraps one or more rpDSPx86 classes or
 // recipes behind named ports and parameters. The engine instantiates a type
 // once per voice lane (Rate::Voice) or once for the whole instrument
 // (Rate::Global) and calls process() on fixed 32-sample blocks.
@@ -149,7 +149,7 @@ struct ModuleDef {
   std::string type;      // stable id used in patches, e.g. "osc.bspline"
   std::string name;      // UI title
   std::string category;  // Sources, Physical, Filters, Shapers, Envelopes, Modulation, Utility, Effects, Sequencing, I/O
-  std::string wraps;     // the rpDSP classes / recipes inside
+  std::string wraps;     // the rpDSPx86 classes / recipes inside
   std::string help;      // one line for the UI
   Rate rate = Rate::Voice;
   std::vector<PortSpec> inputs;

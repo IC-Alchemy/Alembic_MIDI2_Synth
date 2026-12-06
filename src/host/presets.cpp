@@ -359,7 +359,7 @@ std::vector<Patch> originalPatches() {
                   .out("voice", {"glue", "verb"}, -5)
                   .done());
 
-  // 12. The stock rpDSP synth voice under performance control: the mod wheel
+  // 12. The stock rpDSPx86 synth voice under performance control: the mod wheel
   // opens the filter, an envelope follower drives a waveshaper, the analyser
   // tracks pitch, and a motion recorder replays macro gestures.
   v.push_back(B("Performer", "Keys")

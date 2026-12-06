@@ -81,19 +81,19 @@ Everything so far. The first release will be 0.1.0, the version in
   every incoming packet to `%APPDATA%\Alembic\Logs\midi_<date>_<time>.csv`
   from a background writer thread; EXPORT saves the packets the monitor
   shows (current filters) as CSV.
-- Polyphonic modular engine with 70 patchable rpDSP modules, per-voice and
+- Polyphonic modular engine with 70 patchable rpDSPx86 modules, per-voice and
   global modules, and feedback cables.
 - Desktop Moog Ladder (`filt.moog`): a nonlinear transistor-ladder model
   with tanh in every stage, solved implicitly each step (no unit delay in
   the feedback), cascaded half-band 2x/4x/8x oversampling, and cutoff and
-  resonance read every sample for audio-rate filter FM. The rpDSP ladder
+  resonance read every sample for audio-rate filter FM. The rpDSPx86 ladder
   (`filt.ladder`) is unchanged, so existing patches sound the same. New
   factory preset "Ladder Squelch" uses it.
 - `filt.moog` Level parameter: a plain output gain (0..4, default 1) after
   the drive, which keeps the level steady above 1.
 
 ### Changed
-- Factory presets that used the rpDSP ladder now use the Desktop Moog Ladder
+- Factory presets that used the rpDSPx86 ladder now use the Desktop Moog Ladder
   at 4x oversampling, with the same cutoff, resonance and compensation (the
   two match within 1 dB at small signal). Level holds each preset's render
   RMS within 0.2 dB of before, and the multi presets within 0.8 dB.

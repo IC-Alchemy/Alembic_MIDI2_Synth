@@ -1,6 +1,6 @@
 #pragma once
 // <windows.h> without min/max macros, the process-wide QPC microsecond clock
-// and UTF-8 <-> UTF-16 helpers. (rpDSP's dark_reverb.h uses `near` and `far`
+// and UTF-8 <-> UTF-16 helpers. (rpDSPx86's dark_reverb.h uses `near` and `far`
 // as names, which <windows.h> defines away; only modules_fx.cpp includes it and
 // that file never sees <windows.h>.)
 

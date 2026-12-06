@@ -3,7 +3,7 @@
 # binaries run on any x86-64 CPU. Pass -Zen3 to tune for AMD Zen 3
 # (RPDSP_CPU=znver3): faster on Zen 3 and newer, but the binaries may not start
 # on other CPUs, so don't hand them out. The CPU profile reaches every target
-# that links rpDSP.
+# that links rpDSPx86.
 # Needs Visual Studio 2022 or newer with the x64 C++ tools and the clang-cl component.
 
 param(

@@ -2697,7 +2697,7 @@ struct AppWindow::Impl {
           ui.pressedOn(wid);
           if (hov) {
             gfx.fillRound(row, 3, th::panelHi);
-            ui.tooltip(W(d.help.empty() ? d.name : d.help) + L"   [rpDSP: " + W(d.wraps) + L"]");
+            ui.tooltip(W(d.help.empty() ? d.name : d.help) + L"   [rpDSPx86: " + W(d.wraps) + L"]");
             ui.cursor = IDC_HAND;
           }
           gfx.text(W(d.name), Rect{row.x + 18, row.y, row.w - 22, row.h}, Font::Normal, hov ? th::text : th::dim);
@@ -2879,7 +2879,7 @@ struct AppWindow::Impl {
     if (!m || !d) {
       cutTop(body, 20);
       gfx.text(L"Select a module on the canvas.", cutTop(body, 20), Font::Normal, th::dim);
-      gfx.text(L"Each one is an rpDSP block or recipe;", cutTop(body, 18), Font::Small, th::faint);
+      gfx.text(L"Each one is an rpDSPx86 block or recipe;", cutTop(body, 18), Font::Small, th::faint);
       gfx.text(L"hover the list on the left to see which.", cutTop(body, 18), Font::Small, th::faint);
       return;
     }
@@ -2892,7 +2892,7 @@ struct AppWindow::Impl {
     gfx.text(W(mid) + L"  ·  " + W(d->type), cutTop(body, 18), Font::MonoSmall, th::faint);
     if (!d->help.empty()) gfx.text(W(d->help), cutTop(body, 18), Font::Small, th::dim);
     Rect wraps = cutTop(body, 18);
-    gfx.text(L"rpDSP: " + W(d->wraps), wraps, Font::Small, alpha(th::copper, 0.85f));
+    gfx.text(L"rpDSPx86: " + W(d->wraps), wraps, Font::Small, alpha(th::copper, 0.85f));
 
     if (d->rateSelectable) {
       cutTop(body, 8);
