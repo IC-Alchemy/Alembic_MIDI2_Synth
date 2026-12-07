@@ -1028,23 +1028,24 @@ void FrontPanel::drawEnvelopeShape(const PatchModule& m, const ModuleDef& d, Rec
     gfx.line(x[3], in.y, x[3], in.b(), alpha(color, 0.28f), 1.f, gfx.dashed());
   }
 
-  // The one-pole attacks approach 1.3 (ADSR) or 1.1 (Looping AD) before reaching the peak.
-  // Show the one-pole tails over a representative settling interval.
-  const bool linear = d.type == "env.adsr";
-  const std::array<float, 4> bends{linear ? 0.f : release ? 1.466f : 2.398f,
-                                   linear ? 0.f : release ? 4.f : 6.215f, 0.f, linear ? 0.f : 4.f};
+  // ADSR previews the knob setting with the same normalized exponential as rpdspx86::ADSR.
+  // The other envelopes show one-pole attacks and a representative settling interval for the tails.
+  const int slope = d.paramIndex("slope");
+  const double bend = slope >= 0 ? -5.0 * engine().param(m.id, "slope") : 0.0;
+  const std::array<double, 4> bends = slope >= 0 ? std::array<double, 4>{bend, bend, 0.0, bend}
+      : std::array<double, 4>{release ? -1.466 : -2.398, release ? -4.0 : -6.215, 0.0, -4.0};
   constexpr int kCurveSteps = 24;
   std::array<D2D1_POINT_2F, 1 + 4 * kCurveSteps> points{{{x[0], y(0.f)}}};
   std::array<size_t, 5> joints{};
   size_t count = 1;
   float startLevel = 0.f;
   for (int i = 0; i < stages; ++i) {
-    const float bend = bends[i];
-    const int steps = bend > 0.f ? kCurveSteps : 1;
-    const float range = -std::expm1(-bend);
+    const double exponent = bends[i];
+    const int steps = exponent != 0.0 ? kCurveSteps : 1;
+    const double range = std::expm1(exponent);
     for (int step = 1; step <= steps; ++step) {
       const float t = float(step) / float(steps);
-      const float progress = bend > 0.f ? -std::expm1(-bend * t) / range : t;
+      const float progress = exponent != 0.0 ? float(std::expm1(exponent * t) / range) : t;
       points[count++] = {x[i] + (x[i + 1] - x[i]) * t, y(startLevel + (levels[i] - startLevel) * progress)};
     }
     joints[i + 1] = count - 1;

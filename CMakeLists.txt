@@ -24,8 +24,9 @@ set(ALEMBIC_MIDI2SOUND_DIR "" CACHE PATH "A MIDI2Sound checkout: builds the MIDI
 set(ALEMBIC_LAUNCHPAD_DIR "" CACHE PATH "A launchpad-pro-MIDI2 checkout: builds the Initiator interop test against its firmware's MIDI-CI code")
 set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpDSPx86" CACHE PATH "rpDSPx86 checkout (git submodule)")
 
-if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
-  message(FATAL_ERROR "rpDSPx86 not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
+if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdspx86/knob_bank.h" OR
+   NOT EXISTS "${ALEMBIC_RPDSP_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "Current rpDSPx86 checkout not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init external/rpDSPx86, or set ALEMBIC_RPDSP_DIR to a current checkout.")
 endif()
 
 if(MSVC)
@@ -45,16 +46,20 @@ endif()
 find_package(Threads REQUIRED)
 
 # rpDSPx86: header-only, every DSP algorithm in Alembic comes from it.
-# rpDSPx86 defines the rpdsp target itself, so its RPDSP_CPU profile (portable,
-# avx2, znver1..znver5) reaches every target that links it. Native x86-64
-# builds default to avx2 when the build machine has AVX2 and FMA. Cross builds,
-# such as the MinGW release zip, stay portable. Pass -DRPDSP_CPU=portable for a
-# binary to hand out, or -DRPDSP_CPU=znver3 (clang-cl or GCC) to tune for Zen 3.
-if(EXISTS "${ALEMBIC_RPDSP_DIR}/CMakeLists.txt")
-  if(NOT DEFINED CACHE{RPDSP_CPU} AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SIZEOF_VOID_P EQUAL 8
-     AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
-    include(CheckCXXSourceRuns)
-    check_cxx_source_runs([=[
+# Its RPDSPX86_CPU profile reaches every target that links rpdspx86. On
+# supported compilers, native x86-64 builds default to avx2 when the host has
+# AVX2 and FMA. Cross builds, such as the MinGW release zip, default to portable.
+# Preserve explicit choices from older Alembic caches and CLI build commands.
+if(NOT DEFINED CACHE{RPDSPX86_CPU} AND DEFINED CACHE{RPDSP_CPU})
+  set(RPDSPX86_CPU "${RPDSP_CPU}" CACHE STRING "CPU target for rpDSPx86 consumers")
+  message(DEPRECATION "RPDSP_CPU has been renamed to RPDSPX86_CPU; use -DRPDSPX86_CPU=${RPDSPX86_CPU} instead.")
+endif()
+if(NOT DEFINED CACHE{RPDSPX86_CPU} AND NOT CMAKE_CROSSCOMPILING AND CMAKE_SIZEOF_VOID_P EQUAL 8
+   AND CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|GNU|MSVC)$"
+   AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(|[Xx]64)$"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+  include(CheckCXXSourceRuns)
+  check_cxx_source_runs([=[
 #if defined(_MSC_VER)
 #include <intrin.h>
 #include <immintrin.h>
@@ -79,18 +84,12 @@ int main() {
 }
 #endif
 ]=] ALEMBIC_HOST_HAS_AVX2_FMA)
-    if(ALEMBIC_HOST_HAS_AVX2_FMA)
-      set(RPDSP_CPU avx2 CACHE STRING "CPU target for rpDSPx86 consumers")
-    endif()
+  if(ALEMBIC_HOST_HAS_AVX2_FMA)
+    set(RPDSPX86_CPU avx2 CACHE STRING "CPU target for rpDSPx86 consumers")
   endif()
-  add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdspX86")
-  message(STATUS "Alembic: rpDSPx86 CPU profile ${RPDSP_CPU}")
-else()
-  # An rpDSP checkout without a CMakeLists (upstream rpDSP): headers only.
-  add_library(rpdsp INTERFACE)
-  target_include_directories(rpdsp INTERFACE "${ALEMBIC_RPDSP_DIR}/src")
-  message(STATUS "Alembic: not an rpDSPx86 checkout (no CMakeLists.txt), headers only, no CPU profile")
 endif()
+add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdspX86")
+message(STATUS "Alembic: rpDSPx86 CPU profile ${RPDSPX86_CPU}")
 
 # Pico2Seq's tuning library (MIT), vendored unchanged.
 add_library(pico2seq_tuning STATIC
@@ -138,10 +137,11 @@ add_library(alembic_core STATIC
   src/host/presets_pico2seq.cpp
   src/host/presets_pressure.cpp
   src/host/presets_future_bass.cpp
+  src/host/presets_dsp_recipes.cpp
   src/host/remote_devices.cpp
 )
 target_include_directories(alembic_core PUBLIC src)
-target_link_libraries(alembic_core PUBLIC rpdsp pico2seq_tuning Threads::Threads)
+target_link_libraries(alembic_core PUBLIC rpdspx86::rpdspx86 pico2seq_tuning Threads::Threads)
 if(MSVC)
   # C4324: alignas padding in the lock-free queues (intended).
   target_compile_options(alembic_core PUBLIC /wd4324)

@@ -28,9 +28,9 @@
 #include "core/queue.h"
 #include "core/step_sequencer.h"
 #include "core/ump.h"
-#include "rpdsp/knob_bank.h"
-#include "rpdsp/parameter_smoother.h"
-#include "rpdsp/perf_meter.h"
+#include "rpdspx86/knob_bank.h"
+#include "rpdspx86/parameter_smoother.h"
+#include "rpdspx86/perf_meter.h"
 
 namespace alembic {
 
@@ -363,12 +363,12 @@ class Engine {
   std::array<float, kMacroCount> macros_{};
   std::array<uint32_t, kMacroCount> macroValues_{};
   uint32_t pageControlValue_ = 0;
-  rpdsp::KnobBank<kMacroPages, 8> knobs_;
+  rpdspx86::KnobBank<kMacroPages, 8> knobs_;
   int page_ = 0;
   std::atomic<int> focusLaneView_{-1};
   std::atomic<uint32_t> gatedLanesView_{0}, activeLanesView_{0};
   bool knobsDirty_ = false;
-  rpdsp::CallbackPerformanceMeter perf_;
+  rpdspx86::CallbackPerformanceMeter perf_;
   uint32_t perfBudget_ = 0;
 
   // Clock.

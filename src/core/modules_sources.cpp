@@ -1,12 +1,10 @@
-// Sources: every rpDSPx86 oscillator class and oscillator recipe as a module.
-
-#include <array>
+// Sources: rpDSPx86 oscillator classes and recipes as modules.
 
 #include "core/modules_common.h"
-#include "rpdsp/DSPFunctions.h"
-#include "rpdsp/filter.h"
-#include "rpdsp/hypersaw.h"
-#include "rpdsp/oscillator.h"
+#include "rpdspx86/DSPFunctions.h"
+#include "rpdspx86/filter.h"
+#include "rpdspx86/hypersaw.h"
+#include "rpdspx86/oscillator.h"
 
 namespace alembic::mods {
 namespace {
@@ -36,17 +34,31 @@ std::vector<PortSpec> tuneInputs(std::initializer_list<PortSpec> more = {}) {
 
 // --- osc.basic: Phasor, Sine, Triangle, Saw, Square -----------------------------
 struct BasicOsc final : ModuleDsp {
-  rpdsp::SineOscillator sine;
-  rpdsp::TriangleOscillator tri;
-  rpdsp::SawOsc saw;
-  rpdsp::SquareOsc square;
-  rpdsp::Phasor ramp;
+  rpdspx86::SineOscillator sine;
+  rpdspx86::TriangleOscillator tri;
+  rpdspx86::SawOsc saw;
+  rpdspx86::SquareOsc square;
+  rpdspx86::Phasor ramp;
+  rpdspx86::BSplineSawOsc bandLimitedSaw;
+  bool bandLimitedSawActive = false;
+  static float pulseEdge(float phase, float inc) {
+    if (phase < inc) {
+      const float t = phase / inc - 1.f;
+      return -t * t;
+    }
+    if (phase > 1.f - inc) {
+      const float t = (phase - 1.f) / inc + 1.f;
+      return t * t;
+    }
+    return 0.f;
+  }
   void prepare(float sr) override {
     sine.prepare(sr);
     tri.prepare(sr);
     saw.prepare(sr);
     square.prepare(sr);
     ramp.prepare(sr);
+    bandLimitedSaw.prepare(sr);
   }
   void reset() override {
     sine.reset();
@@ -54,34 +66,57 @@ struct BasicOsc final : ModuleDsp {
     saw.reset();
     square.reset();
     ramp.reset();
+    bandLimitedSawActive = false;
   }
   void process(ProcessArgs& a) override {
     const int wave = int(a.p[kTuneParams]);
     const float pw = a.p[kTuneParams + 1];
+    const bool bandLimited = a.p[kTuneParams + 2] > 0.5f;
+    if (bandLimited && wave == 2 && !bandLimitedSawActive) bandLimitedSaw.reset(ramp.phase());
+    bandLimitedSawActive = bandLimited && wave == 2;
     for (int n = 0; n < a.frames; ++n) {
       const float hz = clampHz(hzFromVoct(tunedVoct(a, n)), a.sampleRate);
+      ramp.setFreq(hz);
+      const float phase = ramp.process();
       float y = 0;
       switch (wave) {
         case 0: sine.setFreq(hz); y = sine.process(); break;
         case 1: tri.setFreq(hz); y = tri.process(); break;
-        case 2: saw.setFreq(hz); y = saw.process(); break;
-        default:
-          square.setFreq(hz);
-          square.setPWM(std::clamp(pw + a.in[2][n] * 0.5f, 0.01f, 0.99f));
-          y = square.process();
+        case 2:
+          if (bandLimited) {
+            bandLimitedSaw.setFreq(hz);
+            y = bandLimitedSaw.process();
+          } else {
+            saw.setFreq(hz);
+            y = saw.process();
+          }
           break;
+        default: {
+          const float width = std::clamp(pw + a.in[2][n] * 0.5f, 0.01f, 0.99f);
+          if (bandLimited) {
+            // A stateless PolyBLEP correction cannot accumulate missed edges under fast PWM.
+            const float inc = hz / a.sampleRate;
+            const float falling = phase - width;
+            y = (falling < 0.f ? 1.f : -1.f) + pulseEdge(phase, inc) -
+                pulseEdge(falling < 0.f ? falling + 1.f : falling, inc);
+          } else {
+            square.setFreq(hz);
+            square.setPWM(width);
+            y = square.process();
+          }
+          break;
+        }
       }
-      ramp.setFreq(hz);
       a.out[0][n] = y;
-      a.out[1][n] = ramp.process();
+      a.out[1][n] = phase;
     }
   }
 };
 
 // --- osc.bspline: band-limited BSplineSawOsc / BSplineSquareOsc -----------------
 struct BSplineOsc final : ModuleDsp {
-  rpdsp::BSplineSawOsc saw;
-  rpdsp::BSplineSquareOsc square;
+  rpdspx86::BSplineSawOsc saw;
+  rpdspx86::BSplineSquareOsc square;
   void prepare(float sr) override {
     saw.prepare(sr);
     square.prepare(sr);
@@ -110,7 +145,7 @@ struct BSplineOsc final : ModuleDsp {
 
 // --- osc.sync: HardSyncSaw -----------------------------------------------------
 struct SyncOsc final : ModuleDsp {
-  rpdsp::HardSyncSaw osc;
+  rpdspx86::HardSyncSaw osc;
   void prepare(float sr) override {
     osc.prepare(sr);
     osc.reset();
@@ -131,7 +166,7 @@ struct SyncOsc final : ModuleDsp {
 
 // --- osc.hypersaw: Hypersaw ----------------------------------------------------
 struct HypersawOsc final : ModuleDsp {
-  rpdsp::Hypersaw osc;
+  rpdspx86::Hypersaw osc;
   Edge gate;
   bool seeded = false;
   void prepare(float sr) override {
@@ -164,8 +199,8 @@ struct HypersawOsc final : ModuleDsp {
 
 // --- osc.noise: NoiseOscillator + OnePoleLowpass ---------------------------------
 struct NoiseSrc final : ModuleDsp {
-  rpdsp::NoiseOscillator noise;
-  rpdsp::OnePoleLowpass lp;
+  rpdspx86::NoiseOscillator noise;
+  rpdspx86::OnePoleLowpass lp;
   bool seeded = false;
   void prepare(float sr) override {
     lp.prepare(sr);
@@ -192,9 +227,9 @@ struct PdMorph final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = 0; }
   void process(ProcessArgs& a) override {
-    const auto c = rpdsp::make_osc_pdmorph_coefficients(
+    const auto c = rpdspx86::make_osc_pdmorph_coefficients(
         std::clamp(a.p[kTuneParams] + blockInputMean(a, 2), 0.f, 1.f));
-    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::osc_pdmorph(tunedInc(a, n), c, st);
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdspx86::osc_pdmorph(tunedInc(a, n), c, st);
   }
 };
 
@@ -207,7 +242,7 @@ struct FbFm final : ModuleDsp {
     const float idx = a.p[kTuneParams + 1];
     for (int n = 0; n < a.frames; ++n) {
       const float fbk = fb + a.in[3][n];
-      a.out[0][n] = rpdsp::osc_fbfm(tunedInc(a, n), fbk, a.in[2][n] * idx, st);
+      a.out[0][n] = rpdspx86::osc_fbfm(tunedInc(a, n), fbk, a.in[2][n] * idx, st);
     }
   }
 };
@@ -218,7 +253,7 @@ struct ChaosDrift final : ModuleDsp {
   void reset() override { st[0] = st[1] = 0; }
   void process(ProcessArgs& a) override {
     for (int n = 0; n < a.frames; ++n)
-      a.out[0][n] = rpdsp::osc_chaosdrift(tunedInc(a, n), std::clamp(a.p[kTuneParams] + a.in[2][n], 0.f, 1.f), st);
+      a.out[0][n] = rpdspx86::osc_chaosdrift(tunedInc(a, n), std::clamp(a.p[kTuneParams] + a.in[2][n], 0.f, 1.f), st);
   }
 };
 
@@ -230,7 +265,7 @@ struct MorphTsq final : ModuleDsp {
     for (int n = 0; n < a.frames; ++n) {
       const float skew = std::clamp(a.p[kTuneParams] + a.in[2][n], -1.f, 1.f);
       const float drive = std::max(0.f, a.p[kTuneParams + 1] + a.in[3][n] * 4.f);
-      a.out[0][n] = rpdsp::osc_morphtsq(tunedInc(a, n), skew, drive, st);
+      a.out[0][n] = rpdspx86::osc_morphtsq(tunedInc(a, n), skew, drive, st);
     }
   }
 };
@@ -242,7 +277,7 @@ struct TzFm final : ModuleDsp {
   void process(ProcessArgs& a) override {
     const float index = a.p[kTuneParams];
     for (int n = 0; n < a.frames; ++n)
-      a.out[0][n] = rpdsp::osc_tzfm(tunedInc(a, n), a.in[2][n] * index, st);
+      a.out[0][n] = rpdspx86::osc_tzfm(tunedInc(a, n), a.in[2][n] * index, st);
   }
 };
 
@@ -251,10 +286,10 @@ struct Dsf final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = st[1] = 0; }
   void process(ProcessArgs& a) override {
-    const float ratio = a.p[kTuneParams];
+    const float ratio = a.p[kTuneParams + 2] > 0.5f ? -a.p[kTuneParams] : a.p[kTuneParams];
     for (int n = 0; n < a.frames; ++n) {
       const float bright = std::clamp(a.p[kTuneParams + 1] + a.in[2][n], 0.f, 0.94f);
-      a.out[0][n] = rpdsp::osc_dsf(tunedInc(a, n), ratio, bright, st) * 0.7f;
+      a.out[0][n] = rpdspx86::osc_dsf(tunedInc(a, n), ratio, bright, st) * 0.7f;
     }
   }
 };
@@ -271,7 +306,7 @@ struct Formant final : ModuleDsp {
       const float inc = std::clamp(hzFromVoct(v) / a.sampleRate, 0.f, 0.49f);
       const float fv = formantVoct + a.in[2][n] + track * a.in[0][n];
       const float finc = std::clamp(hzFromVoct(fv) / a.sampleRate, 0.f, 0.49f);
-      a.out[0][n] = rpdsp::osc_formant(inc, finc, a.p[kTuneParams + 1], st);
+      a.out[0][n] = rpdspx86::osc_formant(inc, finc, a.p[kTuneParams + 1], st);
     }
   }
 };
@@ -283,7 +318,7 @@ struct RevSync final : ModuleDsp {
   void process(ProcessArgs& a) override {
     for (int n = 0; n < a.frames; ++n) {
       const float ratio = std::max(0.f, a.p[kTuneParams] + a.in[2][n] * 4.f);
-      a.out[0][n] = rpdsp::osc_revsync(tunedInc(a, n), ratio, st);
+      a.out[0][n] = rpdspx86::osc_revsync(tunedInc(a, n), ratio, st);
     }
   }
 };
@@ -294,8 +329,8 @@ struct Prism final : ModuleDsp {
   void reset() override { st[0] = 0; }
   void process(ProcessArgs& a) override {
     const float focus = std::clamp(a.p[kTuneParams] + blockInputMean(a, 2), 0.f, 1.f);
-    const auto c = rpdsp::make_osc_prism_coefficients(focus, a.p[kTuneParams + 1]);
-    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::osc_prism(tunedInc(a, n), c, st);
+    const auto c = rpdspx86::make_osc_prism_coefficients(focus, a.p[kTuneParams + 1]);
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdspx86::osc_prism(tunedInc(a, n), c, st);
   }
 };
 
@@ -309,13 +344,17 @@ std::vector<ParamSpec> withTune(std::initializer_list<ParamSpec> more) {
 
 void registerSources(std::vector<ModuleDef>& r) {
   const char* S = "Sources";
-  r.push_back(def<BasicOsc>("osc.basic", "Basic Osc", S,
-                            "Phasor, SineOscillator, TriangleOscillator, SawOsc, SquareOsc",
-                            "Plain waveforms and a 0..1 ramp. Naive (aliasing) shapes; good for LFO-rate and FM.",
-                            Rate::Voice, tuneInputs({In("pwm", "PWM", PortKind::Cv)}),
-                            {Out("out", "Out"), Out("ramp", "Ramp", PortKind::Cv)},
-                            withTune({PE("wave", "Wave", {"Sine", "Triangle", "Saw", "Square"}, 0),
-                                      P("pw", "Pulse width", 0.01f, 0.99f, 0.5f)})));
+  {
+    auto params = withTune({PE("wave", "Wave", {"Sine", "Triangle", "Saw", "Square"}, 0),
+                            P("pw", "Pulse width", 0.01f, 0.99f, 0.5f),
+                            PE("quality", "Quality", {"Classic", "Band-limited"})});
+    params.back().modulatable = false;
+    r.push_back(def<BasicOsc>("osc.basic", "Basic Osc", S,
+                              "Phasor, SineOscillator, TriangleOscillator, SawOsc, SquareOsc, BSplineSawOsc",
+                              "Basic waveforms and a 0..1 ramp. Band-limited quality reduces saw and pulse aliasing.",
+                              Rate::Voice, tuneInputs({In("pwm", "PWM", PortKind::Cv)}),
+                              {Out("out", "Out"), Out("ramp", "Ramp", PortKind::Cv)}, std::move(params)));
+  }
   r.push_back(def<BSplineOsc>("osc.bspline", "B-Spline Osc", S, "BSplineSawOsc, BSplineSquareOsc",
                               "Band-limited saw and pulse (B-spline step correction).", Rate::Voice,
                               tuneInputs({In("pwm", "PWM", PortKind::Cv)}), {Out("out", "Out")},
@@ -362,20 +401,23 @@ void registerSources(std::vector<ModuleDef>& r) {
                         Rate::Voice, tuneInputs({In("tzfm", "TZ FM in", PortKind::Audio)}), {Out("out", "Out")},
                         withTune({P("index", "FM index", 0, 8, 1)})));
   r.push_back(def<Dsf>("osc.dsf", "DSF", S, "osc_dsf recipe",
-                       "Closed-form partial series. Non-integer ratios go inharmonic.", Rate::Voice,
-                       tuneInputs({In("bright", "Bright CV", PortKind::Cv)}), {Out("out", "Out")},
-                       withTune({P("ratio", "Partial ratio", 0, 16, 1), P("bright", "Brightness", 0, 0.94f, 0.6f)})));
+                        "Band-limited partial series with upper or lower spacing. Non-integer ratios go inharmonic.",
+                        Rate::Voice,
+                        tuneInputs({In("bright", "Bright CV", PortKind::Cv)}), {Out("out", "Out")},
+                        withTune({P("ratio", "Partial ratio", 0, 16, 1), P("bright", "Brightness", 0, 0.94f, 0.6f),
+                                  PE("spectrum", "Spectrum", {"Upper", "Lower"})})));
   r.push_back(def<Formant>("osc.formant", "Formant", S, "osc_formant recipe",
                            "FOF-style grains: pitch and formant move independently.", Rate::Voice,
                            tuneInputs({In("fcv", "Formant CV (V/oct)", PortKind::Cv)}), {Out("out", "Out")},
                            withTune({P("formant", "Formant", 150, 4000, 800, Curve::Exp, "Hz"),
                                      P("decay", "Decay", 0.99f, 0.9999f, 0.997f), P("track", "Key track", 0, 1, 0)})));
   r.push_back(def<RevSync>("osc.revsync", "Reverse Sync", S, "osc_revsync recipe",
-                           "The slave reverses direction at each master cycle instead of resetting.", Rate::Voice,
+                            "The slave reverses direction at the exact master cycle boundary instead of resetting.",
+                            Rate::Voice,
                            tuneInputs({In("ratio", "Ratio CV", PortKind::Cv)}), {Out("out", "Out")},
                            withTune({P("ratio", "Ratio", 0, 16, 2.5f)})));
   r.push_back(def<Prism>("osc.prism", "Prism", S, "osc_prism recipe",
-                         "Six harmonics with a movable spectral focus.", Rate::Voice,
+                          "Six harmonics with a movable spectral focus and Nyquist fades.", Rate::Voice,
                          tuneInputs({In("focus", "Focus CV", PortKind::Cv)}), {Out("out", "Out")},
                          withTune({P("focus", "Focus", 0, 1, 0.2f), P("spread", "Spread", 0, 1, 0.3f)})));
 }

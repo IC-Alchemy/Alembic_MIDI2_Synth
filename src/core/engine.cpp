@@ -7,7 +7,7 @@
 #include <limits>
 #include <map>
 
-#include "rpdsp/transport.h"
+#include "rpdspx86/transport.h"
 
 namespace alembic {
 
@@ -157,7 +157,7 @@ struct Engine::Lane {
   bool hasNoteTimbre = false;
   float mod = 0, volume = 1, pan = 0, random = 0;
   float pitchTarget = 0, pressTarget = -1, timbreTarget = -1;
-  rpdsp::LinearSmoother pitchS, pressS, timbreS;
+  rpdspx86::LinearSmoother pitchS, pressS, timbreS;
   std::array<float, kBlock> pitchBuf{}, pressBuf{}, timbreBuf{}, gateBuf{}, velBuf{};
   int quiet = 0;
   double releasedAt = 0;
@@ -201,7 +201,7 @@ void Engine::prepare(float sampleRate, int maxFrames) {
     l->timbreS.prepare(sampleRate_, 8.f);
     l->active = l->gate = false;
   }
-  rpdsp::transport::configure(kPpqn, sampleRate_);
+  rpdspx86::transport::configure(kPpqn, sampleRate_);
   perfBudget_ = 0;
   loadPatch(patch_);
 }
@@ -1400,8 +1400,8 @@ void Engine::updateClock(int frames) {
     info.running = running;
     info.tempoBpm = float(bpm);
   }
-  rpdsp::transport::setRunning(running);
-  rpdsp::transport::publish(uint32_t(std::max(0.0, beat) * kPpqn), uint32_t(samplesTotal_ / sr * 1e6));
+  rpdspx86::transport::setRunning(running);
+  rpdspx86::transport::publish(uint32_t(std::max(0.0, beat) * kPpqn), uint32_t(samplesTotal_ / sr * 1e6));
   beatView_.store(beat, std::memory_order_relaxed);
   runningView_.store(running, std::memory_order_relaxed);
   externalClockView_.store(extActive_, std::memory_order_relaxed);

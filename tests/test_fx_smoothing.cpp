@@ -557,14 +557,37 @@ TEST(fx_dark_registry_has_no_freeze_and_keeps_mix_width_indices) {
   CHECK(def->inputIndex("freeze") == -1);
   CHECK(def->inputIndex(paramPortKey("freeze")) == -1);
   CHECK(def->paramIndex("freeze") == -1);
-  CHECK(def->params.size() == 8);
+  CHECK(def->params.size() == 11);
   CHECK(def->paramIndex("mix") == 6);
   CHECK(def->paramIndex("width") == 7);
-  for (const char* key : {"mix", "width"}) {
+  CHECK(def->paramIndex("voicing") == 8);
+  for (const char* key : {"mix", "width", "bassdecay", "trebledecay"}) {
     const int port = def->inputIndex(paramPortKey(key));
     CHECK(port >= 0);
     if (port >= 0) CHECK(def->inputs[size_t(port)].paramIndex == def->paramIndex(key));
   }
+}
+
+TEST(fx_dark_fdn8_renders_a_distinct_stereo_tail) {
+  Fixture character("fx.dark", 48000.f), fdn("fx.dark", 48000.f);
+  if (!character.valid || !fdn.valid) return;
+  character.set("mix", 1.f);
+  fdn.set("mix", 1.f);
+  fdn.set("voicing", 1.f);
+  fdn.set("bassdecay", 0.6f);
+  fdn.set("trebledecay", 0.4f);
+  const Signal impulse = [](int n) -> Stereo { return {n == 0 ? 0.5f : 0.f, 0.f}; };
+  const auto a = character.render(24000, 128, impulse), b = fdn.render(24000, 128, impulse);
+  float response = 0.f, stereo = 0.f, difference = 0.f;
+  for (size_t i = 0; i < b.size(); ++i) {
+    CHECK(std::isfinite(b[i][0]) && std::isfinite(b[i][1]));
+    response = std::max(response, std::fabs(b[i][0]));
+    stereo = std::max(stereo, std::fabs(b[i][0] - b[i][1]));
+    difference = std::max(difference, std::fabs(b[i][0] - a[i][0]));
+  }
+  CHECK(response > 1e-5f);
+  CHECK(stereo > 1e-5f);
+  CHECK(difference > 1e-5f);
 }
 
 TEST(fx_dark_width_controls_wet_stereo_without_changing_dry_mix) {

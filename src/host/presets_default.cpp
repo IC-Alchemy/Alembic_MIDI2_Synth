@@ -84,15 +84,20 @@ Patch monoLead(const MonoSpec& s) {
     }
     b.c("vib.out", (id + ".fm").c_str()).c((id + ".out").c_str(), mixIns[i]);
   }
-  b.m("echo", "fx.delay", {{"sync", 0.f}, {"ms", 330.f}, {"ratio", 1.5f}, {"fb", 0.2f}, {"mix", s.echoMix}})
-      .knob(0, "Cutoff", 0.5f, {{"flt.cutoff", 0.3f}})
+  if (s.pwmRate > 0.f || s.attack >= 0.025f)
+    b.m("echo", "fx.tape", {{"ms", 390.f}, {"wow", 0.19f}, {"fb", 0.23f}, {"mix", s.echoMix}});
+  else if (s.syncSweep == 0.f && s.drive < 3.5f)
+    b.m("echo", "fx.bbd", {{"ms", 265.f}, {"fb", 0.24f}, {"mix", s.echoMix}});
+  else
+    b.m("echo", "fx.delay", {{"sync", 0.f}, {"ms", 330.f}, {"ratio", 1.5f}, {"fb", 0.2f}, {"mix", s.echoMix}});
+  b.knob(0, "Cutoff", 0.5f, {{"flt.cutoff", 0.3f}})
       .knob(1, "Resonance", 0.5f, {{"flt.res", 0.25f}})
       .knob(2, "Drive", 0.5f, {{"flt.drive", 0.25f}})
       .out("voice", {"echo"}, -3.f);
   return b.done();
 }
 
-// The dry keys: what makes each one its own sound.
+// Keys keep their close-miked sound, with only a short reverb after the voice.
 enum class KeysKind { Brass, Stab, Felt, Tine, Chord, Clav, Organ, SyncKeys };
 
 struct KeysSpec {

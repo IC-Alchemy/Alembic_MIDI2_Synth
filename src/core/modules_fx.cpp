@@ -4,18 +4,18 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <utility>
 
 #include "core/modules_common.h"
 #include "core/patch.h"
-#include "rpdsp/DSPFunctions.h"
-#include "rpdsp/analysis.h"
-#include "rpdsp/bbd_delay.h"
-#include "rpdsp/dark_reverb.h"
-#include "rpdsp/dynamics.h"
-#include "rpdsp/effects.h"
-#include "rpdsp/parameter_smoother.h"
-#include "rpdsp/tape_delay.h"
-#include "rpdsp/transport.h"
+#include "rpdspx86/DSPFunctions.h"
+#include "rpdspx86/analysis.h"
+#include "rpdspx86/bbd_delay.h"
+#include "rpdspx86/dark_reverb.h"
+#include "rpdspx86/dynamics.h"
+#include "rpdspx86/effects.h"
+#include "rpdspx86/tape_delay.h"
+#include "rpdspx86/transport.h"
 
 namespace alembic::mods {
 namespace {
@@ -35,7 +35,7 @@ struct FxControl {
   int length = 1, pos = 0, total = 0;
   bool primed = false;
   void prepare(float sr, float milliseconds = 5.f) {
-    const float rate = sr > 1.f ? sr : rpdsp::kDefaultSampleRate;
+    const float rate = sr > 1.f ? sr : rpdspx86::kDefaultSampleRate;
     length = std::max(1, static_cast<int>((std::max(0.f, milliseconds) * 0.001f) * rate));
     reset();
   }
@@ -70,7 +70,7 @@ struct FxControl {
 // Contain a broken upstream signal before it can poison compressor/meter state.
 inline float finiteAudio(float x) { return std::isfinite(x) ? x : 0.f; }
 inline float blendClip(float x, float mix) {
-  return mix == 0.f ? x : (1.f - mix) * x + mix * rpdsp::softClip(x);
+  return mix == 0.f ? x : (1.f - mix) * x + mix * rpdspx86::softClip(x);
 }
 
 // --- io.note: what the voice lane is playing --------------------------------------
@@ -131,8 +131,8 @@ struct VoiceOut final : ModuleDsp {
     const float spread = l ? l->random * a.p[2] : 0.f;
     const float pan = std::clamp(a.p[1] + notePan + spread + blockInputMean(a, 1), -1.f, 1.f);
     const float level = a.p[0] * vol;
-    left.setTarget(level * rpdsp::equalPowerPanLeft(pan));
-    right.setTarget(level * rpdsp::equalPowerPanRight(pan));
+    left.setTarget(level * rpdspx86::equalPowerPanLeft(pan));
+    right.setTarget(level * rpdspx86::equalPowerPanRight(pan));
     const bool cv = a.connected[2];
     for (int n = 0; n < a.frames; ++n) {
       const float x = a.in[0][n] * (cv ? std::clamp(a.in[2][n], 0.f, 2.f) : 1.f);
@@ -173,7 +173,7 @@ struct Macros final : ModuleDsp {
 };
 
 struct StereoMeter {
-  rpdsp::RmsPeakMeter meterL, meterR;
+  rpdspx86::RmsPeakMeter meterL, meterR;
   int blocks = 0;
   std::atomic<float> rmsL{0}, rmsR{0}, peakL{0}, peakR{0};
   void process(float l, float r) {
@@ -218,7 +218,7 @@ struct OutputDsp final : ModuleDsp {
     clipMix.reset();
   }
   void process(ProcessArgs& a) override {
-    const float gain = a.p[0] <= -60.f || a.p[3] > 0.5f ? 0.f : rpdsp::dbToGain(a.p[0]);
+    const float gain = a.p[0] <= -60.f || a.p[3] > 0.5f ? 0.f : rpdspx86::dbToGain(a.p[0]);
     clipMix.setTarget(a.p[1] > 0.5f ? 1.f : 0.f);
     const float pan = std::clamp(a.p[2], -1.f, 1.f);
     rampL.setTarget(gain * std::min(1.f, 1.f - pan));
@@ -252,7 +252,7 @@ struct FinalOut final : ModuleDsp {
   // Fader, balance, mute and bypass transitions take 5 ms at any sample rate.
   std::array<FxControl, channels> rampL{}, rampR{};
   FxControl master, compMix, compMakeup, clipMix;
-  rpdsp::Compressor comp;
+  rpdspx86::Compressor comp;
   float compSet[4] = {1e9f, 0, 0, 0};  // last threshold/ratio/attack/release sent
 
   void prepare(float sr) override {
@@ -287,7 +287,7 @@ struct FinalOut final : ModuleDsp {
         continue;
       }
       const bool off = a.p[k] <= -60.f || a.p[2 * channels + k] > 0.5f;
-      const float gain = off ? 0.f : rpdsp::dbToGain(a.p[k]);
+      const float gain = off ? 0.f : rpdspx86::dbToGain(a.p[k]);
       const float pan = std::clamp(a.p[channels + k], -1.f, 1.f);
       const float targetL = gain * std::min(1.f, 1.f - pan);
       const float targetR = gain * std::min(1.f, 1.f + pan);
@@ -312,7 +312,7 @@ struct FinalOut final : ModuleDsp {
       r[n] = finiteAudio(r[n]);
     }
     compress(a, l, r);
-    master.setTarget(a.p[kVol] <= -60.f ? 0.f : rpdsp::dbToGain(a.p[kVol]));
+    master.setTarget(a.p[kVol] <= -60.f ? 0.f : rpdspx86::dbToGain(a.p[kVol]));
     clipMix.setTarget(a.p[kClip] > 0.5f ? 1.f : 0.f);
     for (int n = 0; n < a.frames; ++n) {
       const float gain = master.next();
@@ -339,7 +339,7 @@ struct FinalOut final : ModuleDsp {
     if (p[0] != compSet[0]) comp.setThresholdDb(compSet[0] = p[0]);
     if (p[1] != compSet[1]) comp.setRatio(compSet[1] = p[1]);
     if (p[2] != compSet[2] || p[3] != compSet[3]) comp.setAttackRelease(compSet[2] = p[2], compSet[3] = p[3]);
-    compMakeup.setTarget(rpdsp::dbToGain(p[4]));
+    compMakeup.setTarget(rpdspx86::dbToGain(p[4]));
     if (compMix.settledAt(1.f)) {
       comp.processStereo(l, r, size_t(a.frames));
       for (int n = 0; n < a.frames; ++n) {
@@ -373,10 +373,10 @@ struct FinalOut final : ModuleDsp {
 
 // --- io.analyzer: YIN + zero-crossing pitch, RMS/peak ----------------------------------
 struct Analyzer final : ModuleDsp {
-  rpdsp::YinPitchDetector<1024, 512> yin;
-  rpdsp::ZeroCrossingPitchDetector zc;
-  rpdsp::RmsPeakMeter meter;
-  rpdsp::OnePoleLowpass levelSmooth;
+  rpdspx86::YinPitchDetector<1024, 512> yin;
+  rpdspx86::ZeroCrossingPitchDetector zc;
+  rpdspx86::RmsPeakMeter meter;
+  rpdspx86::OnePoleLowpass levelSmooth;
   std::atomic<float> ro[5] = {};
   int blocks = 0;
   float heldVoct = 0;
@@ -421,44 +421,72 @@ struct Analyzer final : ModuleDsp {
 
 // --- fx.dark: DarkReverb ----------------------------------------------------------------
 struct DarkVerb final : ModuleDsp {
-  // Float storage on the desktop; 64k samples covers the tank at 96 kHz.
-  std::unique_ptr<rpdsp::DarkReverb<65536, rpdsp::DarkReverbStorage::Float>> rv =
-      std::make_unique<rpdsp::DarkReverb<65536, rpdsp::DarkReverbStorage::Float>>();
+  enum Param { kDecay, kDamp, kLowCut, kDiffusion, kModDepth, kModRate, kMix, kWidth,
+               kVoicing, kBassDecay, kTrebleDecay };
+  // This scale keeps the legacy Character ring timing at 48 kHz. The actual
+  // delay storage is sized for the host rate in prepare(), off the audio thread.
+  rpdspx86::DarkReverb<65536, rpdspx86::DarkReverbStorage::Float> rv;
+  static constexpr int kTankStep = 16;
+  std::array<FxControl, kMix> tank;
+  std::array<float, kMix> applied{};
+  int untilTankStep = 0;
   FxControl mix, width;
   void prepare(float sr) override {
-    rv->prepare(sr);
+    rv.prepare(sr);
+    for (auto& control : tank) control.prepare(rpdspx86::safeSampleRate(sr) / kTankStep, 30.f);
+    applied.fill(-1.f);
+    untilTankStep = 0;
     mix.prepare(sr);
     width.prepare(sr);
   }
   void reset() override {
-    rv->reset();
+    rv.reset();
+    for (auto& control : tank) control.reset();
+    applied.fill(-1.f);
+    untilTankStep = 0;
     mix.reset();
     width.reset();
   }
   void process(ProcessArgs& a) override {
-    rv->setDecaySeconds(a.p[0]);
-    rv->setDampingHz(a.p[1]);
-    rv->setLowCutHz(a.p[2]);
-    rv->setDiffusion(a.p[3]);
-    rv->setModDepth(a.p[4]);
-    rv->setModRateHz(a.p[5]);
-    mix.setTarget(a.p[6]);
-    width.setTarget(a.p[7]);
+    for (size_t i = 0; i < tank.size(); ++i) tank[i].setTarget(a.p[i]);
+    mix.setTarget(a.p[kMix]);
+    width.setTarget(a.p[kWidth]);
+    // The library crossfades warm voicings without clearing their tails.
+    rv.setVoicing(static_cast<rpdspx86::DarkReverbVoicing>(int(a.p[kVoicing])));
     const float* r = rightIn(a);
-    for (int n = 0; n < a.frames; ++n) {
-      const float left = a.in[0][n], right = r[n];
-      rv->setMix(mix.next());
-      rv->setWidth(width.next());
-      const auto y = rv->process(left, right);
-      a.out[0][n] = y[0];
-      a.out[1][n] = y[1];
+    for (int n = 0; n < a.frames;) {
+      if (untilTankStep == 0) {
+        // Keep nonlinear coefficient updates at a fixed cadence across spans.
+        const auto changed = [this](Param p) {
+          const float value = tank[p].next();
+          return std::exchange(applied[p], value) != value;
+        };
+        if (changed(kDecay)) rv.setDecaySeconds(applied[kDecay]);
+        if (changed(kDamp)) rv.setDampingHz(applied[kDamp]);
+        if (changed(kLowCut)) rv.setLowCutHz(applied[kLowCut]);
+        if (changed(kDiffusion)) rv.setDiffusion(applied[kDiffusion]);
+        if (changed(kModRate)) rv.setModRateHz(applied[kModRate]);
+        if (changed(kModDepth)) rv.setModDepth(applied[kModDepth]);
+        rv.setDecayRatios(a.p[kBassDecay], a.p[kTrebleDecay]);  // shelves smooth internally
+        untilTankStep = kTankStep;
+      }
+      const int count = std::min(a.frames - n, untilTankStep);
+      untilTankStep -= count;
+      for (const int end = n + count; n < end; ++n) {
+        const float left = finiteAudio(a.in[0][n]), right = finiteAudio(r[n]);
+        rv.setMix(mix.next());
+        rv.setWidth(width.next());
+        const auto y = rv.process(left, right);
+        a.out[0][n] = y[0];
+        a.out[1][n] = y[1];
+      }
     }
   }
 };
 
 // --- fx.room: StereoSchroederReverb -------------------------------------------------------
 struct Room final : ModuleDsp {
-  std::unique_ptr<rpdsp::StereoSchroederReverb> rv = std::make_unique<rpdsp::StereoSchroederReverb>();
+  std::unique_ptr<rpdspx86::StereoSchroederReverb> rv = std::make_unique<rpdspx86::StereoSchroederReverb>();
   FxControl size, mix, width, crossfeed;
   void prepare(float sr) override {
     rv->prepare(sr);
@@ -497,27 +525,27 @@ struct Room final : ModuleDsp {
 // Delay time: free in ms, or a tempo division.
 inline float delayMs(const ProcessArgs& a, int msIdx, int syncIdx, int divIdx) {
   if (a.p[syncIdx] > 0.5f && a.global && a.global->tempoBpm > 0) {
-    const int d = std::clamp(int(a.p[divIdx]), 0, int(rpdsp::transport::kDivisionCount) - 1);
-    const float beats = float(rpdsp::transport::kDivisionNumerator[d]) / float(rpdsp::transport::kDivisionDenominator[d]);
+    const int d = std::clamp(int(a.p[divIdx]), 0, int(rpdspx86::transport::kDivisionCount) - 1);
+    const float beats = float(rpdspx86::transport::kDivisionNumerator[d]) / float(rpdspx86::transport::kDivisionDenominator[d]);
     return beats * 60000.f / a.global->tempoBpm;
   }
   return a.p[msIdx];
 }
 std::vector<std::string> divisionLabels() {
   std::vector<std::string> v;
-  for (size_t i = 0; i < rpdsp::transport::kDivisionCount; ++i) v.push_back(rpdsp::transport::kDivisionNames[i]);
+  for (size_t i = 0; i < rpdspx86::transport::kDivisionCount; ++i) v.push_back(rpdspx86::transport::kDivisionNames[i]);
   return v;
 }
 
 // --- fx.delay: independent Delay<> lines with a right-time ratio -------------------------
 constexpr size_t kDelayCapacity = size_t(1) << 18;  // 2.7 s at 96 kHz
 struct StereoDelay final : ModuleDsp {
-  std::unique_ptr<rpdsp::Delay<kDelayCapacity>> l = std::make_unique<rpdsp::Delay<kDelayCapacity>>();
-  std::unique_ptr<rpdsp::Delay<kDelayCapacity>> r = std::make_unique<rpdsp::Delay<kDelayCapacity>>();
+  std::unique_ptr<rpdspx86::Delay<kDelayCapacity>> l = std::make_unique<rpdspx86::Delay<kDelayCapacity>>();
+  std::unique_ptr<rpdspx86::Delay<kDelayCapacity>> r = std::make_unique<rpdspx86::Delay<kDelayCapacity>>();
   FxControl timeL, timeR, feedback, mix;
   float sr = 48000;
   void prepare(float s) override {
-    sr = rpdsp::safeSampleRate(s);
+    sr = rpdspx86::safeSampleRate(s);
     l->prepare(sr);
     r->prepare(sr);
     timeL.prepare(sr, 30.f);
@@ -559,12 +587,12 @@ struct StereoDelay final : ModuleDsp {
 
 // --- fx.tape: TapeDelay ---------------------------------------------------------------------
 struct Tape final : ModuleDsp {
-  std::unique_ptr<rpdsp::TapeDelay<kDelayCapacity>> l = std::make_unique<rpdsp::TapeDelay<kDelayCapacity>>();
-  std::unique_ptr<rpdsp::TapeDelay<kDelayCapacity>> r = std::make_unique<rpdsp::TapeDelay<kDelayCapacity>>();
+  std::unique_ptr<rpdspx86::TapeDelay<kDelayCapacity>> l = std::make_unique<rpdspx86::TapeDelay<kDelayCapacity>>();
+  std::unique_ptr<rpdspx86::TapeDelay<kDelayCapacity>> r = std::make_unique<rpdspx86::TapeDelay<kDelayCapacity>>();
   FxControl timeL, timeR, wowL, wowR, feedback, mix;
   float sr = 48000;
   void prepare(float s) override {
-    sr = rpdsp::safeSampleRate(s);
+    sr = rpdspx86::safeSampleRate(s);
     l->prepare(sr);
     r->prepare(sr);
     timeL.prepare(sr, 30.f);
@@ -616,11 +644,11 @@ struct Tape final : ModuleDsp {
 // --- fx.bbd: BbdDelay --------------------------------------------------------------------------
 constexpr size_t kBbdStages = 4096;
 struct Bbd final : ModuleDsp {
-  rpdsp::BbdDelay<kBbdStages> l, r;
+  rpdspx86::BbdDelay<kBbdStages> l, r;
   FxControl clockL, clockR, feedback, mix;
   float sr = 48000;
   void prepare(float s) override {
-    sr = rpdsp::safeSampleRate(s);
+    sr = rpdspx86::safeSampleRate(s);
     l.prepare(sr);
     r.prepare(sr);
     clockL.prepare(sr, 30.f);
@@ -660,7 +688,7 @@ struct Bbd final : ModuleDsp {
 
 // --- fx.chorus: two Chorus<> lines at offset rates --------------------------------------------
 struct StereoChorus final : ModuleDsp {
-  rpdsp::Chorus<4096> l, r;
+  rpdspx86::Chorus<4096> l, r;
   FxControl rate, depth, base, mix;
   void prepare(float sr) override {
     l.prepare(sr);
@@ -726,8 +754,8 @@ struct Swarm final : ModuleDsp {
       const float left = a.in[0][n], right = in2[n];
       const float shade = std::clamp(color.next() + a.in[2][n], 0.f, 1.f);
       const float fb = regen.next(), wet = mix.next();
-      a.out[0][n] = left * (1.f - wet) + rpdsp::fx_swarm(left, shade, fb, sl) * wet;
-      a.out[1][n] = right * (1.f - wet) + rpdsp::fx_swarm(right, std::clamp(shade * 0.93f + 0.03f, 0.f, 1.f), fb, sr2) * wet;
+      a.out[0][n] = left * (1.f - wet) + rpdspx86::fx_swarm(left, shade, fb, sl) * wet;
+      a.out[1][n] = right * (1.f - wet) + rpdspx86::fx_swarm(right, std::clamp(shade * 0.93f + 0.03f, 0.f, 1.f), fb, sr2) * wet;
     }
   }
 };
@@ -737,8 +765,9 @@ constexpr int kDiffuseLen = 4096;
 struct Diffuse final : ModuleDsp {
   std::vector<float> bl = std::vector<float>(kDiffuseLen), br = std::vector<float>(kDiffuseLen);
   float sl[1] = {}, sr2[1] = {};
-  FxControl mix;
+  FxControl size, mix;
   void prepare(float sr) override {
+    size.prepare(sr, 30.f);
     mix.prepare(sr);
     reset();
   }
@@ -746,17 +775,19 @@ struct Diffuse final : ModuleDsp {
     std::fill(bl.begin(), bl.end(), 0.f);
     std::fill(br.begin(), br.end(), 0.f);
     sl[0] = sr2[0] = 0;
+    size.reset();
     mix.reset();
   }
   void process(ProcessArgs& a) override {
+    size.setTarget(a.p[0]);
     mix.setTarget(a.p[1]);
     const float* in2 = rightIn(a);
     for (int n = 0; n < a.frames; ++n) {
       const float left = a.in[0][n], right = in2[n];
-      const float wet = mix.next();
-      // Keep the recipe's additive wet gain; size still moves integer taps.
-      a.out[0][n] = rpdsp::fx_diffuse(left, bl.data(), kDiffuseLen, a.p[0], wet, sl);
-      a.out[1][n] = rpdsp::fx_diffuse(right, br.data(), kDiffuseLen, a.p[0] * 0.91f, wet, sr2);
+      const float room = size.next(), wet = mix.next();
+      // Keep the recipe's additive wet gain while gliding the fractional taps.
+      a.out[0][n] = rpdspx86::fx_diffuse(left, bl.data(), kDiffuseLen, room, wet, sl);
+      a.out[1][n] = rpdspx86::fx_diffuse(right, br.data(), kDiffuseLen, room * 0.91f, wet, sr2);
     }
   }
 };
@@ -785,15 +816,15 @@ struct Grain final : ModuleDsp {
     for (int n = 0; n < a.frames; ++n) {
       const float left = a.in[0][n], right = in2[n];
       const float wet = mix.next();
-      a.out[0][n] = left * (1.f - wet) + rpdsp::gran_cloud(left, bl.data(), kGrainLen, spread, &rl, sl) * wet;
-      a.out[1][n] = right * (1.f - wet) + rpdsp::gran_cloud(right, br.data(), kGrainLen, spread, &rr, sr2) * wet;
+      a.out[0][n] = left * (1.f - wet) + rpdspx86::gran_cloud(left, bl.data(), kGrainLen, spread, &rl, sl) * wet;
+      a.out[1][n] = right * (1.f - wet) + rpdspx86::gran_cloud(right, br.data(), kGrainLen, spread, &rr, sr2) * wet;
     }
   }
 };
 
 // --- dyn.comp: Compressor (linked stereo) -------------------------------------------------
 struct Comp final : ModuleDsp {
-  rpdsp::Compressor c;
+  rpdspx86::Compressor c;
   FxControl makeup;
   void prepare(float sr) override {
     makeup.prepare(sr);
@@ -810,7 +841,7 @@ struct Comp final : ModuleDsp {
     c.setRatio(a.p[1]);
     c.setKneeWidthDb(a.p[2]);
     c.setAttackRelease(a.p[3], a.p[4]);
-    makeup.setTarget(rpdsp::dbToGain(a.p[5]));
+    makeup.setTarget(rpdspx86::dbToGain(a.p[5]));
     const float* in2 = rightIn(a);
     for (int n = 0; n < a.frames; ++n) {
       float left = finiteAudio(a.in[0][n]), right = finiteAudio(in2[n]);
@@ -824,14 +855,14 @@ struct Comp final : ModuleDsp {
 
 // --- dyn.fbcomp: comp_feedback --------------------------------------------------------------
 struct FbComp final : ModuleDsp {
-  rpdsp::FeedbackCompressorCoefficients coeff{};
+  rpdspx86::FeedbackCompressorCoefficients coeff{};
   float sl[2] = {}, sr2[2] = {};
   FxControl makeup, threshold, amount;
   void prepare(float sr) override {
     makeup.prepare(sr);
     threshold.prepare(sr);
     amount.prepare(sr);
-    coeff = rpdsp::make_comp_feedback_coefficients(sr);
+    coeff = rpdspx86::make_comp_feedback_coefficients(sr);
     reset();
   }
   void reset() override {
@@ -841,15 +872,15 @@ struct FbComp final : ModuleDsp {
     amount.reset();
   }
   void process(ProcessArgs& a) override {
-    makeup.setTarget(rpdsp::dbToGain(a.p[2]));
+    makeup.setTarget(rpdspx86::dbToGain(a.p[2]));
     threshold.setTarget(a.p[0]);
     amount.setTarget(a.p[1]);
     const float* in2 = rightIn(a);
     for (int n = 0; n < a.frames; ++n) {
       const float left = finiteAudio(a.in[0][n]), right = finiteAudio(in2[n]);
       const float gain = makeup.next(), thresh = threshold.next(), ratio = amount.next();
-      a.out[0][n] = rpdsp::comp_feedback(left, thresh, ratio, coeff, sl) * gain;
-      a.out[1][n] = rpdsp::comp_feedback(right, thresh, ratio, coeff, sr2) * gain;
+      a.out[0][n] = rpdspx86::comp_feedback(left, thresh, ratio, coeff, sl) * gain;
+      a.out[1][n] = rpdspx86::comp_feedback(right, thresh, ratio, coeff, sr2) * gain;
     }
   }
 };
@@ -967,12 +998,16 @@ void registerEffects(std::vector<ModuleDef>& r) {
     r.push_back(d);
   }
   {
-    r.push_back(def<DarkVerb>("fx.dark", "Dark Reverb", FX, "DarkReverb",
-                              "Long, dark, modulated tank.", Rate::Global, stereoIn(), stereoOut(),
+    r.push_back(def<DarkVerb>("fx.dark", "Dark Reverb", FX, "DarkReverb (Character, FDN 8, FDN 12)",
+                              "Long, dark stereo reverb with three voicings and separate bass and treble decay trims.",
+                              Rate::Global, stereoIn(), stereoOut(),
                               {P("decay", "Decay", 0.3f, 60, 4, Curve::Exp, "s"), P("damp", "Damping", 200, 16000, 3500, Curve::Exp, "Hz"),
                                P("lowcut", "Low cut", 10, 1000, 80, Curve::Exp, "Hz"), P("diff", "Diffusion", 0, 1, 0.7f),
                                P("mdepth", "Mod depth", 0, 1, 0.5f), P("mrate", "Mod rate", 0.01f, 5, 0.5f, Curve::Exp, "Hz"),
-                               P("mix", "Mix", 0, 1, 0.3f), P("width", "Width", 0, 2, 1)}));
+                               P("mix", "Mix", 0, 1, 0.3f), P("width", "Width", 0, 2, 1),
+                               PE("voicing", "Voicing", {"Character", "FDN 8", "FDN 12"}),
+                               P("bassdecay", "Bass decay", 0.1f, 1, 1, Curve::Linear, "x"),
+                               P("trebledecay", "Treble decay", 0.1f, 1, 1, Curve::Linear, "x")}));
   }
   r.push_back(def<Room>("fx.room", "Room", FX, "StereoSchroederReverb (SchroederReverb, CombFilter, AllpassFilter)",
                         "Classic Schroeder room.", Rate::Global, stereoIn(), stereoOut(),

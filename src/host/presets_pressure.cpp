@@ -35,7 +35,7 @@ void addPressurePresets(std::vector<Patch>& v) {
   // A glass fundamental gives way to bands of inharmonic light.
   auto opal = pressurePad("Opal Strata", "tones.out", 0.24f, 1.15f, 0.50f, 0.48f);
   opal.m("prism", "osc.prism", {{"focus", 0.08f}, {"spread", 0.42f}})
-      .m("glass", "osc.dsf", {{"oct", 1.f}, {"ratio", 1.47f}, {"bright", 0.23f}})
+      .m("glass", "osc.dsf", {{"oct", 1.f}, {"ratio", 1.47f}, {"bright", 0.23f}, {"spectrum", 1.f}})
       .m("tones", "util.mix", {{"a", 0.72f}, {"b", 0.14f}})
       .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 335.f}, {"ratio", 1.68f}, {"fb", 0.31f}, {"mix", 0.26f}})
       .m("verb", "fx.dark", {{"decay", 8.5f}, {"damp", 7000.f}, {"lowcut", 155.f}, {"mix", 0.44f}, {"width", 1.32f}})
@@ -56,6 +56,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .m("choir", "util.mix", {{"a", 0.62f}, {"b", 0.39f}, {"c", 0.22f}})
       .m("air", "filt.moog", {{"cutoff", 3312.5f}, {"track", 0.25f}, {"res", 0.224f}, {"drive", 1.27f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.195f}})
       .m("delay", "fx.tape", {{"ms", 516.f}, {"wow", 0.37f}, {"fb", 0.38f}, {"mix", 0.19f}})
+      .m("early", "fx.diffuse", {{"size", 0.45f}, {"mix", 0.15f}})
       .m("verb", "fx.dark", {{"decay", 10.f}, {"damp", 4250.f}, {"lowcut", 170.f}, {"mix", 0.46f}})
       .c("pressure.out", "alto.fcv")
       .c("soprano.out", "choir.b")
@@ -65,7 +66,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .r("pressure.out", "soprano.formant", -0.16f)
       .knob(0, "Upper Voices", 0.5f, {{"choir.b", 0.22f}})
       .knob(1, "Tape Wear", 0.5f, {{"delay.wow", 0.55f}})
-      .out("voice", {"delay", "verb"}, -7.f);
+      .out("voice", {"delay", "early", "verb"}, -7.f);
   pressureEcho(choir, 0.40f, 0.33f);
   v.push_back(choir.done());
 
@@ -102,7 +103,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .m("pitch", "osc.basic")
       .m("metal", "util.mix", {{"a", 0.78f}, {"b", 0.34f}})
       .m("verb", "fx.dark", {{"decay", 7.6f}, {"damp", 5100.f}, {"lowcut", 190.f}, {"mix", 0.43f}})
-      .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 444.f}, {"ratio", 1.45f}, {"fb", 0.26f}, {"mix", 0.19f}})
+      .m("delay", "fx.bbd", {{"ms", 444.f}, {"fb", 0.26f}, {"mix", 0.19f}})
       .c("rain.out", "rainLevel.in")
       .c("rainLevel.out", "braid.in")
       .c("braid.out", "metal.a")
@@ -112,7 +113,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .knob(0, "Copper", 0.5f, {{"metal.a", 0.44f}})
       .knob(1, "Resonant Space", 0.5f, {{"verb.mix", 0.40f}})
       .out("voice", {"verb", "delay"}, -6.f);
-  pressureEcho(copper, 0.28f, 0.30f);
+  pressureEcho(copper, 0.28f, 0.40f);
   v.push_back(copper.done());
 
   // Through-zero FM adds cold sidebands against a fixed octave.
@@ -187,7 +188,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .m("tide", "util.mix", {{"a", 0.65f}, {"b", 0.33f}, {"c", 0.21f}})
       .m("lowpass", "filt.moog", {{"cutoff", 1025}, {"cvAmt", 1.3f}, {"track", 0.6f}, {"res", 0.296f}, {"drive", 1.43f}, {"comp", 0.5f}, {"quality", kMoogQuality}, {"level", 1.304f}})
       .m("swarm", "fx.swarm", {{"color", 0.36f}, {"regen", 0.69f}, {"mix", 0.32f}})
-      .m("delay", "fx.delay", {{"sync", 0.f}, {"ms", 675.f}, {"ratio", 1.32f}, {"fb", 0.47f}, {"mix", 0.35f}})
+      .m("delay", "fx.tape", {{"ms", 675.f}, {"wow", 0.34f}, {"fb", 0.47f}, {"mix", 0.35f}})
       .m("verb", "fx.dark", {{"decay", 11.f}, {"damp", 3300.f}, {"lowcut", 105.f}, {"mix", 0.48f}, {"width", 1.28f}})
       .c("moon.out", "ring.in")
       .c("fifth.out", "ring.carrier")

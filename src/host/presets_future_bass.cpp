@@ -1,11 +1,11 @@
 #include "host/preset_builder.h"
 
-#include "rpdsp/transport.h"
+#include "rpdspx86/transport.h"
 
 namespace alembic::presetdetail {
 namespace {
 
-using rpdsp::transport::Division;
+using rpdspx86::transport::Division;
 
 constexpr float kSine = 0.f;
 constexpr float kTriangle = 1.f;

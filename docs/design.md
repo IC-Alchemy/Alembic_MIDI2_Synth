@@ -21,7 +21,7 @@ and turns the other way on what sits above it:
 | MIDI2Sound | Alembic |
 |---|---|
 | One voice architecture, chosen at compile time | A patch graph, edited live; 68 module types |
-| A handful of rpDSPx86 classes | 31 of rpDSPx86's 35 headers, every algorithm in a module |
+| A handful of rpDSPx86 classes | Oscillators, filters, modulation, effects and physical models exposed as patchable modules |
 | Parameters are fields in a store | Parameters belong to module instances; any output can modulate any parameter |
 | MIDI-CI initiator for testing other gear | MIDI-CI responder that exposes the instrument: profiles, patch, catalogue and parameters over Property Exchange |
 | Panels per feature | One canvas plus an inspector |
@@ -111,9 +111,9 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
   atomics: each output's mean and peak for the *focus* voice (a gated lane,
   newest first), and each modulated parameter's current normalised value.
   The knobs' rings and the scopes read these.
-- 32 macro knobs drive parameters through `rpdsp::KnobBank<4, 8>`: four pages
+- 32 macro knobs drive parameters through `rpdspx86::KnobBank<4, 8>`: four pages
   of eight, with pickup so a hardware knob doesn't jump a value.
-- MIDI clock (with the Clock profile on) drives `rpdsp::transport`, which
+- MIDI clock (with the Clock profile on) drives `rpdspx86::transport`, which
   sequencers and clock dividers read; otherwise an internal tempo runs.
 
 ## Step sequencer and arpeggiator

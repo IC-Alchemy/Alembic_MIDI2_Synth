@@ -24,9 +24,11 @@ Windows builds will be on the [Releases](https://github.com/IC-Alchemy/Alembic_M
 
 ## Build
 
-Alembic uses [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86), our Windows x64 build of [rpDSP](https://github.com/IC-Alchemy/rpdsp), as a pinned submodule. The folder (`external/rpdsp`), CMake target, namespace and include paths keep the shorter `rpdsp` name.
+Alembic uses [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86), our Windows x64 build of [rpDSP](https://github.com/IC-Alchemy/rpdsp), as a pinned submodule at `external/rpDSPx86`. It exports the CMake target `rpdspx86::rpdspx86`, uses the `rpdspx86` C++ namespace, and provides headers under `rpdspx86/`.
 
     git clone --recurse-submodules https://github.com/IC-Alchemy/Alembic_MIDI2_Synth.git
+
+For an existing checkout, run `git submodule update --init external/rpDSPx86`. To use a different rpDSPx86 checkout, set `-DALEMBIC_RPDSP_DIR=/path/to/rpDSPx86` or pass `--rpdsp /path/to/rpDSPx86` to `scripts/build-linux.sh`.
 
 **Windows, Visual Studio 2022:**
 
@@ -36,11 +38,12 @@ Alembic uses [rpDSPx86](https://github.com/IC-Alchemy/rpDSPx86), our Windows x64
 
 With the Windows MIDI Services SDK Runtime installed you get native UMP. Without it you get a WinMM-only build. Set `ALEMBIC_MIDI2_SDK_DIR` if the runtime is somewhere other than the default.
 
-**CPU tuning.** rpDSPx86's `RPDSP_CPU` profile applies to the whole build, and Configure prints the profile it chose (`Alembic: rpDSPx86 CPU profile ...`).
+**CPU tuning.** rpDSPx86's `RPDSPX86_CPU` profile applies to Alembic's core, app, renderer and tests. CMake prints the selected profile (`Alembic: rpDSPx86 CPU profile ...`).
 
 - The build scripts default to `portable`, so their binaries run on any x86-64 CPU.
 - `scripts\build-alembic.ps1 -Zen3` (clang-cl) and `scripts/build-linux.sh --znver3` (Clang or GCC) tune for AMD Zen 3; those binaries may not start on other CPUs.
-- A plain `cmake` build defaults to `avx2` when the build machine has AVX2 and FMA, and cross builds stay `portable`. Add `-DRPDSP_CPU=portable` for a binary you'll give to other people.
+- A fresh native `cmake` build defaults to `avx2` with a supported x86-64 compiler and host AVX2 and FMA. Cross builds default to `portable`. Use `-DRPDSPX86_CPU=portable` for binaries you plan to distribute.
+- Older Alembic builds used `RPDSP_CPU`. CMake accepts it for migration only when `RPDSPX86_CPU` is not already set; update any build commands to use the new name.
 
 **Cross-compile from Linux (MinGW-w64):**
 
@@ -77,15 +80,18 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Sequencer** gives each part Pico2Seq's polymetric step sequencer. Gate, Note, Velocity, Octave, Filter and Mod A-D are lanes, and each loops on its own length, start and divide: give the Filter lane 7 steps against a 16-step melody and the tone shifts on every pass. Notes are scale degrees of the intonation's scale. **Keys** decides what the part's keys do: Play them as usual, Transpose the sequence, or Trigger it from its first step while a key is held. **Arpeggiator** mode takes the keys instead and plays them Up, Down, Converge, Thumb Up and the other Pico2Seq patterns across 1-4 octaves, on a Euclidean rhythm with accent, chance and ratchets; the Velocity, Octave, Filter and Mod lanes keep stepping under it. The Filter lane and Mod A-D reach the sound through the Step Lanes module: **Route Filter lane to filters** wires the filter, and Mod A-D show up under Sources on the Play page. Try presets 55 to 57.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
-The default list holds 87 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. Most presets rotate through Mixolydian, Dorian and Lydian Dominant. Moog Baroque uses the chromatic scale.
+The default list holds 103 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. Most presets rotate through Mixolydian, Dorian and Lydian Dominant. Moog Baroque uses the chromatic scale.
 
 - **001 to 024, Dual** — Channel 1 plays a pressure pad with reverb and echo. Channel 2 plays a velocity-sensitive lead through a Moog ladder. Programs 001–004 use one oscillator, 005–008 add a second, and 009–012 use three. Programs 013–016 add pulse-width modulation, 017–020 add fixed hard sync, and 021–024 add stereo echo. Oscillator pitch stays fixed relative to the played note. Aftertouch opens the lead filter. The upper half uses Two-stage velocity and the Hard curve. Firmware without per-side settings gets only the members it lists.
 - **025 to 032, Mono Leads:** classic monophonic leads, three band-limited oscillators into the Moog ladder, with glide.
-- **033 to 040, Keys & Poly:** dry, playable keyboard and poly-synth sounds.
+- **033 to 040, Keys & Poly:** close keyboard and poly-synth sounds with short reverb.
 - **041 to 054, Pressure Pads and Pads:** start with a light chord and lean into one pad at a time.
 - **055 to 057, Sequencer:** patches that start with the part's step sequencer or arpeggiator running.
-- **058 to 065, Bare Bones** — Eight dry pad/lead splits. Both sides start with a single sine. Later programs introduce triangles, pulses and saws, then octave layers, a Moog ladder and filter sweeps.
-- **066 to 087, Moog Baroque** — Dry Wendy Carlos-inspired voices for electronic orchestration, including woodwinds, brass, strings, plucked keys, pipe stops, choir and pitched percussion.
+- **058 to 065, Bare Bones** — Eight simple pad/lead splits. Both sides start with a single sine. Later programs introduce triangles, pulses and saws, then octave layers, a Moog ladder and filter sweeps.
+- **066 to 087, Moog Baroque** — Wendy Carlos-inspired voices for electronic orchestration, including woodwinds, brass, strings, plucked keys, pipe stops, choir and pitched percussion.
+- **088 to 103, DSP Recipes:** 16 new patches built around band-limited oscillators, lower DSF sidebands, formant shifts and less-used rpDSPx86 recipes.
+
+Factory presets use Dark Reverb's eight-line FDN voicing and an ADSR with a routed **Slope** control. Positive slope moves faster near the start of each segment; negative slope moves faster near the end. Time settings stay independent of slope. Echoes vary between clean stereo, tape and bucket-brigade delay.
 
 The older factory presets are archived, not deleted. **Show archived** on the Presets page lists them after the default ones, and the setting is saved.
 
@@ -98,7 +104,7 @@ The older factory presets are archived, not deleted. **Show archived** on the Pr
 
 Source layout: engine, patch compiler and modules in `src/core`, MIDI-CI in `src/ci`, instrument and presets in `src/host`, the Windows app in `src/win`, the renderer in `src/cli`. Everything except `src/win` builds on Linux.
 
-31 of rpDSPx86's 35 headers are in use. The other four drive Pico hardware.
+Run `alembic-render --modules` for the current module inventory and the rpDSPx86 algorithms each module wraps.
 
 ## Credits
 
