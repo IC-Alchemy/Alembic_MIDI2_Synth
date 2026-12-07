@@ -22,7 +22,7 @@ option(ALEMBIC_WMS "Use Windows MIDI Services when its SDK is installed (MSVC on
 set(ALEMBIC_SANITIZE "" CACHE STRING "GCC/Clang sanitizers for the tests, e.g. address,undefined or thread")
 set(ALEMBIC_MIDI2SOUND_DIR "" CACHE PATH "A MIDI2Sound checkout: builds the MIDI-CI interop test against its initiator")
 set(ALEMBIC_LAUNCHPAD_DIR "" CACHE PATH "A launchpad-pro-MIDI2 checkout: builds the Initiator interop test against its firmware's MIDI-CI code")
-set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpdsp" CACHE PATH "rpDSPx86 checkout (git submodule)")
+set(ALEMBIC_RPDSP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/rpDSPx86" CACHE PATH "rpDSPx86 checkout (git submodule)")
 
 if(NOT EXISTS "${ALEMBIC_RPDSP_DIR}/src/rpdsp/knob_bank.h")
   message(FATAL_ERROR "rpDSPx86 not found in ${ALEMBIC_RPDSP_DIR}. Run: git submodule update --init")
@@ -83,7 +83,7 @@ int main() {
       set(RPDSP_CPU avx2 CACHE STRING "CPU target for rpDSPx86 consumers")
     endif()
   endif()
-  add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdsp")
+  add_subdirectory("${ALEMBIC_RPDSP_DIR}" "${CMAKE_BINARY_DIR}/rpdspX86")
   message(STATUS "Alembic: rpDSPx86 CPU profile ${RPDSP_CPU}")
 else()
   # An rpDSP checkout without a CMakeLists (upstream rpDSP): headers only.
