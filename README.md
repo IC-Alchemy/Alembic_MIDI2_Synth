@@ -10,6 +10,21 @@ A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSPx86](ht
 - 29 tunings from Pico2Seq, kept in sync with a Launchpad Pro running our [MIDI 2.0 firmware](https://github.com/IC-Alchemy/launchpad-pro-MIDI2).
 - No hidden routing. MIDI only reaches a voice through a cable you can see. New modules arrive with pitch, gate and velocity already patched.
 
+## Screenshots
+
+![The Play page with the Northern Arc preset](docs/screenshots/play.png)
+
+**Play** (F2): modulation sources on the left, the sound and effect modules in the middle, and the output mixer on the right.
+
+| | |
+|---|---|
+| ![The Sequencer page running Polymeter Acid](docs/screenshots/sequencer.png) | ![The Patch page with the Copper Ladder preset](docs/screenshots/patch.png) |
+| **Sequencer** (F4): Polymeter Acid, with each lane looping on its own length. | **Patch** (F9): Copper Ladder's modules and cables. |
+| ![The Presets page](docs/screenshots/presets.png) | ![The Intonation page](docs/screenshots/intonation.png) |
+| **Presets** (F11): the grouped catalog, a preview of the sound and each part's MIDI routing. | **Intonation** (F6): tunings, tonic, A4 reference and scales. |
+| ![The Monitor page with a chord held](docs/screenshots/monitor.png) | |
+| **Monitor** (F3): decoded MIDI 2.0 packets, live voices and the output scope. | |
+
 ## Status
 
 Alembic has been extensively tested on Windows with physical MIDI hardware. The GUI, WASAPI audio, native Windows MIDI Services, and the full MIDI 2.0 feature set are working, including per-note expression and MIDI-CI.
