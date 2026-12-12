@@ -456,15 +456,6 @@ void addBareBonesPresets(std::vector<Patch>& v) {
     bool linearOutput = false;
   } specs[] = {
       {"Bare 01 Sine", {{sine(0.42f)}}, {{sine(0.54f)}}, -18.2f, -7.3f, true},
-      {"Bare 02 Triangle", {{triangle(0.44f)}}, {{triangle(0.56f)}}, -15.f, -4.0f},
-      {"Bare 03 Square", {{triangle(0.44f)}}, {{pulse(0.43f, 0.5f)}}, -15.f, -7.1f},
-      {"Bare 04 Saw and Pulse", {{pulse(0.34f, 0.34f)}}, {{saw(0.55f)}}, -16.f, -4.7f},
-      {"Bare 05 Octaves", {{triangle(0.64f), sine(0.23f, -1.f)}},
-       {{pulse(0.61f, 0.45f), triangle(0.2f, 1.f)}}, -14.f, -4.5f},
-      {"Bare 06 Ladder", {{saw(0.59f), triangle(0.25f, -1.f)}, 740.f},
-       {{saw(0.61f), pulse(0.23f, 0.38f, 1.f)}, 1450.f}, -11.8f, -2.7f},
-      {"Bare 07 Filter Sweep", {{pulse(0.55f, 0.46f), triangle(0.28f, 1.f)}, 600.f, 1.2f},
-       {{saw(0.6f), pulse(0.23f, 0.31f, -1.f)}, 850.f, 2.6f}, -15.f, -2.6f},
       {"Bare 08 Three VCOs", {{saw(0.48f), pulse(0.23f, 0.39f, 1.f), sine(0.24f, -1.f)}, 650.f, 1.5f},
        {{saw(0.48f), pulse(0.25f, 0.27f), triangle(0.25f, -1.f)}, 1020.f, 2.9f}, -10.4f, -0.3f},
   };
