@@ -439,10 +439,13 @@ std::vector<Patch> factoryPatches(FactorySet set) {
     presetdetail::addDualPresets(defaults);
     presetdetail::addMonoLeadPresets(defaults);
     presetdetail::addKeysPresets(defaults);
-    // The pads: the pressure pads first, then the rest in their old order.
+    // The pads: just the essentials in the default list, the pressure pads
+    // first, then the rest in their old order. The others are archived below.
     for (const char* category : {"Pressure Pads", "Pads"})
       for (const auto& p : original)
-        if (p.category == category) defaults.push_back(p);
+        if (p.category == category &&
+            (p.name == "Opal Strata" || p.name == "Hyper Stack" || p.name == "Prism Pad"))
+          defaults.push_back(p);
     // Append new banks so existing default MIDI program numbers stay put.
     presetdetail::addSequencerPresets(defaults);
     presetdetail::addBareBonesPresets(defaults);
@@ -451,7 +454,9 @@ std::vector<Patch> factoryPatches(FactorySet set) {
   }
   if (set != FactorySet::Default)
     for (auto& p : original)
-      if (!presetdetail::isPadCategory(p.category)) archived.push_back(std::move(p));
+      if (!presetdetail::isPadCategory(p.category) ||
+          (p.name != "Opal Strata" && p.name != "Hyper Stack" && p.name != "Prism Pad"))
+        archived.push_back(std::move(p));
   if (set == FactorySet::Archived) return archived;
   for (auto& p : archived) defaults.push_back(std::move(p));
   return defaults;

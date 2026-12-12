@@ -209,27 +209,12 @@ void addMonoLeadPresets(std::vector<Patch>& v) {
       {"Copper Ladder",
        {{O::Saw, 0, 0, -7}, {O::Saw, 0, 0, 7}, {O::Saw, -1, 0, 0}},
        650, 0.35f, 2.f, 3.5f, 0.35f, 0.3f, 0.003f, 0.25f, 0.05f},
-      {"Hollow Reed",
-       {{O::Pulse, 0, 0, -4, 0.32f}, {O::Pulse, 0, 0, 4, 0.5f}, {O::Pulse, -1, 0, 0, 0.4f}},
-       900, 0.25f, 1.5f, 2.5f, 0.5f, 0.45f, 0.03f, 0.3f, 0.06f},
-      {"Fifth Column",
-       {{O::Saw, 0, 0, -3}, {O::Saw, 0, 7, 3}, {O::Saw, -1, 0, 0, 0.5f, 0.28f}},
-       800, 0.3f, 2.f, 3.f, 0.4f, 0.35f, 0.003f, 0.25f, 0.04f},
-      {"Whistle Ladder",
-       {{O::Saw, 0, 0, 0}, {O::Pulse, 0, 0, 5, 0.25f}, {O::Saw, 1, 0, -5, 0.5f, 0.2f}},
-       1100, 0.85f, 1.4f, 2.5f, 0.5f, 0.4f, 0.01f, 0.3f, 0.07f},
       {"Sync Shriek",
        {{O::Sync, 0, 0, 0, 12.f, 0.45f}, {O::Saw, 0, 0, 6}, {O::Pulse, -1, 0, 0, 0.5f, 0.25f}},
        1600, 0.3f, 2.2f, 2.f, 0.6f, 0.3f, 0.003f, 0.25f, 0.04f, 0.f, 0.01f},
       {"PWM Singer",
        {{O::Pulse, 0, 0, -5, 0.4f}, {O::Pulse, 0, 0, 5, 0.6f}, {O::Saw, -1, 0, 0, 0.5f, 0.22f}},
        950, 0.3f, 1.6f, 2.5f, 0.6f, 0.5f, 0.04f, 0.35f, 0.07f, 0.7f},
-      {"Overdrive Solo",
-       {{O::Saw, 0, 0, -9}, {O::Saw, 0, 0, 9}, {O::Pulse, -1, 0, 0, 0.35f}},
-       700, 0.5f, 5.f, 3.f, 0.4f, 0.4f, 0.003f, 0.2f, 0.04f},
-      {"Velvet Solo",
-       {{O::Saw, 0, 0, -3}, {O::Pulse, 0, 0, 3, 0.45f}, {O::Saw, -1, 0, 7, 0.5f, 0.3f}},
-       600, 0.2f, 1.3f, 2.5f, 0.8f, 0.5f, 0.05f, 0.5f, 0.09f},
   };
   for (const auto& s : specs) v.push_back(monoLead(s));
 }
@@ -239,14 +224,9 @@ void addKeysPresets(std::vector<Patch>& v) {
   // name, kind, cutoff, res, filter env octaves, filter decay, filter sustain,
   // attack, decay, sustain, release, velocity -> filter env, velocity -> level
   const KeysSpec specs[] = {
-      {"Poly Brass Bloom", K::Brass, 550, 0.2f, 3.5f, 0.6f, 0.45f, 0.035f, 0.6f, 0.8f, 0.3f, 0.7f, 0.4f},
-      {"Poly Stab", K::Stab, 700, 0.25f, 4.f, 0.2f, 0.f, 0.002f, 0.45f, 0.25f, 0.2f, 0.8f, 0.5f, 0.25f},
       {"Felt Keys", K::Felt, 700, 0.1f, 2.5f, 0.9f, 0.1f, 0.002f, 1.6f, 0.f, 0.35f, 0.8f, 0.7f},
       {"Struck Tines", K::Tine, 4000, 0.05f, 1.f, 1.f, 0.4f, 0.001f, 2.5f, 0.f, 0.45f, 0.5f, 0.7f},
-      {"Chord Saws", K::Chord, 1400, 0.2f, 2.f, 0.8f, 0.5f, 0.005f, 0.9f, 0.6f, 0.3f, 0.5f, 0.4f},
-      {"Pluck Clav", K::Clav, 900, 0.3f, 4.f, 0.12f, 0.f, 0.001f, 0.35f, 0.f, 0.12f, 0.8f, 0.6f},
       {"Three Drawbars", K::Organ, 6000, 0.f, 0.f, 0.1f, 1.f, 0.003f, 0.1f, 1.f, 0.06f, 0.f, 0.f, 0.35f},
-      {"Sync Keys", K::SyncKeys, 1800, 0.2f, 2.f, 0.5f, 0.3f, 0.002f, 0.7f, 0.5f, 0.3f, 0.6f, 0.4f},
   };
   for (const auto& s : specs) v.push_back(keys(s));
 }

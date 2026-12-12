@@ -25,7 +25,7 @@ constexpr const char* kFutureBass = "Future Bass";
 constexpr const char* kDual = "Dual";
 constexpr const char* kBareBones = "Bare Bones";
 constexpr const char* kBaroque = "Moog Baroque";
-constexpr int kDefaultPresetCount = 87;
+constexpr int kDefaultPresetCount = 42;
 
 Patch mergePresets(std::initializer_list<const char*> names) {
   const auto presets = factoryPatches(FactorySet::All);
@@ -567,7 +567,7 @@ TEST(default_list_keeps_existing_programs_and_appends_new_banks) {
   CHECK(defaults.size() == kDefaultPresetCount);
   CHECK(all.size() == defaults.size() + archived.size());
   const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer", kBareBones, kBaroque};
-  const int counts[] = {24, 8, 8, 8, 6, 3, 8, 22};
+  const int counts[] = {24, 3, 3, 1, 2, 3, 2, 4};
   size_t i = 0;
   for (size_t group = 0; group < std::size(order); ++group)
     for (int n = 0; n < counts[group]; ++n, ++i)
@@ -576,11 +576,14 @@ TEST(default_list_keeps_existing_programs_and_appends_new_banks) {
   // The archive still holds every other original preset.
   std::set<std::string> names;
   for (const auto& p : all) CHECK_MSG(names.insert(p.name).second, "duplicate %s", p.name.c_str());
-  for (const char* name : {"First Light", "Plucked Garden", "FM Bells", "Antimatter Jaw", "Ladder Squelch"})
+  for (const char* name : {"First Light", "Plucked Garden", "FM Bells", "Antimatter Jaw", "Ladder Squelch",
+                           "Tape Memory", "Copper Rain"})
     CHECK_MSG(std::any_of(archived.begin(), archived.end(), [&](const Patch& p) { return p.name == name; }),
               "%s not archived", name);
   for (const auto& p : archived) {
-    CHECK(std::none_of(std::begin(order), std::end(order), [&](const char* category) { return p.category == category; }));
+    // The pruned pads are archived too; no other archived preset uses a default bank's category.
+    if (p.category != kPressurePads && p.category != "Pads")
+      CHECK(std::none_of(std::begin(order), std::end(order), [&](const char* category) { return p.category == category; }));
     CHECK(p.keyScale < 0 && !p.launchpad.isObject());
   }
 }
@@ -636,7 +639,7 @@ TEST(mono_leads_are_three_band_limited_oscillators_into_the_moog) {
     CHECK_MSG(oscillators == 3 && ladders == 1, "%s: %d oscillators, %d ladders", p.name.c_str(), oscillators,
               ladders);
   }
-  CHECK(leads == 8);
+  CHECK(leads == 3);
 }
 
 TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
@@ -648,7 +651,7 @@ TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
     for (const auto& m : p.modules)
       CHECK_MSG(m.type.rfind("fx.", 0) != 0, "%s: %s is not dry", p.name.c_str(), m.type.c_str());
   }
-  CHECK(keys == 8);
+  CHECK(keys == 3);
 }
 
 TEST(preset_bank_shows_and_hides_the_archive) {
@@ -657,7 +660,7 @@ TEST(preset_bank_shows_and_hides_the_archive) {
   CHECK(bank.find("First Light") < 0);
   bank.setShowArchived(true);
   const int first = bank.find("First Light");
-  CHECK(first >= 57 && bank.at(first).archived && bank.at(first).factory);
+  CHECK(first >= 42 && bank.at(first).archived && bank.at(first).factory);
   CHECK(bank.find("Northern Arc") == 0);
   bank.setShowArchived(false);
   CHECK(bank.size() == kDefaultPresetCount && bank.find("First Light") < 0);
@@ -670,7 +673,7 @@ TEST(sequencer_presets_come_last_and_start_their_part_sequencer) {
     const auto& patch = presets[index];
     if (patch.category != "Sequencer") continue;
     ++count;
-    CHECK_MSG(index >= 54, "%s moved an earlier program number", patch.name.c_str());
+    CHECK_MSG(index >= 33, "%s moved an earlier program number", patch.name.c_str());
     const auto ids = patch.noteIns();
     CHECK(ids.size() == 1 && patch.sequencers.count(ids.front()) == 1);
     if (ids.empty() || !patch.sequencers.count(ids.front())) continue;
