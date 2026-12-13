@@ -5,10 +5,9 @@ All notable changes to Alembic are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). While the version starts
 with 0, any release may change the patch format or MIDI-CI resources.
 
-## [Unreleased]
+## [8.0.0] - 2026-12-13
 
-Everything so far. The first release will be 0.1.0, the version in
-`CMakeLists.txt`.
+First public release. Everything so far.
 
 ### Added
 - Step sequencer and arpeggiator for every part, after Pico2Seq's polymetric

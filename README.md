@@ -35,7 +35,7 @@ Linux and MinGW cross-build testing also covered unit tests, sanitizers, MIDI-CI
 
 ## Download
 
-Windows builds will be on the [Releases](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/releases) page. Until the first one, every successful [CI run](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml) on `main` keeps a WinMM-only `Alembic.exe` as an artifact. Build it yourself for native Windows MIDI Services.
+Download the latest Windows build from the [Releases](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/releases) page: the zip, or the standalone `Alembic.exe` on its own. The release builds are WinMM-only; build it yourself for native Windows MIDI Services.
 
 ## Build
 
