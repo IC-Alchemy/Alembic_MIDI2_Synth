@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Alembic VERSION 8.0.0 LANGUAGES CXX)
+project(Alembic VERSION 0.8.0 LANGUAGES CXX)
 
 # The core (engine, modules, MIDI-CI, presets) is portable C++17 so it can be
 # built and tested anywhere; the Windows app adds WASAPI, MIDI and Direct2D.
