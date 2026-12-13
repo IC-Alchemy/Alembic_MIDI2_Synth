@@ -45,7 +45,7 @@ struct Identity {
   std::string manufacturerName = "IC Alchemy (non-commercial ID 7D)";
   std::string familyName = "Alembic";
   std::string modelName = "Alembic Modular Synth";
-  std::string versionName = "8.0.0";
+  std::string versionName = "0.8.0";
 };
 
 struct Profile {
