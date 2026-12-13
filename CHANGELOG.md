@@ -5,7 +5,7 @@ All notable changes to Alembic are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). While the version starts
 with 0, any release may change the patch format or MIDI-CI resources.
 
-## [8.0.0] - 2026-12-13
+## [0.8.0] - 2026-12-13
 
 First public release. Everything so far.
 
