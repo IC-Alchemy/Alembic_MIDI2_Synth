@@ -2,8 +2,17 @@
 
 All notable changes to Alembic are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
-follow [Semantic Versioning](https://semver.org/). While the version starts
-with 0, any release may change the patch format or MIDI-CI resources.
+follow [Semantic Versioning](https://semver.org/). Any release may change
+the patch format or MIDI-CI resources.
+
+## [1.0.0] - 2026-12-17
+
+First full release, promoted from 0.8.0. No functional changes.
+
+### Added
+- Portable Windows build published on GitHub Releases: a zip containing
+  Alembic.exe, no installer. Windows MIDI goes through WinMM; native
+  Windows MIDI Services is not supported yet.
 
 ## [0.8.0] - 2026-12-13
 
