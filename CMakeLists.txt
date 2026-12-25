@@ -255,17 +255,43 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
   set(_have_wms OFF)
   set(_wms_inbox_api OFF)
   if(MSVC AND ALEMBIC_WMS)
-    # Prefer the modern Windows MIDI Services API. Keep the old App SDK usable
-    # for builds whose SDK directory still has only the legacy metadata.
+    # Where the Windows.Devices.Midi2 metadata comes from, in order:
+    #   1. ALEMBIC_MIDI2_WINMD, pointing straight at a Windows.Devices.Midi2.winmd,
+    #      e.g. ref/native/Windows.Devices.Midi2.winmd from the Preview 15 NuGet
+    #      package (0.99.107-preview.15) - the locked API Microsoft ships for
+    #      developers to build against.
+    #   2. That same NuGet package, if it sits in the per-user global packages
+    #      folder (NUGET_PACKAGES or ~/.nuget/packages).
+    #   3. The installed Desktop App SDK Runtime folder. Keep it usable for
+    #      builds whose SDK directory still has only the legacy metadata.
+    set(ALEMBIC_MIDI2_WINMD "" CACHE FILEPATH
+        "Path to a Windows.Devices.Midi2.winmd (Preview 15 NuGet package); overrides the SDK folder search")
     set(ALEMBIC_MIDI2_SDK_DIR "C:/Program Files/Windows MIDI Services/Desktop App SDK Runtime"
         CACHE PATH "Folder containing Windows.Devices.Midi2.winmd or Microsoft.Windows.Devices.Midi2.winmd")
-    if(EXISTS "${ALEMBIC_MIDI2_SDK_DIR}/Windows.Devices.Midi2.winmd")
+    set(_winmd "")
+    if(ALEMBIC_MIDI2_WINMD)
       set(_midi2_namespace Windows.Devices.Midi2)
       set(_wms_inbox_api ON)
+      set(_winmd "${ALEMBIC_MIDI2_WINMD}")
     else()
-      set(_midi2_namespace Microsoft.Windows.Devices.Midi2)
+      foreach(_nuget_root IN ITEMS "$ENV{NUGET_PACKAGES}" "$ENV{USERPROFILE}/.nuget/packages")
+        if(_nuget_root AND EXISTS "${_nuget_root}/windows.devices.midi2/0.99.107-preview.15/ref/native/Windows.Devices.Midi2.winmd")
+          set(_midi2_namespace Windows.Devices.Midi2)
+          set(_wms_inbox_api ON)
+          set(_winmd "${_nuget_root}/windows.devices.midi2/0.99.107-preview.15/ref/native/Windows.Devices.Midi2.winmd")
+          break()
+        endif()
+      endforeach()
     endif()
-    set(_winmd "${ALEMBIC_MIDI2_SDK_DIR}/${_midi2_namespace}.winmd")
+    if(NOT _winmd)
+      if(EXISTS "${ALEMBIC_MIDI2_SDK_DIR}/Windows.Devices.Midi2.winmd")
+        set(_midi2_namespace Windows.Devices.Midi2)
+        set(_wms_inbox_api ON)
+      else()
+        set(_midi2_namespace Microsoft.Windows.Devices.Midi2)
+      endif()
+      set(_winmd "${ALEMBIC_MIDI2_SDK_DIR}/${_midi2_namespace}.winmd")
+    endif()
     set(_sdk_ver "${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
     if(NOT _sdk_ver)
       set(_sdk_ver "${CMAKE_SYSTEM_VERSION}")
@@ -324,6 +350,20 @@ if(WIN32 AND ALEMBIC_BUILD_APP)
     target_link_libraries(Alembic PRIVATE windowsapp)
   else()
     target_compile_definitions(Alembic PRIVATE ALEMBIC_HAVE_WMS=0)
+  endif()
+  # On a PC where the Windows.Devices.Midi2 API is not registered in-box yet,
+  # the app-local Windows.Devices.Midi2.dll from the NuGet package
+  # (runtimes/win-x64/native) has to sit next to Alembic.exe. Point this at
+  # that DLL to copy it in after the build. Empty (the default) changes
+  # nothing: the build then relies on the in-box API or on an installed
+  # Desktop App SDK Runtime.
+  set(ALEMBIC_MIDI2_RUNTIME_DLL "" CACHE FILEPATH
+      "Path to an app-local Windows.Devices.Midi2.dll to copy next to Alembic.exe after the build")
+  if(ALEMBIC_MIDI2_RUNTIME_DLL AND EXISTS "${ALEMBIC_MIDI2_RUNTIME_DLL}")
+    add_custom_command(TARGET Alembic POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${ALEMBIC_MIDI2_RUNTIME_DLL}" "$<TARGET_FILE_DIR:Alembic>"
+      COMMENT "Copying the app-local Windows.Devices.Midi2.dll next to Alembic.exe")
   endif()
   if(MSVC)
     target_compile_options(Alembic PRIVATE /bigobj)
