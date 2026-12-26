@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 
 #include "host/instrument.h"
 #include "core/intonation.h"
@@ -169,7 +170,38 @@ bool isEffect(const ModuleDef& d) {
 }
 
 bool isExpressionSource(const std::string& key) {
-  return key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0;
+  return key.rfind("note:", 0) == 0 || key.rfind("ctl:", 0) == 0 || key.rfind("pnc:", 0) == 0;
+}
+
+// A per-note controller source key taken apart. `kind` is io.pernote's parameter.
+struct PerNoteKey {
+  int kind = 0, index = 0;  // 0 registered, 1 assignable, 2 note bend
+  bool centered() const { return kind == 2 || perNoteCentered(kind == 0, index); }
+  int slot() const { return kind == 2 ? kPerNoteBendSlot : perNoteSlot(kind == 0, index); }
+};
+
+std::optional<PerNoteKey> perNoteKey(const std::string& key) {
+  if (key.rfind("pnc:", 0) != 0 || key.size() < 5) return std::nullopt;
+  if (key == "pnc:bend") return PerNoteKey{2, 0};
+  return PerNoteKey{key[4] == 'a' ? 1 : 0, std::clamp(std::atoi(key.c_str() + 5), 0, 255)};
+}
+
+std::string perNoteKeyOf(int kind, int index) {
+  return kind == 2 ? "pnc:bend" : (kind == 1 ? "pnc:a" : "pnc:r") + std::to_string(index);
+}
+
+std::wstring perNoteLabel(const PerNoteKey& k) {
+  if (k.kind == 2) return L"Note bend";
+  if (k.kind == 1) return L"Assignable " + std::to_wstring(k.index);
+  const char* name = perNoteName(k.index);
+  return name ? W(name) : L"Registered " + std::to_wstring(k.index);
+}
+
+// Already sources of their own: per-note mod, pitch (note bend) and timbre. Volume, balance
+// and pan always act on the voice, so they are listed only when added.
+bool perNoteListedElsewhere(int kind, int index) {
+  if (kind == 1) return index == 74;
+  return index == 1 || index == 3 || index == 7 || index == 8 || index == 10 || index == 74;
 }
 
 // Each expression source keeps one hue and a short badge everywhere it appears: its row in
@@ -367,6 +399,7 @@ void FrontPanel::beginFrame() {
     selectPlayPart({});
     playRevealSource_.clear();
     playRevealModule_.clear();
+    playAddedPerNote_.clear();
     history_.clear();
     envelopePreviews_.clear();
   }
@@ -515,8 +548,26 @@ void FrontPanel::section(Rect& body, std::wstring_view title) {
 std::vector<FrontPanel::Src> FrontPanel::sources() const {
   std::vector<Src> out;
   for (const auto& n : kNoteSrcs) out.push_back({std::string("note:") + n.port, L"Note", n.label});
-  for (const auto& n : kCtlSrcs) out.push_back({std::string("ctl:") + n.port, L"Performance", n.label});
   const Patch& p = inst.engine().patch();
+  // Note bend, then the per-note controllers this part routes, has received or was given.
+  std::set<std::pair<int, int>> perNote;
+  if (const ModuleDef* d = findModule("io.pernote")) {
+    for (const auto& m : p.modules)
+      if (m.type == d->type && p.partOf(m) == playPart_)
+        perNote.emplace(int(std::lround(m.param(*d, 0))), int(std::lround(m.param(*d, 1))));
+  }
+  for (const auto& key : playAddedPerNote_)
+    if (const auto k = perNoteKey(key)) perNote.emplace(k->kind, k->index);
+  const auto parts = p.noteIns();
+  const int part = int(std::find(parts.begin(), parts.end(), playPart_) - parts.begin());
+  for (int kind = 0; kind < 2 && part < int(parts.size()); ++kind)
+    for (int i = 0; i < 256; ++i)
+      if (!perNoteListedElsewhere(kind, i) && inst.engine().perNoteReceived(part, perNoteSlot(kind == 0, i)))
+        perNote.emplace(kind, i);
+  out.push_back({"pnc:bend", L"Per-note MIDI 2.0", perNoteLabel({2, 0})});
+  for (const auto& [kind, index] : perNote)
+    if (kind != 2) out.push_back({perNoteKeyOf(kind, index), L"Per-note MIDI 2.0", perNoteLabel({kind, index})});
+  for (const auto& n : kCtlSrcs) out.push_back({std::string("ctl:") + n.port, L"Performance", n.label});
   for (const auto& m : p.modules) {
     if (m.type.rfind("io.", 0) == 0) continue;
     const ModuleDef* d = findModule(m.type);
@@ -541,6 +592,10 @@ std::string FrontPanel::keyOf(const PortRef& from) const {
   if (!m) return "";
   if (m->type == "io.note" || m->type == "io.lastnote") return "note:" + from.port;
   if (m->type == "io.controls") return "ctl:" + from.port;
+  if (m->type == "io.pernote") {
+    const ModuleDef* d = findModule(m->type);
+    return d ? perNoteKeyOf(int(std::lround(m->param(*d, 0))), int(std::lround(m->param(*d, 1)))) : "";
+  }
   if (m->type == "io.macros") {
     const ModuleDef* d = findModule(m->type);
     const int page = d ? int(std::lround(m->param(*d, 0))) : 0;
@@ -550,6 +605,7 @@ std::string FrontPanel::keyOf(const PortRef& from) const {
 }
 
 std::wstring FrontPanel::sourceLabel(const std::string& key) const {
+  if (const auto k = perNoteKey(key)) return perNoteLabel(*k);
   if (key.rfind("note:", 0) == 0) {
     for (const auto& n : kNoteSrcs)
       if (key.substr(5) == n.port) return n.label;
@@ -575,7 +631,7 @@ std::wstring FrontPanel::sourceLabel(const std::string& key) const {
 
 bool FrontPanel::sourceIs(const PortRef& from, const std::string& key, const std::string& module) const {
   if (keyOf(from) != key) return false;
-  if (key.rfind("note:", 0) != 0 && key.rfind("ctl:", 0) != 0) return true;
+  if (!isExpressionSource(key)) return true;
   const Patch& p = inst.engine().patch();
   const PatchModule* a = p.find(from.module);
   const PatchModule* b = p.find(module);
@@ -613,6 +669,24 @@ PortRef FrontPanel::resolve(const std::string& key, bool forGlobal, const std::s
     const bool last = forGlobal && (port == "pitch" || port == "gate" || port == "vel" || port == "press");
     return {last ? ensure("io.lastnote", "lastnote", -1, true) : ensure("io.note", "note", -1, true), port};
   }
+  if (const auto k = perNoteKey(key)) {
+    for (const auto& m : p.modules)
+      if (m.type == "io.pernote" && p.partOf(m) == part && keyOf({m.id, "out"}) == key) return {m.id, "out"};
+    PatchModule m;
+    m.id = p.uniqueId("pernote");
+    m.type = "io.pernote";
+    m.part = tag;
+    m.params = {{"kind", float(k->kind)}, {"index", float(k->index)}, {"range", k->centered() ? 1.f : 0.f}};
+    float y = 0;
+    const PatchModule* note = p.find(part);
+    m.x = note ? note->x : 0.f;
+    for (const auto& o : p.modules)
+      if (std::fabs(o.x - m.x) < 200.f) y = std::max(y, o.y + 160);
+    m.y = y;
+    const std::string made = m.id;
+    p.modules.push_back(std::move(m));
+    return {made, "out"};
+  }
   if (key.rfind("ctl:", 0) == 0) return {ensure("io.controls", "controls", -1, true), key.substr(4)};
   if (key.rfind("macro:", 0) == 0) {
     // Macros are shared by every part.
@@ -635,7 +709,10 @@ float FrontPanel::sourceValue(const std::string& key, const std::string& part) c
     return out < 0 ? std::numeric_limits<float>::quiet_NaN() : inst.engine().outputMean(m.id, out);
   };
   const Patch& p = patch();
-  if (isExpressionSource(key)) {
+  if (perNoteKey(key)) {
+    for (const auto& m : p.modules)
+      if (m.type == "io.pernote" && p.partOf(m) == part && keyOf({m.id, "out"}) == key) return read(m, "out");
+  } else if (isExpressionSource(key)) {
     const char* type = key.rfind("note:", 0) == 0 ? "io.note" : "io.controls";
     const std::string port = key.substr(key.find(':') + 1);
     for (const auto& m : p.modules)
@@ -1509,6 +1586,49 @@ void FrontPanel::addPlayLfo() {
   armAssignment(key);
 }
 
+bool FrontPanel::perNoteReceived(const std::string& key) const {
+  const auto k = perNoteKey(key);
+  const auto parts = patch().noteIns();
+  const auto part = std::find(parts.begin(), parts.end(), playPart_);
+  return k && part != parts.end() && inst.engine().perNoteReceived(int(part - parts.begin()), k->slot());
+}
+
+void FrontPanel::addPerNoteSource(const std::string& key) {
+  playAddedPerNote_.insert(key);
+  armAssignment(key);
+}
+
+void FrontPanel::perNoteMenu(const Rect& anchor) {
+  std::vector<std::wstring> items{L"\x2014Per-note controllers"};
+  menuActions_.assign(1, nullptr);
+  for (int i = 0; i < 256; ++i) {
+    // Per-note mod, pitch and timbre have rows already.
+    if (!perNoteName(i) || i == 1 || i == 3 || i == 74) continue;
+    items.push_back(std::to_wstring(i) + L"  " + W(perNoteName(i)));
+    menuActions_.push_back([this, i] { addPerNoteSource(perNoteKeyOf(0, i)); });
+  }
+  items.push_back(L"\x2014" L"By number");
+  menuActions_.push_back(nullptr);
+  items.push_back(L"Registered\x2026");
+  menuActions_.push_back([this, anchor] { perNoteNumberMenu(anchor, true); });
+  items.push_back(L"Assignable\x2026");
+  menuActions_.push_back([this, anchor] { perNoteNumberMenu(anchor, false); });
+  menuOwner_ = id("pernote-menu");
+  ui.openMenu(menuOwner_, anchor, std::move(items));
+}
+
+void FrontPanel::perNoteNumberMenu(const Rect& anchor, bool registered) {
+  std::vector<std::wstring> items;
+  menuActions_.clear();
+  for (int i = 0; i < 256; ++i) {
+    items.push_back(perNoteLabel({registered ? 0 : 1, i}));
+    if (registered && perNoteName(i)) items.back() = std::to_wstring(i) + L"  " + items.back();
+    menuActions_.push_back([this, registered, i] { addPerNoteSource(perNoteKeyOf(registered ? 0 : 1, i)); });
+  }
+  menuOwner_ = id("pernote-number", registered ? 1 : 2);
+  ui.openMenu(menuOwner_, anchor, std::move(items));
+}
+
 void FrontPanel::revealPlayTarget(const PortRef& target) {
   const PatchModule* module = patch().find(target.module);
   if (!module) return;
@@ -1539,6 +1659,10 @@ void FrontPanel::drawPlayAssignment(Rect r) {
 
 // ------------------------------------------------------------------ scale and invert
 Color FrontPanel::srcColor(const std::string& key) const {
+  if (const auto k = perNoteKey(key)) {
+    constexpr uint32_t hues[] = {0x2CD4C0, 0x8FB8FF, 0xE79BD8, 0xA6DE7A, 0xF4A97A, 0xB7A5FF};
+    return rgb(k->kind == 2 ? 0xF0D267 : hues[size_t(k->index + k->kind) % std::size(hues)]);
+  }
   if (const SourceStyle* s = sourceStyle(key)) return rgb(s->color);
   if (key.rfind("macro:", 0) == 0) return th::copper;
   if (key.rfind("out:", 0) == 0) {
@@ -1550,6 +1674,8 @@ Color FrontPanel::srcColor(const std::string& key) const {
 }
 
 std::wstring FrontPanel::sourceBadge(const std::string& key) const {
+  if (const auto k = perNoteKey(key))
+    return k->kind == 2 ? std::wstring(L"NPB") : (k->kind == 1 ? L"A" : L"N") + std::to_wstring(k->index);
   if (const SourceStyle* s = sourceStyle(key)) return s->badge;
   if (key.rfind("macro:", 0) == 0) return L"M" + std::to_wstring(std::atoi(key.c_str() + 6) + 1);
   if (key.rfind("out:", 0) == 0) {
@@ -1563,6 +1689,15 @@ std::wstring FrontPanel::sourceBadge(const std::string& key) const {
 }
 
 bool FrontPanel::sourceBipolar(const std::string& key) const {
+  if (const auto k = perNoteKey(key)) {
+    // The module's Range decides once the source is in the patch.
+    const ModuleDef* d = findModule("io.pernote");
+    if (d && k->kind != 2)
+      for (const auto& m : patch().modules)
+        if (m.type == d->type && patch().partOf(m) == playPart_ && keyOf({m.id, "out"}) == key)
+          return m.param(*d, 2) > 0.5f;
+    return k->centered();
+  }
   if (const SourceStyle* s = sourceStyle(key)) return s->bipolar;
   if (key.rfind("out:", 0) != 0) return false;
   const size_t slash = key.find('/', 4);
@@ -1904,17 +2039,19 @@ void FrontPanel::drawPlaySources(Rect r) {
   if (ui.isHot(lfoId)) ui.tooltip(L"Add an LFO to this part and select it for assignment");
   if (rail.h <= 0 || r.w < 200.f) return;
 
-  std::array<std::vector<Src>, 3> groups;
+  std::array<std::vector<Src>, 4> groups;  // as in `titles` below
   const Patch& p = patch();
   for (auto& source : sources()) {
-    if (isExpressionSource(source.key)) {
+    if (perNoteKey(source.key)) {
+      groups[1].push_back(std::move(source));
+    } else if (isExpressionSource(source.key)) {
       groups[0].push_back(std::move(source));
     } else if (source.key.rfind("macro:", 0) == 0) {
-      groups[2].push_back(std::move(source));
+      groups[3].push_back(std::move(source));
     } else {
       const size_t slash = source.key.find('/', 4);
       const PatchModule* m = p.find(source.key.substr(4, slash - 4));
-      if (m && p.partOf(*m) == playPart_) groups[1].push_back(std::move(source));
+      if (m && p.partOf(*m) == playPart_) groups[2].push_back(std::move(source));
     }
   }
   // The expressive inputs first; the note's own wiring (pitch, gate) last.
@@ -1927,7 +2064,7 @@ void FrontPanel::drawPlaySources(Rect r) {
   std::stable_sort(groups[0].begin(), groups[0].end(), [&](const Src& a, const Src& b) {
     return priority(a) < priority(b);
   });
-  std::stable_sort(groups[1].begin(), groups[1].end(), [&](const Src& a, const Src& b) {
+  std::stable_sort(groups[2].begin(), groups[2].end(), [&](const Src& a, const Src& b) {
     auto rank = [&](const Src& src) { return src.group == L"Modulation" ? 0 : (src.group == L"Envelopes" ? 1 : 2); };
     return rank(a) < rank(b);
   });
@@ -1968,7 +2105,7 @@ void FrontPanel::drawPlaySources(Rect r) {
       lit.insert(displayKey(link));
     }
 
-  constexpr const wchar_t* titles[] = {L"MIDI INPUTS", L"MODULATORS", L"MACROS"};
+  constexpr const wchar_t* titles[] = {L"MIDI INPUTS", L"PER-NOTE MIDI 2.0", L"MODULATORS", L"MACROS"};
 
   gfx.pushClip(rail);
   ui.setHitClip(rail);
@@ -2020,7 +2157,16 @@ void FrontPanel::drawPlaySources(Rect r) {
       if (hov) {
         hiSourceNext_ = key;
         ui.cursor = IDC_HAND;
-        ui.tooltip(src.label + (armed_ == key ? L"  ·  Click to finish" : L"  ·  Click to view and assign"));
+        ui.tooltip(src.label + (group == 1 && !perNoteReceived(key) ? L"  ·  Not received yet" : L"") +
+                   (armed_ == key ? L"  ·  Click to finish" : L"  ·  Click to view and assign"));
+      }
+    }
+    if (group == 1) {
+      const Rect add = cutTop(body, 22, 3);
+      const uint64_t addId = id("play-add-pernote");
+      if (add.b() > rail.y && add.y < rail.b()) {
+        if (ui.button(addId, add, L"+ Add controller\x2026")) perNoteMenu(add);
+        if (ui.isHot(addId)) ui.tooltip(L"List a per-note controller before your keyboard sends it");
       }
     }
     cutTop(body, 8);
@@ -2044,7 +2190,9 @@ void FrontPanel::drawSourceTrace(Rect r, float live) {
   const Color color = srcColor(playSource_);
   const bool bipolar = sourceBipolar(playSource_);
   const bool pitch = playSource_ == "note:pitch";
-  const bool available = std::isfinite(live);
+  // A per-note controller at rest looks the same as one that never arrives: say which it is.
+  const bool unheard = perNoteKey(playSource_) && !perNoteReceived(playSource_);
+  const bool available = std::isfinite(live) && !unheard;
   gfx.fillRound(r, 5, th::inset);
   gfx.strokeRound(r, 5, alpha(color, 0.45f));
   Rect body = r.inset(10, 7);
@@ -2066,7 +2214,7 @@ void FrontPanel::drawSourceTrace(Rect r, float live) {
   }
   gfx.line(plot.x, base, plot.r(), base, th::borderHi);
   if (!available) {
-    gfx.text(L"Assign to a knob to start monitoring", plot, Font::Label, th::dim, HA::C);
+    gfx.text(unheard ? L"Not received yet" : L"Assign to a knob to start monitoring", plot, Font::Label, th::dim, HA::C);
     return;
   }
   History& h = inputTrace_;

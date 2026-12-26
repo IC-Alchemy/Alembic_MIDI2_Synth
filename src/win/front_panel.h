@@ -91,7 +91,9 @@ class FrontPanel {
 
  private:
   struct Src {
-    std::string key;  // "note:vel", "ctl:mod", "macro:12", "out:lfo1/out"
+    // "note:vel", "ctl:mod", "macro:12", "out:lfo1/out"; per-note controllers are
+    // "pnc:r75" (registered), "pnc:a12" (assignable) and "pnc:bend".
+    std::string key;
     std::wstring group, label;
   };
   struct PlayLink {
@@ -173,6 +175,11 @@ class FrontPanel {
   std::string displayKey(const PlayLink& link) const;
   void removePlayLink(const PlayLink& link);
   void addPlayLfo();
+  // Per-note controllers: lists the named ones, then any number of either kind.
+  void perNoteMenu(const ui::Rect& anchor);
+  void perNoteNumberMenu(const ui::Rect& anchor, bool registered);
+  void addPerNoteSource(const std::string& key);
+  bool perNoteReceived(const std::string& key) const;  // by the selected part
   void revealPlayTarget(const PortRef& target);
 
   // Scale and invert. A link's amount is its effective gain, -1..1: the sign inverts the
@@ -235,6 +242,7 @@ class FrontPanel {
   };
   std::map<uint64_t, MixerMeterView> mixerMeters_;
   std::string playSource_;
+  std::set<std::string> playAddedPerNote_;  // added from the menu, until another patch loads
   float playRoutesScroll_ = 0;
   std::string playRevealModule_, playRevealSource_;
   PortRef playDetails_, playEditSource_, playDragSource_, playDragTarget_;

@@ -98,6 +98,31 @@ struct NoteIn final : ModuleDsp {
   }
 };
 
+// --- io.pernote: one per-note controller, or the note's own bend --------------------
+struct PerNote final : ModuleDsp {
+  float k = 1, value = 0;
+  bool fresh = true;
+  void prepare(float sr) override { k = 1.f - std::exp(-1.f / (0.004f * sr)); }
+  void reset() override { fresh = true; }
+  void process(ProcessArgs& a) override {
+    const LaneInfo* l = a.lane;
+    const int kind = int(std::lround(a.p[0]));
+    float target = 0;
+    if (l && kind == 2) {
+      target = std::clamp(l->noteBend / 12.f, -1.f, 1.f);
+    } else if (l && l->perNote) {
+      const size_t slot = size_t(perNoteSlot(kind == 0, int(std::lround(a.p[1]))));
+      if (l->perNote->received[slot]) {
+        target = l->perNote->value[slot];
+        if (a.p[2] > 0.5f) target = target * 2.f - 1.f;
+      }
+    }
+    if (fresh) value = target;  // a new voice starts at its value instead of sliding there
+    fresh = false;
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = value += k * (target - value);
+  }
+};
+
 // --- io.lastnote: the newest note, for global modules ---------------------------------
 struct LastNote final : ModuleDsp {
   void prepare(float) override {}
@@ -909,6 +934,17 @@ void registerEffects(std::vector<ModuleDef>& r) {
                           P("glide", "Glide", 0, 2, 0, Curve::Linear, "s"),
                           PI("bend", "Bend range", 0, 96, 0, "st"),
                           PE("pcurve", "Pressure curve", {"Linear", "Firm"})});
+    for (auto& param : d.params) param.modulatable = false;
+    r.push_back(d);
+  }
+  {
+    auto d = def<PerNote>("io.pernote", "Per-Note Controller", IO, "(engine) MIDI 2.0 per-note controllers",
+                          "One MIDI 2.0 per-note controller, by number, or how far the note has been bent "
+                          "(full scale is an octave). 0 until the note receives it.",
+                          Rate::Voice, {}, {Out("out", "Out", PortKind::Cv)},
+                          {PE("kind", "Kind", {"Registered", "Assignable", "Note bend"}),
+                           PI("index", "Number", 0, 255, 1),
+                           PE("range", "Range", {"0 to 100%", "Centered"})});
     for (auto& param : d.params) param.modulatable = false;
     r.push_back(d);
   }

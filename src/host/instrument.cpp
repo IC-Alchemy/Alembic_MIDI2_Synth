@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace alembic {
 
@@ -690,6 +691,17 @@ Json Instrument::controllerList() const {
   ctrl("Per-note volume", "pnrc", {7}, 1.0);
   ctrl("Per-note pan", "pnrc", {10}, 0.5);
   ctrl("Per-note timbre", "pnrc", {74}, 0.5);
+  // Per-note controllers the patch routes, beyond the ones above.
+  std::set<int> listed{perNoteSlot(true, 3), perNoteSlot(true, 7), perNoteSlot(true, 10), perNoteSlot(true, 74)};
+  const ModuleDef& perNote = *findModule("io.pernote");
+  for (const auto& m : p.modules) {
+    if (m.type != perNote.type) continue;
+    const int kind = int(std::lround(m.param(perNote, 0))), index = int(std::lround(m.param(perNote, 1)));
+    if (kind == 2 || !listed.insert(perNoteSlot(kind == 0, index)).second) continue;
+    const char* name = kind == 0 ? perNoteName(index) : nullptr;
+    ctrl(name ? "Per-note " + std::string(name) : "Per-note controller " + std::to_string(index),
+         kind == 0 ? "pnrc" : "pnac", {index}, m.param(perNote, 2) > 0.5f ? 0.5 : 0.0);
+  }
   ctrl("Per-note pressure", "pPress", {});
   ctrl("Per-note bend", "pnp", {});
   return a;

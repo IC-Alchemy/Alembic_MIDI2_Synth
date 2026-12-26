@@ -61,6 +61,7 @@ TEST(presets_load_cleanly_and_cover_every_module) {
     CHECK_MSG(pr.empty(), "%s: round trip dropped %zu", p.name.c_str(), pr.size());
     CHECK(q.toJson().dump() == p.toJson().dump());
   }
+  used.insert("io.pernote");  // added by Play when a player assigns one; keyboards differ too much for a preset
   for (const auto& d : moduleRegistry())
     CHECK_MSG(used.count(d.type), "no preset uses %s", d.type.c_str());
 }

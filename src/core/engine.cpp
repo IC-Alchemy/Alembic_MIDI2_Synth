@@ -156,6 +156,8 @@ struct Engine::Lane {
   float timbre = 0.5f;
   bool hasNoteTimbre = false;
   float mod = 0, volume = 1, pan = 0, random = 0;
+  PerNoteValues perNote;
+  float strikePitch = 60;    // the pitch per-note bend is measured from
   float pitchTarget = 0, pressTarget = -1, timbreTarget = -1;
   rpdspx86::LinearSmoother pitchS, pressS, timbreS;
   std::array<float, kBlock> pitchBuf{}, pressBuf{}, timbreBuf{}, gateBuf{}, velBuf{};
@@ -704,6 +706,7 @@ void Engine::activatePlan(Plan& plan) {
     Part& part = parts_[size_t(i)];
     if (newPart[size_t(i)]) {
       part = {};
+      for (auto& word : perNoteReceived_[size_t(i)]) word.store(0, std::memory_order_relaxed);
       part.mpeOn = mpeProfileOn_;
       part.mpeConfigValue = mpeProfileOn_ ? 15u << 25 : 0;
     } else if (samePart && !sameFilter) {
@@ -1276,6 +1279,8 @@ void Engine::prepareLanes(Part& part, int frames) {
       in.perNoteVolume *= channel.volume * channel.expression;
     }
     in.perNotePan = l.pan;
+    in.perNote = &l.perNote;
+    in.noteBend = l.pnBend * perNoteBendRange_ + (l.pitchOverride >= 0 ? l.pitchOverride - l.strikePitch : 0.f);
     in.random = l.random;
     in.note = l.note;
     in.noteSerial = l.serial;
@@ -1589,7 +1594,7 @@ bool Engine::handleChannelVoice(Part& part, const Ump& p, uint32_t take) {
         if (!captureKey(part, address, d1, 0.f, false)) noteOff(part, address, d1, float(d2) / 127.f);
         break;
       case 0xA:
-        perNoteController(part, address, d1, true, 0x100 /* poly pressure */, scale7To32(uint8_t(d2)));
+        perNoteController(part, address, d1, true, kPolyPressureIndex, scale7To32(uint8_t(d2)));
         break;
       case 0xB: controlChange(part, address, d1, float(d2) / 127.f, scale7To32(uint8_t(d2))); break;
       case 0xC: {
@@ -1626,8 +1631,8 @@ bool Engine::handleChannelVoice(Part& part, const Ump& p, uint32_t take) {
       if (!captureKey(part, address, b2 & 0x7F, 0.f, false))
         noteOff(part, address, b2 & 0x7F, unit16(uint16_t(v >> 16)));
       break;
-    case kOpPolyPressure: perNoteController(part, address, b2 & 0x7F, true, 0x100, v); break;
-    case kOpPerNoteBend: perNoteController(part, address, b2 & 0x7F, true, 0x101, v); break;
+    case kOpPolyPressure: perNoteController(part, address, b2 & 0x7F, true, kPolyPressureIndex, v); break;
+    case kOpPerNoteBend: perNoteController(part, address, b2 & 0x7F, true, kPerNoteBendIndex, v); break;
     case kOpRegPerNoteCtrl: perNoteController(part, address, b2 & 0x7F, true, b3, v); break;
     case kOpAsgPerNoteCtrl: perNoteController(part, address, b2 & 0x7F, false, b3, v); break;
     case kOpPerNoteMgmt: {
@@ -1644,7 +1649,12 @@ bool Engine::handleChannelVoice(Part& part, const Ump& p, uint32_t take) {
           l.mod = 0;
           l.volume = 1;
           l.pan = 0;
+          l.perNote.clear();
         }
+      }
+      if (b3 & 0x01) {
+        for (EarlyPerNote& e : part.early)
+          if (e.note == note && e.address == address) e.note = -1;
       }
       break;
     }
@@ -1747,6 +1757,9 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
   l.mod = 0;
   l.volume = 1;
   l.pan = 0;
+  l.perNote.clear();
+  takeEarlyPerNote(part, l);
+  l.strikePitch = l.pitchOverride >= 0 ? l.pitchOverride : float(l.note);
   l.random = lanePseudoRandom(l.serial);
   l.seq = part.seqStamp;
   l.quiet = 0;
@@ -1764,7 +1777,7 @@ void Engine::startLane(Lane& l, MidiAddress address, int note, float vel, bool r
   if (!wasActive) {
     l.pressTarget = shapePressure(part, channelPressure(part, address));
     l.pressS.reset(l.pressTarget);
-    l.timbreTarget = channelTimbre(part, address);
+    l.timbreTarget = l.hasNoteTimbre ? l.timbre : channelTimbre(part, address);
     l.timbreS.reset(l.timbreTarget);
   }
   part.lastVelocity = vel;
@@ -2066,33 +2079,81 @@ void Engine::resetClipVoices(bool hard) {
   }
 }
 
-void Engine::perNoteController(const Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v) {
+void Engine::applyPerNote(Lane& l, bool registered, int index, uint32_t v) {
+  if (index == kPolyPressureIndex) {
+    l.pressure = unit32(v);
+    l.hasPolyPressure = true;
+    return;
+  }
+  if (index == kPerNoteBendIndex) {
+    l.pnBend = std::clamp(bipolar32(v), -1.f, 1.f);
+    return;
+  }
+  l.perNote.set(perNoteSlot(registered, index), unit32(v));
+  if (registered) {
+    switch (index) {
+      case 1: l.mod = unit32(v); break;                                 // modulation
+      case 3: l.pitchOverride = float(double(v) / 33554432.0); break;  // pitch 7.25
+      case 7: l.volume = 2.f * unit32(v); break;                        // volume (0x80000000 = unity)
+      case 8:
+      case 10: l.pan = std::clamp(bipolar32(v), -1.f, 1.f); break;     // balance / pan
+      case 74:
+        l.timbre = unit32(v);
+        l.hasNoteTimbre = true;
+        break;
+      default: break;
+    }
+  } else if (index == 74) {  // some controllers send timbre as assignable 74
+    l.timbre = unit32(v);
+    l.hasNoteTimbre = true;
+  }
+}
+
+void Engine::perNoteController(Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v) {
+  if (index != kPolyPressureIndex) {
+    const auto mark = [&](int slot) {
+      perNoteReceived_[size_t(part.index)][size_t(slot / 64)].fetch_or(uint64_t(1) << (slot % 64),
+                                                                        std::memory_order_relaxed);
+    };
+    if (index == kPerNoteBendIndex || (registered && index == 3)) mark(kPerNoteBendSlot);
+    if (index < kPolyPressureIndex) mark(perNoteSlot(registered, index));
+  }
+  bool held = false;
   for (int i = part.firstLane; i < part.laneEnd; ++i) {
     Lane& l = *lanes_[size_t(i)];
     if (!l.active || l.detached || l.note != note || l.address != address) continue;
-    if (index == 0x100) {  // poly pressure
-      l.pressure = unit32(v);
-      l.hasPolyPressure = true;
-    } else if (index == 0x101) {  // per-note pitch bend
-      l.pnBend = std::clamp(bipolar32(v), -1.f, 1.f);
-    } else if (registered) {
-      switch (index) {
-        case 1: l.mod = unit32(v); break;                                 // modulation
-        case 3: l.pitchOverride = float(double(v) / 33554432.0); break;  // pitch 7.25
-        case 7: l.volume = 2.f * unit32(v); break;                        // volume (0x80000000 = unity)
-        case 8:
-        case 10: l.pan = std::clamp(bipolar32(v), -1.f, 1.f); break;     // balance / pan
-        case 74:
-          l.timbre = unit32(v);
-          l.hasNoteTimbre = true;
-          break;
-        default: break;
-      }
-    } else if (index == 74) {  // some controllers send timbre as assignable 74
-      l.timbre = unit32(v);
-      l.hasNoteTimbre = true;
-    }
+    applyPerNote(l, registered, index, v);
+    held |= l.gate;
   }
+  // Nothing holds the note: this may be the start of the next one.
+  if (!held && index != kPolyPressureIndex) holdEarlyPerNote(part, address, note, registered, index, v);
+}
+
+void Engine::holdEarlyPerNote(Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v) {
+  EarlyPerNote* slot = &part.early[0];
+  for (EarlyPerNote& e : part.early) {
+    if (e.note == note && e.address == address && e.registered == registered && e.index == index) {
+      slot = &e;
+      break;
+    }
+    // Otherwise an empty entry, or the oldest.
+    if (slot->note >= 0 && (e.note < 0 || e.block < slot->block)) slot = &e;
+  }
+  *slot = {address, note, registered, index, v, blockIndex_};
+}
+
+void Engine::takeEarlyPerNote(Part& part, Lane& l) {
+  const uint64_t maxAge = uint64_t(0.1f * sampleRate_ / float(kBlock));  // 100 ms
+  for (EarlyPerNote& e : part.early) {
+    if (e.note != l.note || e.address != l.address) continue;
+    if (blockIndex_ - e.block <= maxAge) applyPerNote(l, e.registered, e.index, e.value);
+    e.note = -1;
+  }
+}
+
+bool Engine::perNoteReceived(int part, int slot) const {
+  if (part < 0 || part >= Patch::kMaxNoteIns || slot < 0 || slot > kPerNoteBendSlot) return false;
+  return (perNoteReceived_[size_t(part)][size_t(slot / 64)].load(std::memory_order_relaxed) >> (slot % 64)) & 1u;
 }
 
 void Engine::clipControlChange(Part& part, MidiAddress address, int cc, float value) {

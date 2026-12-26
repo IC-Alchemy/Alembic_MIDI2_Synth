@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "core/per_note.h"
 #include "core/stereo_peaks.h"
 
 namespace alembic {
@@ -80,6 +81,8 @@ struct LaneInfo {
   float perNoteMod = 0;        // 0..1 registered per-note controller #1
   float perNoteVolume = 1;     // registered per-note controller #7
   float perNotePan = 0;        // -1..1 registered per-note controller #10
+  const PerNoteValues* perNote = nullptr;  // every per-note controller the note received
+  float noteBend = 0;          // semitones moved since the note started, by per-note messages
   float random = 0;            // -1..1 fixed per note
   int note = 60;
   uint32_t noteSerial = 0;

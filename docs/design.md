@@ -87,6 +87,12 @@ any-key gate, its velocity and the strongest pressure. MIDI 2.0 per-note pitch b
 registered per-note controllers land on the lane that holds the note; MIDI 1.0
 is up-converted, and in MPE mode member channels act as per-note channels.
 
+Each lane also keeps every registered and assignable per-note controller its
+note received (`core/per_note.h`). `Per-Note Controller` puts one of them, by
+number, or the note's bend on an output; Play adds one when a player assigns
+it. Controllers and bend that arrive up to 100 ms before a note are held and
+start with it; per-note management Reset discards them.
+
 Voice modes: Poly (a free lane first, then the oldest released one, then the oldest held note), Mono and Legato
 (note stack, glide), Drone (one lane always gated).
 

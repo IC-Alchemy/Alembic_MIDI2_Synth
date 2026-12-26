@@ -348,6 +348,24 @@ TEST(ci_pe_capabilities_and_foundational_resources) {
   int nrpn = 0;
   for (const auto& c : ctrls.items()) nrpn += c["ctrlType"].asString() == "nrpn";
   CHECK(nrpn == kMacroCount);
+  const auto lists = [](const Json& list, const char* type, int index) {
+    int n = 0;
+    for (const auto& c : list.items())
+      n += c["ctrlType"].asString() == type && c["ctrlIndex"][size_t(0)].asInt() == index;
+    return n;
+  };
+  CHECK(lists(ctrls, "pnrc", 91) == 0);
+  // Per-note controllers the patch routes are advertised, each once.
+  for (int i = 0; i < 2; ++i) {
+    PatchModule m;
+    m.id = "pn" + std::to_string(i);
+    m.type = "io.pernote";
+    m.params = {{"kind", 0.f}, {"index", 91.f}};
+    rig.inst.engine().edit().modules.push_back(std::move(m));
+  }
+  rig.inst.commitEdit();
+  r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChCtrlList"})");
+  CHECK(lists(Json::parse(r.body), "pnrc", 91) == 1);
 
   r = rig.pe(ms::MessageType::PropertyGetDataInquiry, R"({"resource":"ChannelList"})");
   const Json regularChannels = Json::parse(r.body);

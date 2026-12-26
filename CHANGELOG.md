@@ -11,6 +11,11 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
+- Any MIDI 2.0 per-note controller, and per-note bend, can be assigned in Play's
+  Expression Routing like Aftertouch. A **Per-note MIDI 2.0** group lists what the
+  keyboard has sent; **Add controller** lists any other by number. Per-note values
+  sent up to 100 ms before a note, timbre included, now start with it instead of
+  being lost.
 - MIDI inputs reconnect by themselves (Windows MIDI Services): after a device
   is unplugged and returns, and after Windows' MIDI service restarts, which
   used to leave Alembic silent with the input still listed. The MIDI menu says

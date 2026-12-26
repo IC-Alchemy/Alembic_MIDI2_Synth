@@ -753,3 +753,128 @@ TEST(patch_migrates_legacy_amounts_for_existing_connections_only) {
   CHECK(saved.toJson().dump() == migrated.toJson().dump());
   CHECK(saved.find("mute")->inputAmounts.count("in") == 1);
 }
+
+// --- Per-note controllers as modulation sources ------------------------------------
+
+namespace {
+
+Patch perNotePatch(float kind, float index, float range, int poly = 4) {
+  Patch p = sinePatch(poly);
+  PatchModule m;
+  m.id = "pn";
+  m.type = "io.pernote";
+  m.params = {{"kind", kind}, {"index", index}, {"range", range}};
+  p.modules.push_back(std::move(m));
+  p.enableModRouteAmounts(ModRoute{{"pn", "out"}, {"vo", "level"}, 0.f});  // opens the output
+  return p;
+}
+
+int laneOf(const Engine& e, int note) {
+  for (int i = 0; i < kMaxLanes; ++i)
+    if (e.laneView(i).active && e.laneView(i).gate && e.laneView(i).note == note) return i;
+  return -1;
+}
+
+float perNoteOut(const Engine& e, int note) {
+  const int lane = laneOf(e, note);
+  return lane < 0 ? -99.f : e.laneOutput("pn", 0, lane);
+}
+
+}  // namespace
+
+TEST(pernote_controller_moves_only_its_own_note) {
+  Rig rig(perNotePatch(0, 91, 0));
+  rig.on(60);
+  rig.on(67);
+  rig.run(0.02f);
+  CHECK(!rig.e.perNoteReceived(0, perNoteSlot(true, 91)));
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 67, 91, 0xC0000000u));
+  rig.e.sendUmp(m2PerNoteCtrl(false, 0, 60, 91, 0xFFFFFFFFu));  // assignable 91 is another controller
+  rig.run(0.1f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 67) - 0.75f) < 0.01f, "%g", perNoteOut(rig.e, 67));
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 60)) < 0.001f, "%g", perNoteOut(rig.e, 60));
+  CHECK(rig.e.perNoteReceived(0, perNoteSlot(true, 91)));
+  CHECK(rig.e.perNoteReceived(0, perNoteSlot(false, 91)));
+  CHECK(!rig.e.perNoteReceived(0, perNoteSlot(true, 75)));
+}
+
+TEST(pernote_assignable_and_centered_ranges) {
+  Rig rig(perNotePatch(1, 200, 1));
+  rig.on(60);
+  rig.run(0.05f);
+  CHECK(std::fabs(perNoteOut(rig.e, 60)) < 0.001f);  // nothing received: no offset
+  rig.e.sendUmp(m2PerNoteCtrl(false, 0, 60, 200, 0x40000000u));
+  rig.run(0.1f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 60) + 0.5f) < 0.01f, "%g", perNoteOut(rig.e, 60));
+  rig.e.sendUmp(m2PerNoteMgmt(0, 60, false, true));  // Reset
+  rig.run(0.1f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 60)) < 0.01f, "%g", perNoteOut(rig.e, 60));
+}
+
+// The order in the KeyLab capture: Detach+Reset, 74, 75, note on.
+TEST(pernote_values_sent_before_the_note_start_with_it) {
+  Rig rig(perNotePatch(0, 75, 1));
+  for (int pass = 0; pass < 2; ++pass) {  // the second strike lands on a release tail
+    rig.e.sendUmp(m2PerNoteMgmt(0, 60, true, true));
+    rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 74, 0x40000000u));
+    rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 75, 0xC0000000u));
+    rig.on(60);
+    rig.run(0.05f);
+    const int lane = laneOf(rig.e, 60);
+    CHECK(lane >= 0);
+    CHECK_MSG(std::fabs(rig.e.laneView(lane).timbre - 0.25f) < 0.01f, "%g", rig.e.laneView(lane).timbre);
+    CHECK_MSG(std::fabs(perNoteOut(rig.e, 60) - 0.5f) < 0.01f, "%g", perNoteOut(rig.e, 60));
+    rig.e.sendUmp(m2NoteOff(0, 60, 0));
+    rig.run(0.01f);
+  }
+}
+
+TEST(pernote_early_values_do_not_leak_into_other_notes) {
+  Rig rig(perNotePatch(0, 75, 0));
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 75, 0xFFFFFFFFu));
+  rig.on(62);
+  rig.run(0.05f);
+  CHECK(std::fabs(perNoteOut(rig.e, 62)) < 0.001f);
+  rig.run(0.2f);  // too old by now
+  rig.on(60);
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 60)) < 0.001f, "%g", perNoteOut(rig.e, 60));
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 65, 75, 0xFFFFFFFFu));
+  rig.e.sendUmp(m2PerNoteMgmt(0, 65, false, true));  // Reset discards it
+  rig.on(65);
+  rig.run(0.05f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 65)) < 0.001f, "%g", perNoteOut(rig.e, 65));
+}
+
+TEST(pernote_note_bend_follows_both_bend_messages) {
+  Rig rig(perNotePatch(2, 0, 0));
+  // Struck at 60.5 by its pitch attribute: that is its rest position.
+  rig.e.sendUmp(m2NoteOn(0, 60, 0xC000, 3, uint16_t(60 * 512 + 256)));
+  rig.run(0.05f);
+  CHECK(std::fabs(perNoteOut(rig.e, 60)) < 0.001f);
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 3, uint32_t(63.5 * 33554432.0)));
+  rig.run(0.1f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 60) - 0.25f) < 0.01f, "%g", perNoteOut(rig.e, 60));
+  CHECK(rig.e.perNoteReceived(0, kPerNoteBendSlot));
+  rig.on(67);
+  rig.e.sendUmp(m2PerNoteBend(0, 67, fromBipolar(-6.f / 48.f)));
+  rig.run(0.1f);
+  CHECK_MSG(std::fabs(perNoteOut(rig.e, 67) + 0.5f) < 0.01f, "%g", perNoteOut(rig.e, 67));
+}
+
+TEST(pernote_route_changes_the_sound_and_is_saved) {
+  Patch p = perNotePatch(0, 91, 0);
+  p.mods.push_back(ModRoute{{"pn", "out"}, {"vo", "level"}, -0.5f});
+  p.enableModRouteAmounts(p.mods.back());
+  const Patch back = Patch::fromJson(p.toJson());
+  const PatchModule* m = back.find("pn");
+  CHECK(m && m->params.count("index") && m->params.at("index") == 91.f);
+  Rig rig(back);
+  rig.on(60);
+  rig.run(0.05f);
+  const float before = rig.run(0.05f);
+  rig.e.sendUmp(m2PerNoteCtrl(true, 0, 60, 91, 0xFFFFFFFFu));
+  rig.run(0.1f);
+  const float after = rig.run(0.05f);
+  CHECK_MSG(after < before * 0.5f, "%g -> %g", before, after);
+}
