@@ -25,7 +25,9 @@
 #include <winrt/Microsoft.Windows.Devices.Midi2.h>
 #endif
 
+#include <algorithm>
 #include <cwchar>
+#include <optional>
 
 namespace alembic::win::midi_detail {
 
@@ -54,6 +56,24 @@ std::wstring hrText(HRESULT hr) {
   wchar_t buf[32];
   swprintf(buf, 32, L"0x%08X", static_cast<unsigned>(hr));
   return buf;
+}
+
+// The process id of Windows' MIDI service: 0 while it isn't running, no value
+// if it can't be read. A new id means every session made before it is dead,
+// although Windows keeps listing the endpoints and reports no error.
+std::optional<DWORD> midiServicePid() {
+  std::optional<DWORD> pid;
+  if (SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+    if (SC_HANDLE service = OpenServiceW(manager, L"midisrv", SERVICE_QUERY_STATUS)) {
+      SERVICE_STATUS_PROCESS s{};
+      DWORD needed = 0;
+      if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE*>(&s), sizeof s, &needed))
+        pid = s.dwCurrentState == SERVICE_RUNNING ? s.dwProcessId : 0;
+      CloseServiceHandle(service);
+    }
+    CloseServiceHandle(manager);
+  }
+  return pid;
 }
 
 std::wstring transportLabel(const std::wstring& code) {
@@ -127,8 +147,7 @@ class WmsBackend final : public Backend {
         const uint64_t freq = midi2::MidiClock::TimestampFrequency();
         timestampsAreQpc_ = static_cast<int64_t>(freq) == qpcFrequency();
 
-        session_ = midi2::MidiSession::Create(L"Alembic");
-        if (!session_) {
+        if (!createSession()) {
           *status = L"MidiSession::Create failed";
           shutdownSdk();
           return false;
@@ -146,6 +165,30 @@ class WmsBackend final : public Backend {
       return false;
     });
   }
+
+  bool maintain(MidiLinkChange* change) override {
+    const uint64_t now = GetTickCount64();
+    if (now - checkedMs_ >= kCheckMs && !checking_.exchange(true)) {
+      checkedMs_ = now;
+      mta_.post([this] {
+        try {
+          check();
+        } catch (...) {
+          // Tried again at the next check.
+        }
+        checking_ = false;
+      });
+    }
+    if (checking_) return false;  // report a check's closing and opening together
+    std::lock_guard<std::mutex> lock(changeMutex_);
+    if (!changed_) return false;
+    changed_ = false;
+    if (change) *change = std::move(change_);
+    change_ = {};
+    return true;
+  }
+
+  bool serviceRunning() const override { return serviceRunning_; }
 
   std::wstring name() const override { return L"Windows MIDI Services (UMP)"; }
   bool usesUmp() const override { return true; }
@@ -178,9 +221,15 @@ class WmsBackend final : public Backend {
   bool open(const std::wstring& id, std::wstring* error) override {
     return mta_.run([&]() -> bool {
       closeOnMta();
+      link_.want(id);
       std::wstring err;
       int opened = 0, failed = 0;
       try {
+        renewSession();
+        if (!session_) {
+          if (error) *error = L"Windows' MIDI service isn't running";
+          return false;
+        }
         std::vector<MidiEndpoint> list;
         enumerate(list);
         for (size_t i = 0; i < list.size(); ++i) {
@@ -202,6 +251,12 @@ class WmsBackend final : public Backend {
         err = L"Windows MIDI Services error " + hrText(e.code()) + L": " + std::wstring(e.message());
         ++failed;
       }
+      {
+        // The caller knows about these; maintain() reports what happens by itself.
+        std::lock_guard<std::mutex> lock(changeMutex_);
+        change_ = {};
+        changed_ = false;
+      }
       if (error) *error = err;
       if (!id.empty()) return opened > 0;
       return failed == 0 || opened > 0;
@@ -209,7 +264,10 @@ class WmsBackend final : public Backend {
   }
 
   void closeAll() override {
-    mta_.run([&] { closeOnMta(); });
+    mta_.run([&] {
+      link_.wantNothing();
+      closeOnMta();
+    });
   }
 
   bool sendSysEx(uint16_t source, uint8_t group, const uint8_t* payload, size_t size, std::wstring* err) override {
@@ -246,11 +304,69 @@ class WmsBackend final : public Backend {
  private:
   struct Conn {
     midi2::MidiEndpointConnection connection{nullptr};
-    winrt::event_token token{};
+    winrt::event_token token{}, lostToken{};
     std::shared_ptr<ConnectionGate> gate;
     std::wstring id;
     uint16_t source = 0;
   };
+
+  static constexpr uint64_t kCheckMs = 1000;
+
+  bool createSession() {
+    // Read first: if the service restarts right after, the next check notices.
+    servicePid_ = midiServicePid();
+    serviceRunning_ = !servicePid_ || *servicePid_ != 0;
+    session_ = midi2::MidiSession::Create(L"Alembic");
+    return bool(session_);
+  }
+
+  // Replaces a session whose service is gone. Without a running service there is none after.
+  // True if there is a new one.
+  bool renewSession() {
+    const auto pid = midiServicePid();
+    if (pid) serviceRunning_ = *pid != 0;
+    if (session_ && (!pid || !servicePid_ || *pid == *servicePid_)) return false;
+    if (session_) {
+      while (!conns_.empty()) closeConn(conns_.size() - 1);
+      try {
+        session_.Close();
+      } catch (...) {
+      }
+      session_ = nullptr;
+    }
+    return pid && *pid != 0 && createSession();
+  }
+
+  // Puts back what was chosen with open(). Every second, on the MTA thread.
+  void check() {
+    if (!link_.active()) return;
+    const bool renewed = renewSession();
+    if (renewed) {
+      std::lock_guard<std::mutex> lock(changeMutex_);
+      change_.serviceRestarted = changed_ = true;
+    }
+    if (!session_) return;
+    std::vector<MidiEndpoint> list;
+    enumerate(list);
+    std::vector<std::wstring> present;
+    for (const auto& e : list) present.push_back(e.id);
+    std::vector<MidiReconnect::Open> open;
+    for (const auto& c : conns_) open.push_back({c.id, c.gate->lost.load()});
+    const auto plan = link_.plan(present, open, GetTickCount64());
+    for (const auto& id : plan.close)
+      for (size_t i = conns_.size(); i-- > 0;)
+        if (conns_[i].id == id) closeConn(i);
+    for (const auto& e : list) {
+      if (std::find(plan.open.begin(), plan.open.end(), e.id) == plan.open.end()) continue;
+      std::wstring err;
+      const bool ok = openOne(e, &err);
+      link_.tried(e.id, ok, GetTickCount64());
+      if (ok) {
+        std::lock_guard<std::mutex> lock(changeMutex_);
+        changed_ = true;
+      }
+    }
+  }
 
   void enumerate(std::vector<MidiEndpoint>& out) {
     using F = midiEnum::MidiEndpointDeviceInformationFilters;
@@ -317,13 +433,15 @@ class WmsBackend final : public Backend {
               // never let an exception cross the WinRT ABI boundary
             }
           });
+      const auto lostToken = conn.EndpointDeviceDisconnected([gate](auto const&, auto const&) { gate->lost = true; });
       if (!conn.Open()) {
         conn.MessageReceived(token);
+        conn.EndpointDeviceDisconnected(lostToken);
         session_.DisconnectEndpointConnection(conn.ConnectionId());
         *err = L"Open() failed for " + info.name;
         return false;
       }
-      conns_.push_back(Conn{conn, token, gate, info.id, info.source});
+      conns_.push_back(Conn{conn, token, lostToken, gate, info.id, info.source});
       return true;
     } catch (const winrt::hresult_error& e) {
       *err = L"Opening " + info.name + L" failed: " + hrText(e.code()) + L" " + std::wstring(e.message());
@@ -332,16 +450,22 @@ class WmsBackend final : public Backend {
   }
 
   void closeOnMta() {
-    for (auto& c : conns_) {
-      dispatcher_->deactivate(*c.gate);  // no more PacketFn calls from this connection
-      try {
-        c.connection.MessageReceived(c.token);
-        if (session_) session_.DisconnectEndpointConnection(c.connection.ConnectionId());
-      } catch (...) {
-      }
-      c.connection = nullptr;
+    while (!conns_.empty()) closeConn(conns_.size() - 1);
+  }
+
+  void closeConn(size_t index) {
+    Conn c = std::move(conns_[index]);
+    conns_.erase(conns_.begin() + std::ptrdiff_t(index));
+    dispatcher_->deactivate(*c.gate, c.source);  // no more sink calls from this connection
+    try {
+      c.connection.MessageReceived(c.token);
+      c.connection.EndpointDeviceDisconnected(c.lostToken);
+      if (session_) session_.DisconnectEndpointConnection(c.connection.ConnectionId());
+    } catch (...) {
     }
-    conns_.clear();
+    std::lock_guard<std::mutex> lock(changeMutex_);
+    change_.closed.push_back(c.source);
+    changed_ = true;
   }
 
   void shutdownOnMta() {
@@ -373,6 +497,14 @@ class WmsBackend final : public Backend {
   midi2::MidiSession session_{nullptr};
   std::vector<Conn> conns_;
   bool timestampsAreQpc_ = true;
+  MidiReconnect link_;
+  std::optional<DWORD> servicePid_;  // the service session_ belongs to
+  // Shared with the control thread:
+  std::atomic<bool> serviceRunning_{true}, checking_{false};
+  std::mutex changeMutex_;
+  MidiLinkChange change_;  // guarded by changeMutex_, with changed_
+  bool changed_ = false;
+  uint64_t checkedMs_ = 0;  // control thread only
   // Declared last: constructed after (and stopped before) the members its thread uses.
   MtaThread mta_;
 };

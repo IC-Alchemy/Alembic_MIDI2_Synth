@@ -166,6 +166,22 @@ void Instrument::toEngine(const Ump& p, uint32_t take) {
     engineDropped_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void Instrument::playChannelVoice(const Ump& in, const Ump& stamped) {
+  const uint32_t take = recorder_.activeTake();
+  if (take && isChannelParameterController(stamped)) {
+    toEngine(stamped, take);
+  } else {
+    toEngine(in);
+    if (take) recorder_.capture(stamped, stamped.timeMicros);
+  }
+}
+
+void Instrument::releaseUmp(const Ump& in) {
+  Ump p = in;
+  if (!p.timeMicros) p.timeMicros = clockMicros();
+  playChannelVoice(in, p);
+}
+
 void Instrument::receiveUmp(const Ump& in) {
   // Stamp packets that arrive without a time (the on-screen keyboard) so the
   // monitor and the recorder see one clock.
@@ -177,16 +193,9 @@ void Instrument::receiveUmp(const Ump& in) {
       toEngine(in);
       break;
     case 0x2:
-    case 0x4: {
-      const uint32_t take = recorder_.activeTake();
-      if (take && isChannelParameterController(p)) {
-        toEngine(p, take);
-      } else {
-        toEngine(in);
-        if (take) recorder_.capture(p, p.timeMicros);
-      }
+    case 0x4:
+      playChannelVoice(in, p);
       break;
-    }
     case 0x3: {
       std::vector<uint8_t> payload;
       std::lock_guard<std::mutex> lock(inboxMutex_);

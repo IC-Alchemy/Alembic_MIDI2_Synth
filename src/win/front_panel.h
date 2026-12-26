@@ -146,6 +146,8 @@ class FrontPanel {
   float playCardHeight(const PatchModule& m, const ModuleDef& d, float width);
   void drawPlayCard(const PatchModule& m, const ModuleDef& d, ui::Rect r);
   void drawPlaySources(ui::Rect r);
+  void drawSourceTrace(ui::Rect r, float live);
+  void drawDestinations(ui::Rect r, const std::vector<PlayLink>& links);
   void drawMixer(ui::Rect r, const std::vector<PatchMixerChannel>& channels);
   void drawMixerStrip(ui::Rect r, const PatchMixerChannel* channel);
   void drawPlayKnobCell(const PatchModule& m, const ModuleDef& d, int index, ui::Rect cell);
@@ -187,9 +189,9 @@ class FrontPanel {
   // through zero to invert. Returns true when `amount` changed.
   bool transferControl(uint64_t wid, ui::Rect r, float& amount, float def, float limit, float live, bool bipolar,
                        ui::Color color, bool enabled);
-  // [amount][graph][invert][remove] right-aligned in `row`. Returns what is left for a label.
+  // A destination card or compact knob detail. Returns the space for its label.
   // `site` tells apart the places one link is drawn (its source's list, a knob's panel).
-  ui::Rect drawLinkControls(const PlayLink& link, ui::Rect row, bool large, uint64_t site);
+  ui::Rect drawLinkControls(const PlayLink& link, ui::Rect row, bool card, uint64_t site);
   std::wstring linkTargetLabel(const PlayLink& link, std::wstring* module = nullptr) const;
   bool linkTargetAnchor(const PlayLink& link, Anchor& out) const;
   void drawPlayLinkOverlay(ui::Rect area);
@@ -232,9 +234,9 @@ class FrontPanel {
     double seen = 0;
   };
   std::map<uint64_t, MixerMeterView> mixerMeters_;
-  std::array<bool, 3> playShowAllSources_{};
+  std::string playSource_;
+  float playRoutesScroll_ = 0;
   std::string playRevealModule_, playRevealSource_;
-  std::map<std::string, bool> playOpen_;  // sources whose destination list is unfolded (or folded)
   PortRef playDetails_, playEditSource_, playDragSource_, playDragTarget_;
   float playDragDepth_ = 0;
   float linkDragStart_ = 0;
@@ -264,6 +266,7 @@ class FrontPanel {
     int seen = 0;
   };
   std::map<std::string, History> history_;
+  History inputTrace_;
 
   struct EnvelopePreview {
     std::array<float, 4> stages;

@@ -174,6 +174,7 @@ if(ALEMBIC_BUILD_TESTS)
     tests/test_midi_file.cpp
     tests/test_midi_recorder.cpp
     tests/test_moog_ladder.cpp
+    tests/test_midi_link.cpp
     tests/test_monitor.cpp
     tests/test_arpeggiator.cpp
     tests/test_sequencer.cpp

@@ -285,19 +285,79 @@ struct Fold final : ModuleDsp {
   void process(ProcessArgs& a) override {
     const float rate = rateForSeconds(a.p[2], sr);
     for (int n = 0; n < a.frames; ++n) {
-      const float drive = std::clamp(a.p[0] + a.in[1][n] * 4.f, 1.f, 12.f);
+      const float drive = std::clamp(a.p[0] + a.in[1][n] * 4.f, 1.f, 8.f);
       a.out[0][n] = rpdspx86::fx_memoryfold(a.in[0][n], drive, a.p[1], rate, st);
     }
   }
 };
 
-// --- shape.ring: ringmod_diode ----------------------------------------------------------
+// --- shape.ring: diode or pure multiply with optional half-band oversampling -------------
 struct Ring final : ModuleDsp {
-  void prepare(float) override {}
+  static constexpr int kMaxStages = dsp::kHalfbandStages;
+  static constexpr int kMaxFactor = 1 << kMaxStages;
+  using UpChain = std::array<dsp::HalfbandUp, kMaxStages>;
+  std::array<UpChain, 3> up;
+  std::array<dsp::HalfbandDown, kMaxStages> down;
+  int stages = 0;
+  bool multiply = false;
+
+  void prepare(float) override {
+    const auto& firs = dsp::halfbandStageFirs();
+    for (size_t s = 0; s < firs.size(); ++s) {
+      for (auto& chain : up) chain[s].setup(&firs[s]);
+      down[s].setup(&firs[s]);
+    }
+  }
+
+  void reset() override {
+    for (auto& chain : up)
+      for (auto& stage : chain) stage.reset();
+    for (auto& stage : down) stage.reset();
+  }
+
+  void upsample(float input, UpChain& chain, float* buf) {
+    float tmp[kMaxFactor];
+    buf[0] = input;
+    for (int s = 0, count = 1; s < stages; ++s, count *= 2) {
+      for (int i = 0; i < count; ++i) chain[size_t(s)].process(buf[i], tmp[2 * i], tmp[2 * i + 1]);
+      std::copy_n(tmp, 2 * count, buf);
+    }
+  }
+
   void process(ProcessArgs& a) override {
+    const bool nextMultiply = a.p[2] > 0.5f;
+    const int nextStages = std::clamp(int(a.p[3]), 0, kMaxStages);
+    if (nextMultiply != multiply || nextStages != stages) {
+      multiply = nextMultiply;
+      stages = nextStages;
+      reset();
+    }
+    const float bias = a.p[0], gain = a.p[1];
+    if (stages == 0) {
+      for (int n = 0; n < a.frames; ++n) {
+        const float x = a.in[0][n], carrier = a.in[1][n];
+        const float y = multiply ? x * carrier
+                                 : rpdspx86::ringmod_diode(x, carrier, std::clamp(bias + a.in[2][n], 0.f, 1.f));
+        a.out[0][n] = y * gain;
+      }
+      return;
+    }
+
+    const int factor = 1 << stages;
     for (int n = 0; n < a.frames; ++n) {
-      const float bias = std::clamp(a.p[0] + a.in[2][n], 0.f, 1.f);
-      a.out[0][n] = rpdspx86::ringmod_diode(a.in[0][n], a.in[1][n], bias) * a.p[1];
+      float x[kMaxFactor], carrier[kMaxFactor], b[kMaxFactor];
+      upsample(a.in[0][n], up[0], x);
+      upsample(a.in[1][n], up[1], carrier);
+      if (multiply) {
+        for (int i = 0; i < factor; ++i) x[i] *= carrier[i];
+      } else {
+        // Match the audio paths' delay, then clamp at the same rate as the diodes.
+        upsample(bias + a.in[2][n], up[2], b);
+        for (int i = 0; i < factor; ++i) x[i] = rpdspx86::ringmod_diode(x[i], carrier[i], std::clamp(b[i], 0.f, 1.f));
+      }
+      for (int s = stages - 1, count = factor / 2; s >= 0; --s, count /= 2)
+        for (int i = 0; i < count; ++i) x[i] = down[size_t(s)].process(x[2 * i], x[2 * i + 1]);
+      a.out[0][n] = x[0] * gain;
     }
   }
 };
@@ -417,10 +477,16 @@ void registerFilters(std::vector<ModuleDef>& r) {
                         {In("in", "In"), In("cv", "Drive CV", PortKind::Cv)}, {Out("out", "Out")},
                         {P("drive", "Drive", 1, 8, 2.5f), P("memory", "Memory", 0, 1, 0.3f),
                          P("tau", "Memory time", 0.0005f, 1, 0.02f, Curve::Exp, "s")}));
-  r.push_back(def<Ring>("shape.ring", "Diode Ring", S, "ringmod_diode recipe",
-                        "Transformer-style ring mod with carrier bleed.", Rate::Voice,
-                        {In("in", "In"), In("carrier", "Carrier"), In("bias", "Bias CV", PortKind::Cv)},
-                        {Out("out", "Out")}, {P("bias", "Bias", 0, 1, 0.3f), P("gain", "Gain", 0, 4, 1)}));
+  {
+    std::vector<ParamSpec> params{P("bias", "Bias", 0, 1, 0.3f), P("gain", "Gain", 0, 4, 1),
+                                  PE("mode", "Mode", {"Diode", "Multiply"}),
+                                  PE("quality", "Oversampling", {"1x", "2x", "4x", "8x"})};
+    params[2].modulatable = params[3].modulatable = false;
+    r.push_back(def<Ring>("shape.ring", "Ring Mod", S, "ringmod_diode, multiply, half-band FIR",
+                          "Diode or clean multiply. Bias affects Diode only; oversampling adds a short delay.", Rate::Voice,
+                          {In("in", "In"), In("carrier", "Carrier"), In("bias", "Bias CV", PortKind::Cv)},
+                          {Out("out", "Out")}, params));
+  }
   r.push_back(def<OctDown>("shape.octdown", "Octave Down", S, "pitch_octdown recipe",
                            "Analog-style sub octave that follows the input's envelope.", Rate::Voice, {In("in", "In")},
                            {Out("out", "Out")}, {P("mix", "Sub mix", 0, 1, 0.5f)}));

@@ -45,6 +45,7 @@ sanitizers and interop test run.
 |---|---|---|
 | Audio (WASAPI callback) | `Engine::process` | allocates, locks, or touches the patch |
 | MIDI callbacks | `Instrument::receiveUmp`, `receiveSysEx` (both only push to queues) | sends MIDI |
+| Windows MIDI Services worker (`mta_thread.h`) | Opens, closes and sends; once a second compares the open inputs with what exists and with the service's process id, and reconnects (`host/midi_link.h`) | touches the engine, except note offs for a lost input (`Instrument::releaseUmp`) |
 | Control (the window's thread) | `Instrument::tick` every frame: drains the CI inbox, answers, sends notifies; all patch edits and `commit` | blocks on audio |
 
 `Engine::sendUmp` and `Engine::command` are lock-free and safe from any thread.

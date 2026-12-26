@@ -61,6 +61,9 @@ void MidiIo::closeAll() {
   if (impl_->backend) impl_->backend->closeAll();
 }
 
+bool MidiIo::maintain(MidiLinkChange* change) { return impl_->backend && impl_->backend->maintain(change); }
+bool MidiIo::serviceRunning() const { return !impl_->backend || impl_->backend->serviceRunning(); }
+
 std::vector<std::pair<std::string, uint16_t>> MidiIo::openSources() {
   std::vector<std::pair<std::string, uint16_t>> out;
   if (!impl_->backend) return out;

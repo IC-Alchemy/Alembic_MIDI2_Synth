@@ -31,7 +31,7 @@ constexpr float kEnvelopePlayPlotH = 80.f, kEnvelopeFocusPlotH = 124.f;
 constexpr float kEnvelopeKnobW = 50.f, kEnvelopeKnobH = 50.f;
 constexpr float kEnvelopeKnobRadius = 13.f, kEnvelopeKnobY = 19.f;
 constexpr float kRouteDefault = 0.25f;  // depth of a new route
-constexpr float kLinkRowH = 52.f, kLinkDetailH = 64.f;  // rows that hold a scale/invert graph
+constexpr float kLinkDetailH = 64.f;  // rows that hold a scale/invert graph
 
 constexpr const wchar_t* kPageNames[] = {L"Play",      L"Sequencer", L"Presets", L"Intonation", L"Launchpad",
                                        L"MIDI-CI",   L"Monitor",   L"Patch",   L"Clip Player"};
@@ -220,17 +220,6 @@ void drawCrossGlyph(Gfx& g, Rect b, Color c) {
   g.line(b.cx() - d, b.cy() + d, b.cx() + d, b.cy() - d, c, 1.3f, g.roundCap());
 }
 
-// A small chevron pointing down (open) or right (folded).
-void drawChevron(Gfx& g, float cx, float cy, bool open, Color c) {
-  if (open) {
-    const D2D1_POINT_2F p[3] = {{cx - 3.5f, cy - 1.5f}, {cx + 3.5f, cy - 1.5f}, {cx, cy + 2.5f}};
-    g.fillPolygon(p, 3, c);
-  } else {
-    const D2D1_POINT_2F p[3] = {{cx - 1.5f, cy - 3.5f}, {cx - 1.5f, cy + 3.5f}, {cx + 2.5f, cy}};
-    g.fillPolygon(p, 3, c);
-  }
-}
-
 void scrollArea(Ui& ui, Rect r, float contentH, float& scroll) {
   if (r.h <= 0) return;
   const float maxScroll = std::max(0.f, contentH - r.h);
@@ -325,7 +314,10 @@ const Patch& FrontPanel::patch() const { return inst.engine().patch(); }
 void FrontPanel::setPage(int p) {
   if (p < 0 || p >= PageCount || page_ == p) return;
   ui.dismissPopup();
-  if (page_ == Play || p == Play) escape();
+  if (page_ == Play || p == Play) {
+    escape();
+    inputTrace_ = {};
+  }
   if (p == Presets) {
     presetPreview_ = -1;
     presetsDetailScroll_ = 0.f;
@@ -342,7 +334,7 @@ void FrontPanel::armAssignment(const std::string& key) {
 
 void FrontPanel::showRoutes(const std::string& key) {
   setPage(Play);
-  playOpen_[key] = true;
+  escape();
   playRevealSource_ = key;
 }
 
@@ -375,7 +367,6 @@ void FrontPanel::beginFrame() {
     selectPlayPart({});
     playRevealSource_.clear();
     playRevealModule_.clear();
-    playOpen_.clear();
     history_.clear();
     envelopePreviews_.clear();
   }
@@ -492,10 +483,11 @@ void FrontPanel::drawPlay(Rect r) {
   drawPlayAssignment(assignment);
 
   const auto channels = patch().mixerChannels();
-  const float mixerW = std::min(20.f + 84.f * float(channels.size() + 1), r.w * 0.50f);
+  // Let the mixer scroll before it crowds out the graphs or the sound controls.
+  const float mixerW = std::min({20.f + 84.f * float(channels.size() + 1), r.w * 0.50f, r.w - 800.f});
   const Rect mixer = cutRight(r, mixerW, 12);
-  const float sourceW = std::clamp(r.w * 0.2f, 150.f, 272.f);
-  const float fxW = std::clamp(r.w * 0.25f, 160.f, 360.f);
+  const float sourceW = std::clamp(r.w * 0.46f, 450.f, 1220.f);
+  const float fxW = std::clamp(r.w * 0.19f, 178.f, 360.f);
   Rect sources = cutLeft(r, sourceW, 12);
   Rect fx = cutRight(r, fxW, 12);
   Rect sound = r;
@@ -504,7 +496,7 @@ void FrontPanel::drawPlay(Rect r) {
     cutTop(column, 30);
     return column;
   };
-  drawPlaySources(startColumn(sources, L"SOURCES", th::mod));
+  drawPlaySources(startColumn(sources, L"EXPRESSION ROUTING", th::mod));
   drawPlayCards(startColumn(sound, L"SOUND", th::copper), false, playSoundScroll_);
   drawPlayCards(startColumn(fx, L"FX", th::glass), true, playFxScroll_);
   drawMixer(mixer, channels);
@@ -1324,6 +1316,9 @@ bool FrontPanel::isPlayModule(const PatchModule& m, const ModuleDef& d, bool eff
 void FrontPanel::selectPlayPart(const std::string& part) {
   const auto parts = patch().noteIns();
   playPart_ = !part.empty() || parts.empty() ? part : parts.front();
+  playSource_.clear();
+  playRoutesScroll_ = 0;
+  inputTrace_ = {};
   playSourcesScroll_ = playSoundScroll_ = playFxScroll_ = 0;
   playRevealModule_.clear();
   playRevealSource_.clear();
@@ -1651,7 +1646,16 @@ bool FrontPanel::transferControl(uint64_t wid, Rect r, float& amount, float def,
   const Color c = enabled ? color : th::faint;
   gfx.fillRound(r, 3, active ? mix(th::inset, color, 0.14f) : hov ? th::panelHi : th::inset);
   gfx.strokeRound(r, 3, active ? alpha(color, 0.9f) : hov ? alpha(color, 0.6f) : th::border);
-  const Rect in = r.inset(3.f, 2.5f);
+  const bool expanded = r.h >= 72.f;
+  const Rect in = expanded ? r.inset(8, 7) : r.inset(3.f, 2.5f);
+  if (expanded) {
+    for (int i = 1; i < 8; ++i) {
+      const float x = in.x + in.w * float(i) / 8.f;
+      gfx.line(x, in.y, x, in.b(), th::grid);
+    }
+    gfx.line(in.x, in.y, in.r(), in.y, th::grid);
+    gfx.line(in.x, in.b(), in.r(), in.b(), th::grid);
+  }
   const float mid = in.cy(), half = in.h * 0.5f;
   gfx.line(in.x, mid, in.r(), mid, alpha(th::faint, 0.6f), 1.f);
   if (in.h >= 30.f) {  // guides at +/-50%, so the amount reads without the number
@@ -1674,12 +1678,18 @@ bool FrontPanel::transferControl(uint64_t wid, Rect r, float& amount, float def,
   if (enabled && std::isfinite(live)) {
     const float v = bipolar ? std::clamp(live, -1.f, 1.f) : std::clamp(live, 0.f, 1.f);
     const float px = bipolar ? in.cx() + v * in.w * 0.5f : in.x + v * in.w;
-    gfx.fillCircle(px, mid - a * v * half, in.h >= 30.f ? 3.f : 2.2f, th::text);
+    const float py = mid - a * v * half;
+    if (expanded) {
+      gfx.line(px, in.y, px, in.b(), alpha(c, 0.55f));
+      gfx.line(in.x, py, px, py, alpha(c, 0.55f), 1.f, gfx.dashed());
+      gfx.fillCircle(px, py, 7, alpha(c, 0.35f));
+    }
+    gfx.fillCircle(px, py, expanded ? 4.f : 3.f, th::text);
   }
   return changed;
 }
 
-Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, uint64_t site) {
+Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool card, uint64_t site) {
   const std::string key = keyOf(link.from);
   const std::string shown = displayKey(link);
   const Color color = srcColor(shown);
@@ -1690,7 +1700,15 @@ Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, ui
   const bool adjustable = linkAdjustable(link) && !muted;
   bool lit = false;
 
-  const Rect remove = cutRight(row, 16, 1);
+  Rect plot = row;
+  Rect depth;
+  if (card) {
+    row = cutTop(plot, 40, 5);
+    Rect controls = cutRight(row, 62, 3);
+    depth = cutTop(controls, 20);
+    row = Rect{row.x, controls.y, controls.r() - row.x, controls.h};
+  }
+  const Rect remove = cutRight(row, card ? 23.f : 16.f, 1);
   const uint64_t removeId = id("link-remove", salt);
   const bool removeHot = ui.hit(removeId, remove);
   ui.pressedOn(removeId);
@@ -1703,7 +1721,7 @@ Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, ui
   drawCrossGlyph(gfx, remove, removeHot ? th::bad : th::faint);
   const bool removeClicked = ui.clickedOn(removeId);
 
-  const Rect invert = cutRight(row, 18, 2);
+  const Rect invert = cutRight(row, card ? 24.f : 18.f, 2);
   const uint64_t invertId = id("link-invert", salt);
   const bool invertHot = ui.hit(invertId, invert) && adjustable;
   if (adjustable) ui.pressedOn(invertId);
@@ -1717,9 +1735,8 @@ Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, ui
   }
   drawInvertGlyph(gfx, invert, !adjustable ? th::ghost : inverted ? color : invertHot ? th::text : th::faint);
 
-  const float graphW = large ? 72.f : 56.f, graphH = large ? 60.f : 48.f;
-  const Rect graphCell = cutRight(row, graphW, 3);
-  const Rect graph{graphCell.x, graphCell.cy() - graphH * 0.5f, graphW, graphH};
+  const Rect footer = card ? cutBottom(plot, 18, 4) : Rect{};
+  const Rect graph = card ? plot : cutRight(row, 72, 3).inset(0, 2);
   float amount = link.effective;
   const PatchModule* source = patch().find(link.from.module);
   const float live = sourceValue(key, source ? patch().partOf(*source) : playPart_);
@@ -1736,9 +1753,16 @@ Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, ui
     ui.tooltip(muted ? L"Muted: an amount on the Patch page is at 0%" : L"Audio cables pass at full level");
   }
 
-  const Rect number = cutRight(row, large ? 36.f : 31.f, 2);
-  const Color numberColor = amount == 0.f ? th::faint : inverted ? mix(color, th::text, 0.35f) : th::dim;
-  gfx.text(fmt(L"%+.0f%%", amount * 100), number, Font::MonoSmall, numberColor, HA::R);
+  const Rect number = card ? depth : cutRight(row, 36, 2);
+  gfx.text(fmt(L"%+.0f%%", amount * 100), number, card ? Font::Big : Font::MonoSmall,
+           card || inverted ? color : th::dim, HA::R);
+  if (card) {
+    const std::wstring input = link.via ? L"Via " + W(link.from.module) : L"Input";
+    const std::wstring signal = std::isfinite(live) ? fmt(L"  %+.1f%%", live * 100) : L"  -";
+    gfx.text(input + signal, Rect{footer.x, footer.y, footer.w * 0.6f, footer.h}, Font::Small, th::dim);
+    gfx.text(std::isfinite(live) ? fmt(L"Out  %+.1f%%", live * amount * 100) : L"Out  -",
+             footer, Font::MonoBold, color, HA::R);
+  }
 
   if (lit) {
     hiSourceNext_ = shown;
@@ -1747,7 +1771,7 @@ Rect FrontPanel::drawLinkControls(const PlayLink& link, Rect row, bool large, ui
   if (changed) setLinkAmount(link, amount);
   if (ui.clickedOn(invertId) && adjustable) setLinkAmount(link, -link.effective);
   if (removeClicked) removePlayLink(link);
-  return row;
+  return card ? Rect{row.x, depth.y, row.w, row.h + depth.h} : row;
 }
 
 std::wstring FrontPanel::linkTargetLabel(const PlayLink& link, std::wstring* module) const {
@@ -1872,10 +1896,13 @@ void FrontPanel::drawPlayLinkOverlay(Rect area) {
 // ------------------------------------------------------------------ Play sources
 void FrontPanel::drawPlaySources(Rect r) {
   r = r.inset(8, 4);
+  const float listWidth = std::clamp(r.w * 0.30f, 164.f, 224.f);
+  Rect rail = cutLeft(r, listWidth, 10);
+  gfx.line(rail.r() + 3, r.y, rail.r() + 3, r.b(), th::border);
   const uint64_t lfoId = id("play-add-lfo");
-  if (ui.button(lfoId, cutTop(r, 24, 8), L"+ Add LFO")) addPlayLfo();
+  if (ui.button(lfoId, cutBottom(rail, 24, 8), L"+ Add LFO")) addPlayLfo();
   if (ui.isHot(lfoId)) ui.tooltip(L"Add an LFO to this part and select it for assignment");
-  if (r.h <= 0) return;
+  if (rail.h <= 0 || r.w < 200.f) return;
 
   std::array<std::vector<Src>, 3> groups;
   const Patch& p = patch();
@@ -1890,7 +1917,7 @@ void FrontPanel::drawPlaySources(Rect r) {
       if (m && p.partOf(*m) == playPart_) groups[1].push_back(std::move(source));
     }
   }
-  // The expressive inputs first; the note's own wiring (pitch, gate) last, folded.
+  // The expressive inputs first; the note's own wiring (pitch, gate) last.
   constexpr std::string_view firstInputs[] = {"note:vel", "note:press", "ctl:mod", "note:timbre", "ctl:expr"};
   const auto wiring = [](const std::string& key) { return key == "note:pitch" || key == "note:gate"; };
   auto priority = [&](const Src& src) {
@@ -1905,18 +1932,34 @@ void FrontPanel::drawPlaySources(Rect r) {
     return rank(a) < rank(b);
   });
 
-  // Sources that move something lead their group, with what they move listed under them,
-  // including what they reach through an attenuverter or slew.
+  // A utility that feeds other links has its own graph but is not a final destination.
+  const auto destinationCount = [](const std::vector<PlayLink>& links) {
+    size_t count = 0;
+    for (size_t i = 0; i < links.size(); ++i)
+      if (i + 1 == links.size() || links[i + 1].via <= links[i].via) ++count;
+    return count;
+  };
+
+  // Keep routed controls ahead of unused sources within each group.
   std::map<std::string, std::vector<PlayLink>> destinations;
-  std::array<size_t, 3> routed{};
-  for (size_t group = 0; group < groups.size(); ++group) {
-    auto& list = groups[group];
+  for (auto& list : groups) {
     for (const auto& src : list) destinations[src.key] = playReach(src.key);
-    const auto split = std::stable_partition(list.begin(), list.end(), [&](const Src& src) {
+    std::stable_partition(list.begin(), list.end(), [&](const Src& src) {
       return !destinations[src.key].empty() && !wiring(src.key);
     });
-    routed[group] = size_t(split - list.begin());
   }
+
+  // Keep the selected graphs visible after assignment ends.
+  std::string next = playRevealSource_.empty() ? playSource_ : playRevealSource_;
+  if (!destinations.count(next))
+    next = destinations.at("note:press").empty() ? groups[0].front().key : "note:press";
+  const auto selectSource = [&](const std::string& key) {
+    if (playSource_ == key) return;
+    playSource_ = key;
+    inputTrace_ = {};
+    playRoutesScroll_ = 0;
+  };
+  selectSource(next);
   // The sources that reach the control under the pointer.
   std::set<std::string> lit;
   if (!hiTarget_.module.empty())
@@ -1925,186 +1968,188 @@ void FrontPanel::drawPlaySources(Rect r) {
       lit.insert(displayKey(link));
     }
 
-  constexpr const wchar_t* titles[] = {L"EXPRESSION", L"MODULATORS", L"MACROS"};
-  constexpr size_t spare[] = {4, 3, 0};  // unused sources shown before "more"
-  // Revealing a source from a macro or device opens its group and scrolls it into view.
-  for (size_t group = 0; group < groups.size() && !playRevealSource_.empty(); ++group) {
-    const auto& list = groups[group];
-    const auto found = std::find_if(list.begin(), list.end(), [&](const Src& s) { return s.key == playRevealSource_; });
-    if (found == list.end()) continue;
-    if (size_t(found - list.begin()) >= routed[group] + spare[group]) playShowAllSources_[group] = true;
-  }
+  constexpr const wchar_t* titles[] = {L"MIDI INPUTS", L"MODULATORS", L"MACROS"};
 
-  gfx.pushClip(r);
-  ui.setHitClip(r);
-  Rect body = r.inset(0, 2);
-  body.w -= 8;  // scroll indicator
+  gfx.pushClip(rail);
+  ui.setHitClip(rail);
+  Rect body = rail;
+  body.w -= 7;
   body.y -= playSourcesScroll_;
-  const auto visibleIn = [&](const Rect& row) { return row.b() > r.y && row.y < r.b(); };
   for (size_t group = 0; group < groups.size(); ++group) {
-    const auto& list = groups[group];
-    gfx.text(titles[group], cutTop(body, 20), Font::Header, th::dim);
-    if (list.empty()) gfx.text(L"No modulators in this part yet", cutTop(body, 22), Font::Small, th::faint);
-    const size_t shown = playShowAllSources_[group] ? list.size() : std::min(list.size(), routed[group] + spare[group]);
-    for (size_t n = 0; n < shown; ++n) {
-      const Src& src = list[n];
-      const std::string& key = src.key;
+    gfx.text(titles[group], cutTop(body, 23), Font::Header, th::dim);
+    for (const auto& src : groups[group]) {
+      const auto& key = src.key;
       const auto& links = destinations[key];
-      const bool hasLinks = !links.empty();
-      size_t moves = 0;  // controls it moves, not counting the utilities on the way
-      for (size_t i = 0; i < links.size(); ++i)
-        if (i + 1 == links.size() || links[i + 1].via <= links[i].via) ++moves;
-      const auto folded = playOpen_.find(key);
-      const bool open = hasLinks && (folded != playOpen_.end() ? folded->second
-                                                                : !wiring(key) && rootSource(key).empty());
+      const size_t moves = destinationCount(links);
       const Color color = srcColor(key);
-      Rect row = cutTop(body, 24, 2);
-      sourceAnchors_[key] = Anchor{row.r() - 2.f, row.cy(), 0.f, r};
+      Rect row = cutTop(body, 31, 3);
+      sourceAnchors_[key] = Anchor{row.r() - 2.f, row.cy(), 0.f, rail};
       if (key == playRevealSource_) {
-        if (row.y < r.y || row.b() > r.b()) playSourcesScroll_ = row.y + playSourcesScroll_ - r.y;
+        if (row.y < rail.y || row.b() > rail.b()) playSourcesScroll_ += row.y - rail.y;
         playRevealSource_.clear();
       }
-      if (visibleIn(row)) {
-        const uint64_t srcId = id("play-source", hs(key));
-        const bool hov = ui.hit(srcId, row);
-        ui.pressedOn(srcId);
-        if (ui.clickedOn(srcId)) {
-          if (armed_ == key) escape();
-          else armAssignment(key);
-        }
-        const bool armed = armed_ == key;
-        const bool bright = armed || hasLinks;
-        if (hov) hiSourceNext_ = key;
-        const bool glow = hov || hiSource_ == key || lit.count(key) != 0;
-        gfx.fillRound(row, 4, armed ? alpha(color, 0.24f) : glow ? th::panelHi : hasLinks ? th::inset : alpha(th::inset, 0.5f));
-        gfx.strokeRound(row, 4, armed ? color : glow ? alpha(color, 0.75f) : alpha(th::border, hasLinks ? 1.f : 0.6f));
-        gfx.fillRound(Rect{row.x + 3, row.y + 5, 3, row.h - 10}, 1.5f, bright ? color : alpha(color, 0.35f));
-
-        const std::wstring badge = sourceBadge(key);
-        const Rect pill{row.x + 11, row.cy() - 7, std::max(24.f, gfx.textWidth(badge, Font::Tiny) + 9.f), 14};
-        gfx.fillRound(pill, 3, alpha(color, bright ? 0.3f : 0.12f));
-        gfx.text(badge, pill, Font::Tiny, bright ? th::text : th::dim, HA::C);
-
-        Rect label{pill.r() + 7, row.y, row.r() - pill.r() - 11, row.h};
-        if (hasLinks) {
-          // Fold control: how many controls it moves, and whether they're listed.
-          const Rect fold = cutRight(label, 30, 2);
-          const uint64_t foldId = id("play-fold", hs(key));
-          const bool foldHot = ui.hit(foldId, fold);
-          ui.pressedOn(foldId);
-          if (foldHot) {
-            gfx.fillRound(fold.inset(1, 4), 3, alpha(color, 0.18f));
-            ui.cursor = IDC_HAND;
-            ui.tooltip(open ? L"Hide what it moves" : L"Show what it moves");
-          }
-          gfx.text(std::to_wstring(moves), Rect{fold.x, fold.y, fold.w - 13, fold.h}, Font::MonoSmall,
-                   th::text, HA::R);
-          drawChevron(gfx, fold.r() - 7, fold.cy(), open, foldHot ? th::text : th::dim);
-          if (ui.clickedOn(foldId)) playOpen_[key] = !open;
-        }
-        gfx.text(src.label, Rect{label.x, label.y, label.w, label.h - 3}, Font::Small, bright ? th::text : th::dim);
-        // Live level, under the name.
-        const float live = sourceValue(key, playPart_);
-        const Rect meter{label.x, row.b() - 6, std::max(0.f, label.w - 4), 2};
-        gfx.fill(meter, alpha(th::ghost, 0.8f));
-        if (std::isfinite(live)) {
-          if (sourceBipolar(key)) {
-            const float v = std::clamp(key == "note:pitch" ? live / 4.f : live, -1.f, 1.f) * meter.w * 0.5f;
-            gfx.fill(Rect{meter.cx() + std::min(0.f, v), meter.y, std::fabs(v), meter.h}, color);
-          } else {
-            gfx.fill(Rect{meter.x, meter.y, meter.w * std::clamp(live, 0.f, 1.f), meter.h}, color);
-          }
-        }
-        if (hov) {
-          ui.cursor = IDC_HAND;
-          const std::wstring value = !std::isfinite(live) ? L"not in the patch yet"
-                                     : key == "note:pitch" ? fmt(L"%+.2f oct", live)
-                                                           : fmt(L"%.0f%%", live * 100);
-          const std::wstring reach = hasLinks ? L"  ·  moves " + std::to_wstring(moves) +
-                                                    (moves == 1 ? L" control" : L" controls")
-                                              : L"";
-          ui.tooltip(src.label + L" " + value + reach + (armed ? L"  ·  Click to finish" : L"  ·  Click to assign"));
-        }
+      if (row.b() <= rail.y || row.y >= rail.b()) continue;
+      const uint64_t srcId = id("play-source", hs(key));
+      const bool hov = ui.hit(srcId, row);
+      ui.pressedOn(srcId);
+      if (ui.clickedOn(srcId)) {
+        selectSource(key);
+        if (armed_ == key) escape();
+        else armAssignment(key);
       }
-      if (open) {
-        for (size_t i = 0; i < links.size(); ++i) {
-          const PlayLink& link = links[i];
-          Rect dest = cutTop(body, kLinkRowH, i + 1 == links.size() ? 0.f : 2.f);
-          if (!visibleIn(dest)) continue;
-          // A wire from the source down to each thing it moves; what it reaches through a
-          // utility hangs off the utility's row.
-          const float indent = 10.f * float(link.via);
-          const float wire = row.x + 7.5f + indent;
-          const bool selected = hiSource_ == key && hiLinkTo_ == link.to;
-          const Color wireColor = alpha(color, selected ? 0.95f : link.via ? 0.3f : 0.45f);
-          // A level's wire runs on while a later row sits at that level before the tree
-          // climbs above it.
-          const auto continues = [&](int level) {
-            for (size_t j = i + 1; j < links.size(); ++j)
-              if (links[j].via <= level) return links[j].via == level;
-            return false;
-          };
-          gfx.line(wire, dest.y - 2.f, wire, continues(link.via) ? dest.b() + 1.f : dest.cy(), wireColor, 1.2f);
-          gfx.line(wire, dest.cy(), wire + 7.f, dest.cy(), wireColor, 1.2f);
-          for (int level = 0; level < link.via; ++level)
-            if (continues(level)) {
-              const float x = row.x + 7.5f + 10.f * float(level);
-              gfx.line(x, dest.y - 2.f, x, dest.b() + 1.f, alpha(color, 0.45f), 1.2f);
-            }
-          Rect line = dest;
-          cutLeft(line, 17 + indent);
-          const Rect labelArea = drawLinkControls(link, line, false, hs("sources:" + key) + i);
-
-          const PatchModule* dst = patch().find(link.to.module);
-          const ModuleDef* d = dst ? findModule(dst->type) : nullptr;
-          std::wstring module;
-          // A utility the source passes through heads the rows it leads to.
-          const bool hub = i + 1 < links.size() && links[i + 1].via > link.via;
-          std::wstring name = linkTargetLabel(link, &module);
-          if (hub) name = L"through";
-          const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
-          const uint64_t destId = id("play-reveal-target", salt);
-          const PortSpec* port = link.cable && d ? endpointSpec(d, link.to.port, true) : nullptr;
-          const int index = !d ? -1 : link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
-          const bool canReveal = d && index >= 0 && (d->category != "I/O" || isEffect(*d) || d->type == "io.voice");
-          const bool hov = ui.hit(destId, labelArea);
-          ui.pressedOn(destId);
-          if (hov) {
-            hiSourceNext_ = key;
-            hiLinkToNext_ = link.to;
-            gfx.fillRound(labelArea, 3, th::panelHi);
-            if (canReveal) ui.cursor = IDC_HAND;
-            ui.tooltip(module + L" · " + name + (canReveal ? L"  ·  Click to show it" : L""));
-          }
-          if (canReveal && ui.clickedOn(destId)) {
-            escape();
-            revealPlayTarget({link.to.module, d->params[size_t(index)].key});
-            if (!link.cable) playEditSource_ = link.from;
-          }
-          const Rect text = labelArea.inset(4, 0);
-          gfx.text(name, Rect{text.x, text.cy() - 14.f, text.w, 14.f}, Font::Small,
-                   selected || hov ? th::text : mix(th::dim, th::text, 0.5f));
-          gfx.text(module, Rect{text.x, text.cy() + 1.f, text.w, 13.f}, Font::Tiny, th::faint);
-        }
+      const bool selected = playSource_ == key;
+      const bool glow = hov || hiSource_ == key || lit.count(key);
+      const bool bright = selected || glow || moves;
+      gfx.fillRound(row, 4, selected ? alpha(color, 0.16f) : glow ? th::panelHi : th::inset);
+      gfx.strokeRound(row, 4, selected ? color : glow ? alpha(color, 0.7f) : th::border);
+      Rect label = row.inset(6, 0);
+      const Rect badge = cutLeft(label, 29, 6).inset(0, 7);
+      gfx.fillRound(badge, 3, alpha(color, bright ? 0.25f : 0.1f));
+      gfx.text(sourceBadge(key), badge, Font::Tiny, bright ? th::text : th::dim, HA::C);
+      if (moves) gfx.text(std::to_wstring(moves), cutRight(label, 16), Font::MonoBold, color, HA::R);
+      gfx.text(src.label, label, Font::Label, bright ? th::text : th::dim);
+      const float live = sourceValue(key, playPart_);
+      const Rect meter{row.x + 5, row.b() - 4, row.w - 10, 2};
+      gfx.fill(meter, th::border);
+      if (std::isfinite(live)) {
+        const bool bipolar = sourceBipolar(key);
+        const float v = std::clamp(key == "note:pitch" ? live / 4.f : live, bipolar ? -1.f : 0.f, 1.f);
+        const float w = v * meter.w * (bipolar ? 0.5f : 1.f);
+        gfx.fill(Rect{(bipolar ? meter.cx() : meter.x) + std::min(0.f, w), meter.y, std::fabs(w), meter.h}, color);
       }
-      cutTop(body, open ? 6.f : 0.f);
-    }
-    // Sources past "more" anchor their lines on the button that reveals them.
-    const bool expandable = list.size() > routed[group] + spare[group];
-    if (expandable) {
-      const size_t hidden = list.size() - shown;
-      const std::wstring label = playShowAllSources_[group] ? L"Show fewer" : L"Show " + std::to_wstring(hidden) + L" more";
-      const Rect more = cutTop(body, 20, 4);
-      for (size_t n = shown; n < list.size(); ++n) sourceAnchors_[list[n].key] = Anchor{more.r() - 2.f, more.cy(), 0.f, r};
-      if (ui.button(id("play-more-sources", group), more, label)) playShowAllSources_[group] = !playShowAllSources_[group];
+      if (hov) {
+        hiSourceNext_ = key;
+        ui.cursor = IDC_HAND;
+        ui.tooltip(src.label + (armed_ == key ? L"  ·  Click to finish" : L"  ·  Click to view and assign"));
+      }
     }
     cutTop(body, 8);
   }
   ui.clearHitClip();
   gfx.popClip();
-  // Derive content height from the offset used to draw, even when Reveal moved the scroll position.
-  const float content = r.h - body.h;
-  scrollArea(ui, r, content, playSourcesScroll_);
+  scrollArea(ui, rail, rail.h - body.h, playSourcesScroll_);
+
+  const auto& links = destinations.at(playSource_);
+  const float live = sourceValue(playSource_, playPart_);
+  drawSourceTrace(cutTop(r, std::clamp(r.h * 0.2f, 94.f, 178.f), 8), live);
+  Rect heading = cutTop(r, 22, 5);
+  gfx.text(L"DESTINATIONS", cutLeft(heading, 94), Font::Header, th::dim);
+  gfx.text(std::to_wstring(destinationCount(links)), cutLeft(heading, 25), Font::MonoBold, srcColor(playSource_));
+  if (!links.empty()) gfx.text(L"Drag vertically for depth", heading, Font::Small, th::dim, HA::R);
+  sourceAnchors_[playSource_] = Anchor{r.r(), heading.cy(), 0, heading};
+  drawDestinations(r, links);
+}
+
+void FrontPanel::drawSourceTrace(Rect r, float live) {
+  const Color color = srcColor(playSource_);
+  const bool bipolar = sourceBipolar(playSource_);
+  const bool pitch = playSource_ == "note:pitch";
+  const bool available = std::isfinite(live);
+  gfx.fillRound(r, 5, th::inset);
+  gfx.strokeRound(r, 5, alpha(color, 0.45f));
+  Rect body = r.inset(10, 7);
+  Rect title = cutTop(body, 24, 5);
+  const bool armed = armed_ == playSource_;
+  if (ui.button(id("route-assign", hs(playSource_)), cutRight(title, 72, 6), armed ? L"Done" : L"+ Assign", armed)) {
+    if (armed) escape();
+    else armAssignment(playSource_);
+  }
+  const std::wstring value = !available ? L"--" : pitch ? fmt(L"%+.2f oct", live) : fmt(L"%.1f%%", live * 100);
+  gfx.text(value, cutRight(title, pitch ? 72.f : 56.f, 4), Font::MonoBold, color, HA::R);
+  const std::wstring label = sourceLabel(playSource_);
+  gfx.text(label, title, gfx.textWidth(label, Font::Title) <= title.w ? Font::Title : Font::Bold, color);
+  const Rect plot = body.inset(0, 3);
+  const float base = bipolar ? plot.cy() : plot.b();
+  for (int i = 1; i < 8; ++i) {
+    const float x = plot.x + plot.w * float(i) / 8.f;
+    gfx.line(x, plot.y, x, plot.b(), th::grid);
+  }
+  gfx.line(plot.x, base, plot.r(), base, th::borderHi);
+  if (!available) {
+    gfx.text(L"Assign to a knob to start monitoring", plot, Font::Label, th::dim, HA::C);
+    return;
+  }
+  History& h = inputTrace_;
+  h.v[h.at] = live;
+  h.at = (h.at + 1) % h.v.size();
+  h.seen = std::min(h.seen + 1, int(h.v.size()));
+  std::array<D2D1_POINT_2F, std::tuple_size_v<decltype(h.v)>> points;
+  for (int i = 0; i < h.seen; ++i) {
+    const size_t age = size_t(h.seen - 1 - i);
+    const float sample = h.v[(h.at + h.v.size() - 1 - age) % h.v.size()];
+    const float v = std::clamp(pitch ? sample / 4.f : sample, bipolar ? -1.f : 0.f, 1.f);
+    const float x = plot.r() - plot.w * float(age) / float(h.v.size() - 1);
+    points[size_t(i)] = {x, base - v * (base - plot.y)};
+  }
+  if (h.seen > 1) gfx.polyline(points.data(), size_t(h.seen), color, 1.8f);
+  const auto last = points[size_t(h.seen - 1)];
+  gfx.fillCircle(last.x, last.y, 5.f, alpha(color, 0.28f));
+  gfx.fillCircle(last.x, last.y, 2.8f, color);
+  if (plot.contains(ui.in.mx, ui.in.my)) ui.tooltip(L"Recent source level for this part's focus voice");
+}
+
+void FrontPanel::drawDestinations(Rect r, const std::vector<PlayLink>& links) {
+  const Color color = srcColor(playSource_);
+  if (links.empty()) {
+    gfx.fillRound(r, 5, th::inset);
+    gfx.text(L"No destinations yet", Rect{r.x, r.cy() - 30, r.w, 22}, Font::Title, th::dim, HA::C);
+    gfx.text(armed_.empty() ? L"Use + Assign, then click a knob or fader." : L"Click a knob or fader to add a route.",
+             Rect{r.x, r.cy(), r.w, 22}, Font::Normal, th::dim, HA::C);
+    return;
+  }
+
+  constexpr float gap = 8.f;
+  const int cols = std::min(int(links.size()), std::max(1, int((r.w - 6 + gap) / 198.f)));
+  const int rows = (int(links.size()) + cols - 1) / cols;
+  const float width = (r.w - 6 + gap) / float(cols) - gap;
+  const float height = std::clamp((r.h + gap) / float(rows) - gap, 168.f, 300.f);
+  const float content = (height + gap) * float(rows) - gap;
+  playRoutesScroll_ = std::min(playRoutesScroll_, std::max(0.f, content - r.h));
+
+  gfx.pushClip(r);
+  ui.setHitClip(r);
+  for (size_t i = 0; i < links.size(); ++i) {
+    const auto& link = links[i];
+    const Rect card{r.x + float(i % cols) * (width + gap),
+                    r.y + float(i / cols) * (height + gap) - playRoutesScroll_, width, height};
+    if (card.b() <= r.y || card.y >= r.b()) continue;
+    const bool selected = hiSource_ == playSource_ && hiLinkTo_ == link.to;
+    gfx.fillRound(card, 5, selected ? mix(th::panelHi, color, 0.09f) : th::panelHi);
+    gfx.strokeRound(card, 5, selected ? color : th::border);
+    const Rect labelArea = drawLinkControls(link, card.inset(8, 7), true, hs("sources:" + playSource_));
+    const PatchModule* dst = patch().find(link.to.module);
+    const ModuleDef* d = dst ? findModule(dst->type) : nullptr;
+    std::wstring module;
+    // Keep the utility visible alongside its downstream controls.
+    const bool hub = i + 1 < links.size() && links[i + 1].via > link.via;
+    std::wstring name = linkTargetLabel(link, &module);
+    if (hub) name = L"Through " + W(link.to.module);
+    const uint64_t salt = hs(link.from.module + "/" + link.from.port + ">" + link.to.module + "/" + link.to.port);
+    const uint64_t destId = id("play-reveal-target", salt);
+    const PortSpec* port = link.cable && d ? endpointSpec(d, link.to.port, true) : nullptr;
+    const int index = !d ? -1 : link.cable ? (port ? port->paramIndex : -1) : d->paramIndex(link.to.port);
+    const bool canReveal = d && index >= 0 && (d->category != "I/O" || isEffect(*d) || d->type == "io.voice");
+    const bool hov = ui.hit(destId, labelArea);
+    ui.pressedOn(destId);
+    if (hov) {
+      hiSourceNext_ = playSource_;
+      hiLinkToNext_ = link.to;
+      gfx.fillRound(labelArea, 3, th::panelHi);
+      if (canReveal) ui.cursor = IDC_HAND;
+      ui.tooltip(module + L" · " + name + (canReveal ? L"  ·  Click to show it" : L""));
+    }
+    if (canReveal && ui.clickedOn(destId)) {
+      escape();
+      revealPlayTarget({link.to.module, d->params[size_t(index)].key});
+      if (!link.cable) playEditSource_ = link.from;
+    }
+    const Rect text = labelArea.inset(2, 0);
+    gfx.text(name, Rect{text.x, text.y, text.w, 18}, Font::Bold, th::text);
+    gfx.text(module, Rect{text.x, text.y + 18, text.w, 15}, Font::Small, th::dim);
+  }
+  ui.clearHitClip();
+  gfx.popClip();
+  scrollArea(ui, r, content, playRoutesScroll_);
 }
 
 bool FrontPanel::dragPlayRoute(uint64_t wid, Rect hit, const PortRef& target, const ParamSpec& spec,
@@ -2377,7 +2422,7 @@ void FrontPanel::drawPlayRouteDetails(const PatchModule& m, const ModuleDef& d, 
     gfx.fillRound(line, 4, selected ? alpha(color, 0.14f) : th::panelHi);
     if (selected) gfx.strokeRound(line, 4, alpha(color, 0.6f));
     const Rect rest =
-        drawLinkControls(link, line.inset(4, 0), true, hs("details:" + playDetails_.module + "/" + playDetails_.port));
+        drawLinkControls(link, line.inset(4, 0), false, hs("details:" + playDetails_.module + "/" + playDetails_.port));
     const std::wstring badge = sourceBadge(displayKey(link)) + (displayKey(link) != key ? L"\x203A" : L"");
     const Rect pill{rest.x, line.cy() - 7, std::max(24.f, gfx.textWidth(badge, Font::Tiny) + 9.f), 14};
     gfx.fillRound(pill, 3, alpha(color, 0.3f));

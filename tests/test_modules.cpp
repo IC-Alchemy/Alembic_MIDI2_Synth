@@ -206,6 +206,104 @@ TEST(moog_level_scales_the_output) {
   CHECK_MSG(std::fabs(doubled - 2.f * unity) <= 1e-5f * unity, "level 2 peak %g vs level 1 peak %g", doubled, unity);
 }
 
+TEST(ring_oversampling_reduces_foldback_in_both_modes) {
+  const auto* d = findModule("shape.ring");
+  CHECK(d != nullptr);
+  if (!d) return;
+  const int modeParam = d->paramIndex("mode"), qualityParam = d->paramIndex("quality");
+  CHECK(modeParam >= 0 && qualityParam >= 0);
+  if (modeParam < 0 || qualityParam < 0) return;
+  const auto& modeSpec = d->params[size_t(modeParam)];
+  const auto& qualitySpec = d->params[size_t(qualityParam)];
+  CHECK((modeSpec.labels == std::vector<std::string>{"Diode", "Multiply"}));
+  CHECK((qualitySpec.labels == std::vector<std::string>{"1x", "2x", "4x", "8x"}));
+  CHECK(!modeSpec.modulatable && !qualitySpec.modulatable);
+  CHECK(modeSpec.def == 0.f && qualitySpec.def == 0.f);
+
+  auto ring = d->make();
+  ring->prepare(48000);
+  float params[kMaxParams]{};
+  for (size_t i = 0; i < d->params.size(); ++i) params[i] = d->params[i].def;
+  float x[kBlock], carrier[kBlock], bias[kBlock]{}, out[kBlock];
+  ProcessArgs a;
+  a.p = params;
+  a.in[0] = x;
+  a.in[1] = carrier;
+  a.in[2] = bias;
+  a.out[0] = out;
+  constexpr double tau = 6.283185307179586;
+  constexpr double roundTripDelay[] = {0, 41, 46.5, 48.75};
+  for (int mode = 0; mode < 2; ++mode) {
+    params[modeParam] = float(mode);
+    double baseAlias = 0;
+    for (int quality = 0; quality < 4; ++quality) {
+      params[qualityParam] = float(quality);
+      double aliasCos = 0, aliasSin = 0, wanted = 0;
+      for (int start = 0; start < 96 * kBlock; start += kBlock) {
+        for (int i = 0; i < kBlock; ++i) {
+          const double t = (start + i) * tau / a.sampleRate;
+          x[i] = float(std::sin(10000 * t));
+          carrier[i] = float(std::sin(20000 * t));
+        }
+        ring->process(a);
+        if (start < 6 * kBlock) continue;  // discard filter startup
+        for (int i = 0; i < kBlock; ++i) {
+          const double t = (start + i) * tau / a.sampleRate;
+          const double delayed = (start + i - roundTripDelay[quality]) * tau / a.sampleRate;
+          aliasCos += out[i] * std::cos(18000 * t);
+          aliasSin += out[i] * std::sin(18000 * t);
+          wanted += out[i] * std::cos(10000 * delayed);
+        }
+      }
+      const double norm = 2.0 / (90 * kBlock);
+      const double alias = norm * std::hypot(aliasCos, aliasSin);
+      if (quality == 0) {
+        baseAlias = alias;
+        CHECK_MSG(baseAlias > 0.1, "mode %d: expected 18 kHz foldback, got %g", mode, baseAlias);
+      } else {
+        CHECK_MSG(alias < baseAlias * 0.1, "mode %d, %dx: 18 kHz %g vs 1x %g", mode, 1 << quality, alias, baseAlias);
+      }
+      if (mode == 1) {
+        CHECK_MSG(std::fabs(norm * wanted - 0.5) < 0.002, "%dx: 10 kHz amplitude/phase mismatch", 1 << quality);
+      }
+    }
+  }
+}
+
+TEST(ring_oversampled_bias_cv_stays_aligned) {
+  const auto* d = findModule("shape.ring");
+  CHECK(d != nullptr);
+  if (!d) return;
+  auto ring = d->make();
+  ring->prepare(48000);
+  float x[kBlock], carrier[kBlock], bias[kBlock], out[kBlock];
+  float params[] = {0.3f, 1.f, 0.f, 3.f};  // Diode, 8x
+  ProcessArgs a;
+  a.p = params;
+  a.in[0] = x;
+  a.in[1] = carrier;
+  a.in[2] = bias;
+  a.out[0] = out;
+  constexpr double omega = 6.283185307179586 * 4000 / 48000;
+  double maxError = 0;
+  for (int start = 0; start < 500; start += a.frames) {
+    a.frames = (start % 2 == 0) ? 13 : 19;
+    for (int i = 0; i < a.frames; ++i) {
+      x[i] = 0.25f;
+      carrier[i] = 0.65f;
+      bias[i] = float(0.2 * std::sin(omega * (start + i)));
+    }
+    ring->process(a);
+    if (start < 160) continue;
+    for (int i = 0; i < a.frames; ++i) {
+      // Both diode branches conduct here: y = 4*x*(carrier - (0.2 - 0.15*bias)).
+      const double expected = 0.495 + 0.03 * std::sin(omega * (start + i - 48.75));
+      maxError = std::max(maxError, std::fabs(out[i] - expected));
+    }
+  }
+  CHECK_MSG(maxError < 0.0002, "misaligned bias CV: max error %g", maxError);
+}
+
 TEST(sound_sources_make_sound_when_cabled_to_note_in) {
   Rng rng;
   int checked = 0;

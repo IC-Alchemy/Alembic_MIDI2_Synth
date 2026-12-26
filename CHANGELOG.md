@@ -11,6 +11,11 @@ Everything so far. The first release will be 0.1.0, the version in
 `CMakeLists.txt`.
 
 ### Added
+- MIDI inputs reconnect by themselves (Windows MIDI Services): after a device
+  is unplugged and returns, and after Windows' MIDI service restarts, which
+  used to leave Alembic silent with the input still listed. The MIDI menu says
+  when the chosen input isn't connected, and notes held by a lost input are
+  released.
 - Step sequencer and arpeggiator for every part, after Pico2Seq's polymetric
   sequencer. Nine lanes (Gate, Note, Velocity, Octave, Filter and Mod A-D)
   each loop on their own length, loop start and clock divide, so phrase and

@@ -9,6 +9,7 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace alembic::win::midi_detail {
 
@@ -38,6 +39,16 @@ class MtaThread {
     }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
+  }
+
+  // Runs `fn` on the worker without waiting. It must not throw.
+  void post(std::function<void()> fn) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (quit_) return;
+      jobs_.push_back(std::move(fn));
+    }
+    cv_.notify_all();
   }
 
   // Runs `fn` on the worker and waits for it. Exceptions propagate to the caller.
