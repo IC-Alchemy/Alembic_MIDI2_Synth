@@ -10,6 +10,21 @@ A polyphonic modular synth for Windows, played over MIDI 2.0. Each [rpDSPx86](ht
 - 29 tunings from Pico2Seq, kept in sync with a Launchpad Pro running our [MIDI 2.0 firmware](https://github.com/IC-Alchemy/launchpad-pro-MIDI2).
 - No hidden routing. MIDI only reaches a voice through a cable you can see. New modules arrive with pitch, gate and velocity already patched.
 
+## Screenshots
+
+![The Play page with the Northern Arc preset](docs/screenshots/play.png)
+
+**Play** (F2): modulation sources on the left, the sound and effect modules in the middle, and the output mixer on the right.
+
+| | |
+|---|---|
+| ![The Sequencer page running Polymeter Acid](docs/screenshots/sequencer.png) | ![The Patch page with the Copper Ladder preset](docs/screenshots/patch.png) |
+| **Sequencer** (F4): Polymeter Acid, with each lane looping on its own length. | **Patch** (F9): Copper Ladder's modules and cables. |
+| ![The Presets page](docs/screenshots/presets.png) | ![The Intonation page](docs/screenshots/intonation.png) |
+| **Presets** (F11): the grouped catalog, a preview of the sound and each part's MIDI routing. | **Intonation** (F6): tunings, tonic, A4 reference and scales. |
+| ![The Monitor page with a chord held](docs/screenshots/monitor.png) | |
+| **Monitor** (F3): decoded MIDI 2.0 packets, live voices and the output scope. | |
+
 ## Status
 
 Alembic has been extensively tested on Windows with physical MIDI hardware. The GUI, WASAPI audio, native Windows MIDI Services, and the full MIDI 2.0 feature set are working, including per-note expression and MIDI-CI.
@@ -20,7 +35,7 @@ Linux and MinGW cross-build testing also covered unit tests, sanitizers, MIDI-CI
 
 ## Download
 
-Windows builds will be on the [Releases](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/releases) page. Until the first one, every successful [CI run](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/actions/workflows/ci.yml) on `main` keeps a WinMM-only `Alembic.exe` as an artifact. Build it yourself for native Windows MIDI Services.
+Download the latest Windows build from the [Releases](https://github.com/IC-Alchemy/Alembic_MIDI2_Synth/releases) page: the zip, or the standalone `Alembic.exe` on its own. The release builds are WinMM-only; build it yourself for native Windows MIDI Services.
 
 ## Build
 
@@ -78,19 +93,19 @@ With the Windows MIDI Services SDK Runtime installed you get native UMP. Without
 - **Output mixer** shows one strip per stereo feed. Each strip has pan, mute, a vertical level fader, and L/R meters. A red clip light holds briefly after a peak reaches 0 dBFS. Click its row to clear it. Master at the right controls the summed audio and keeps its setting when you load a preset.
 - **On-screen keys:** click height sets velocity, vertical drag is pressure, sideways drag bends. `A W S E D F T G Y H U J K` plays an octave, `Z` and `X` shift it.
 - **Presets** previews the modules, voices and MIDI inputs in each sound. Load a preset to edit each part's device and channel. Select **All MIDI inputs** in the top bar to play from multiple devices. Ctrl+S saves those routes with the patch in `%APPDATA%\Alembic\Presets`. MIDI-CI can read or set the complete patch through `X-Patch` and change channels through `X-ParamValues`.
-- **Sequencer** gives each part Pico2Seq's polymetric step sequencer. Gate, Note, Velocity, Octave, Filter and Mod A-D are lanes, and each loops on its own length, start and divide: give the Filter lane 7 steps against a 16-step melody and the tone shifts on every pass. Notes are scale degrees of the intonation's scale. **Keys** decides what the part's keys do: Play them as usual, Transpose the sequence, or Trigger it from its first step while a key is held. **Arpeggiator** mode takes the keys instead and plays them Up, Down, Converge, Thumb Up and the other Pico2Seq patterns across 1-4 octaves, on a Euclidean rhythm with accent, chance and ratchets; the Velocity, Octave, Filter and Mod lanes keep stepping under it. The Filter lane and Mod A-D reach the sound through the Step Lanes module: **Route Filter lane to filters** wires the filter, and Mod A-D show up under Sources on the Play page. Try presets 55 to 57.
+- **Sequencer** gives each part Pico2Seq's polymetric step sequencer. Gate, Note, Velocity, Octave, Filter and Mod A-D are lanes, and each loops on its own length, start and divide: give the Filter lane 7 steps against a 16-step melody and the tone shifts on every pass. Notes are scale degrees of the intonation's scale. **Keys** decides what the part's keys do: Play them as usual, Transpose the sequence, or Trigger it from its first step while a key is held. **Arpeggiator** mode takes the keys instead and plays them Up, Down, Converge, Thumb Up and the other Pico2Seq patterns across 1-4 octaves, on a Euclidean rhythm with accent, chance and ratchets; the Velocity, Octave, Filter and Mod lanes keep stepping under it. The Filter lane and Mod A-D reach the sound through the Step Lanes module: **Route Filter lane to filters** wires the filter, and Mod A-D show up under Sources on the Play page. Try presets 34 to 36.
 - **Clip Player** opens `.mid`, `.midi` or `.midi2` with Ctrl+O. Press Space to play or pause and drag to seek. Ctrl+R starts or stops a recording in `%APPDATA%\Alembic\Recordings`. Saving as `.mid` drops per-note bend and per-note controllers.
 
-The default list holds 103 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. Most presets rotate through Mixolydian, Dorian and Lydian Dominant. Moog Baroque uses the chromatic scale.
+The default list holds 58 presets. Every one sets a key and the Launchpad's play settings, and with **Link to Launchpad** on, loading it sends both to the Launchpad. Turning the link on sends them again. Aftertouch smoothing and response are always heavy, and factory presets set Note In’s **Pressure curve** to Firm, so full aftertouch takes a hard press. Most presets rotate through Mixolydian, Dorian and Lydian Dominant. Moog Baroque uses the chromatic scale.
 
 - **001 to 024, Dual** — Channel 1 plays a pressure pad with reverb and echo. Channel 2 plays a velocity-sensitive lead through a Moog ladder. Programs 001–004 use one oscillator, 005–008 add a second, and 009–012 use three. Programs 013–016 add pulse-width modulation, 017–020 add fixed hard sync, and 021–024 add stereo echo. Oscillator pitch stays fixed relative to the played note. Aftertouch opens the lead filter. The upper half uses Two-stage velocity and the Hard curve. Firmware without per-side settings gets only the members it lists.
-- **025 to 032, Mono Leads:** classic monophonic leads, three band-limited oscillators into the Moog ladder, with glide.
-- **033 to 040, Keys & Poly:** close keyboard and poly-synth sounds with short reverb.
-- **041 to 054, Pressure Pads and Pads:** start with a light chord and lean into one pad at a time.
-- **055 to 057, Sequencer:** patches that start with the part's step sequencer or arpeggiator running.
-- **058 to 065, Bare Bones** — Eight simple pad/lead splits. Both sides start with a single sine. Later programs introduce triangles, pulses and saws, then octave layers, a Moog ladder and filter sweeps.
-- **066 to 087, Moog Baroque** — Wendy Carlos-inspired voices for electronic orchestration, including woodwinds, brass, strings, plucked keys, pipe stops, choir and pitched percussion.
-- **088 to 103, DSP Recipes:** 16 new patches built around band-limited oscillators, lower DSF sidebands, formant shifts and less-used rpDSPx86 recipes.
+- **025 to 027, Mono Leads** — Each lead uses three band-limited oscillators, a Moog ladder and glide.
+- **028 to 030, Keys & Poly** — Felt Keys, Struck Tines and Three Drawbars use short reverb.
+- **031 to 033, Pressure Pads and Pads** — Opal Strata responds to pressure on each note. Hyper Stack and Prism Pad follow.
+- **034 to 036, Sequencer** — These patches start with the part's step sequencer or arpeggiator running.
+- **037 to 038, Bare Bones** — Try a pad and lead split with one sine oscillator per side, then one with three oscillators per side and filter sweeps.
+- **039 to 042, Moog Baroque** — Brandenburg Oboe, Air Cello, Two-Manual Harpsichord and Principal Plenum.
+- **043 to 058, DSP Recipes** — These 16 patches explore band-limited oscillators, lower DSF sidebands, formant shifts and other rpDSPx86 recipes.
 
 Factory presets use Dark Reverb's eight-line FDN voicing and an ADSR with a routed **Slope** control. Positive slope moves faster near the start of each segment; negative slope moves faster near the end. Time settings stay independent of slope. Echoes vary between clean stereo, tape and bucket-brigade delay.
 

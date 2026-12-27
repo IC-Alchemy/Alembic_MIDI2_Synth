@@ -80,57 +80,18 @@ void addBaroquePresets(std::vector<Patch>& v) {
   // voices their articulation, from continuo plucks to slow string swells.
   const BaroqueVoice specs[] = {
       // Continuo and woodwinds.
-      {"Sine Continuo", {sine(0.68f, -1.f), tri(0.21f)}, 720, 0.08f, 0.5f, 0.005f, 0.38f, 0.61f, 0.11f},
-      {"Wood Flute", {tri(0.60f), sine(0.19f, 1.f), noise(0.055f, 3150)},
-       2350, 0.12f, 0.15f, 0.028f, 0.28f, 0.86f, 0.12f},
-      {"Fipple Recorder", {sine(0.54f), pulse(0.21f, 0.46f), sine(0.13f, 1.f, 7.f)},
-       3100, 0.20f, 0.f, 0.013f, 0.16f, 0.79f, 0.075f},
       {"Brandenburg Oboe", {pulse(0.62f, 0.19f), saw(0.20f), tri(0.14f, 1.f)},
        1620, 0.46f, 0.46f, 0.019f, 0.23f, 0.82f, 0.095f},
-      {"Hollow Clarinet", {pulse(0.60f, 0.5f), sine(0.17f, 1.f, 7.f)},
-       1250, 0.18f, 0.25f, 0.035f, 0.32f, 0.91f, 0.13f},
-      {"Bassoon Reed", {pulse(0.51f, 0.28f, -1.f), saw(0.30f), sine(0.17f, -1.f)},
-       680, 0.34f, 0.55f, 0.038f, 0.33f, 0.76f, 0.16f},
-
-      // Brass, from tight fanfare attacks to the low, swelling voices.
-      {"Sinfonia Trumpet", {saw(0.62f), pulse(0.28f, 0.31f, 1.f)},
-       1220, 0.31f, 2.1f, 0.014f, 0.29f, 0.81f, 0.105f},
-      {"Hunting Horn", {tri(0.49f), saw(0.34f), sine(0.16f, 1.f)},
-       600, 0.20f, 1.4f, 0.086f, 0.44f, 0.85f, 0.19f},
-      {"Sackbut", {saw(0.63f, -1.f), pulse(0.24f, 0.36f)},
-       730, 0.29f, 1.6f, 0.053f, 0.36f, 0.75f, 0.16f},
 
       // Bowed and plucked strings.
-      {"Brandenburg Violin", {saw(0.57f), saw(0.20f, 1.f), tri(0.19f)},
-       2150, 0.25f, 0.55f, 0.047f, 0.38f, 0.84f, 0.15f},
-      {"Bowed Viola", {saw(0.53f), pulse(0.23f, 0.40f), sine(0.16f, -1.f)},
-       1190, 0.38f, 0.64f, 0.095f, 0.47f, 0.80f, 0.18f},
       {"Air Cello", {saw(0.56f, -1.f), tri(0.28f, -1.f), saw(0.18f)},
        760, 0.26f, 0.62f, 0.14f, 0.42f, 0.86f, 0.24f},
-      {"Pizzicato Strings", {tri(0.59f), pulse(0.30f, 0.29f, -1.f)},
-       920, 0.16f, 1.55f, 0.003f, 0.26f, 0.f, 0.14f},
       {"Two-Manual Harpsichord", {pulse(0.58f, 0.17f), pulse(0.28f, 0.27f, 1.f), saw(0.16f)},
        1700, 0.18f, 1.8f, 0.002f, 0.52f, 0.f, 0.10f},
-      {"Lute Pluck", {tri(0.63f), sine(0.23f, 1.f), pulse(0.16f, 0.23f)},
-       710, 0.13f, 1.1f, 0.004f, 0.46f, 0.f, 0.17f},
-      {"Clavichord", {pulse(0.49f, 0.35f), tri(0.31f), sine(0.11f, 2.f)},
-       1230, 0.21f, 1.2f, 0.004f, 0.33f, 0.19f, 0.08f},
 
       // Pipe stops and a chorale with two fixed vowel resonances.
-      {"Gedackt Flute Stop", {sine(0.65f), sine(0.20f, 1.f, 7.f), tri(0.14f, -1.f)},
-       2300, 0.1f, 0.f, 0.021f, 0.18f, 1.f, 0.075f},
       {"Principal Plenum", {tri(0.53f), sine(0.31f, 1.f), sine(0.21f, 1.f, 7.f)},
        4600, 0.11f, 0.f, 0.008f, 0.12f, 1.f, 0.065f},
-      {"Chorale Reed Organ", {pulse(0.55f, 0.37f), pulse(0.21f, 0.46f, -1.f), tri(0.23f, 1.f)},
-       1970, 0.23f, 0.f, 0.026f, 0.21f, 0.95f, 0.09f},
-      {"Synthetic Chorale", {formant(0.53f, 510.f), formant(0.28f, 1440.f), tri(0.31f)},
-       2500, 0.18f, 0.22f, 0.115f, 0.41f, 0.92f, 0.22f},
-
-      // Pitched percussion with fixed partials and a falling brightness envelope.
-      {"Timpani", {sine(0.69f, -1.f), sine(0.24f, 0.f, 7.f), noise(0.16f, 1150.f)},
-       680, 0.24f, 0.95f, 0.003f, 0.46f, 0.f, 0.26f},
-      {"Bell Positive", {sine(0.56f), sine(0.26f, 1.f, 7.f), sine(0.19f, 2.f, 4.f)},
-       2180, 0.13f, 1.55f, 0.002f, 1.15f, 0.f, 0.68f},
   };
   for (const auto& s : specs) v.push_back(baroqueVoice(s));
 }

@@ -2,13 +2,10 @@
 
 All notable changes to Alembic are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
-follow [Semantic Versioning](https://semver.org/). While the version starts
-with 0, any release may change the patch format or MIDI-CI resources.
+follow [Semantic Versioning](https://semver.org/). Any release may change
+the patch format or MIDI-CI resources.
 
 ## [Unreleased]
-
-Everything so far. The first release will be 0.1.0, the version in
-`CMakeLists.txt`.
 
 ### Added
 - Any MIDI 2.0 per-note controller, and per-note bend, can be assigned in Play's
@@ -21,6 +18,22 @@ Everything so far. The first release will be 0.1.0, the version in
   used to leave Alembic silent with the input still listed. The MIDI menu says
   when the chosen input isn't connected, and notes held by a lost input are
   released.
+- 16 DSP Recipes presets follow the existing 42 default programs.
+
+## [1.0.0] - 2026-12-17
+
+First full release, promoted from 0.8.0. No functional changes.
+
+### Added
+- Portable Windows build published on GitHub Releases: a zip containing
+  Alembic.exe, no installer. Windows MIDI goes through WinMM; native
+  Windows MIDI Services is not supported yet.
+
+## [0.8.0] - 2026-12-13
+
+First public release. Everything so far.
+
+### Added
 - Step sequencer and arpeggiator for every part, after Pico2Seq's polymetric
   sequencer. Nine lanes (Gate, Note, Velocity, Octave, Filter and Mod A-D)
   each loop on their own length, loop start and clock divide, so phrase and
