@@ -198,6 +198,7 @@ void addMonoLeadPresets(std::vector<Patch>& v);
 void addKeysPresets(std::vector<Patch>& v);
 void addBareBonesPresets(std::vector<Patch>& v);
 void addBaroquePresets(std::vector<Patch>& v);
+void addDspRecipePresets(std::vector<Patch>& v);
 // Gives every preset in the default list its key (cycling through
 // kDefaultScales) and its Launchpad settings: heavy pressure smoothing and
 // response everywhere, two-stage velocity with the hard curve on everything

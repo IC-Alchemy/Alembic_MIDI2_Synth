@@ -108,6 +108,21 @@ class HalfbandFir {
   std::array<double, kMaxL + 1> h_{};
 };
 
+inline constexpr int kHalfbandStages = 3;
+
+inline const std::array<HalfbandFir, kHalfbandStages>& halfbandStageFirs() {
+  static const auto firs = [] {
+    std::array<HalfbandFir, kHalfbandStages> result;
+    // Stage 0 carries the whole transition band; later stages clear their wide image gaps.
+    constexpr double kBeta = 10.06;  // Kaiser beta for ~100 dB
+    result[0].design(41, kBeta);
+    result[1].design(11, kBeta);
+    result[2].design(9, kBeta);
+    return result;
+  }();
+  return firs;
+}
+
 // 2x interpolator, polyphase: the even phase is the side taps, the odd phase is
 // the delayed input (the centre tap). Latency: L samples at the output rate.
 class HalfbandUp {
@@ -257,19 +272,13 @@ class DesktopMoogLadder {
  public:
   enum class Mode { LP24, LP12, BP24, BP12, HP24, HP12 };
   static constexpr int kMaxOversampling = 8;
-  static constexpr int kMaxStages = 3;
+  static constexpr int kMaxStages = kHalfbandStages;
   static constexpr float kMaxResonance = 1.2f;  // k = 4 * res; 1.0 self-oscillates
 
   DesktopMoogLadder() {
-    // Stage 0 (base -> 2x) carries the whole transition band: pass to 0.42 fs,
-    // stop from 0.58 fs. Later stages only need to clear their wide image gaps.
-    constexpr double kBeta = 10.06;  // Kaiser beta for ~100 dB
-    firs_[0].design(41, kBeta);
-    firs_[1].design(11, kBeta);
-    firs_[2].design(9, kBeta);
     for (int s = 0; s < kMaxStages; ++s) {
-      up_[size_t(s)].setup(&firs_[size_t(s)]);
-      down_[size_t(s)].setup(&firs_[size_t(s)]);
+      up_[size_t(s)].setup(&stageFir(s));
+      down_[size_t(s)].setup(&stageFir(s));
     }
     prepare(48000.0, 4);
   }
@@ -285,7 +294,7 @@ class DesktopMoogLadder {
     factor_ = 1 << stages_;
     // Upsampler group delay in base samples: sum of L_s / 2^(s+1).
     double upDelay = 0;
-    for (int s = 0; s < stages_; ++s) upDelay += firs_[size_t(s)].L() / double(2 << s);
+    for (int s = 0; s < stages_; ++s) upDelay += stageFir(s).L() / double(2 << s);
     latency_ = 2.0 * upDelay;
     controlDelay_ = std::clamp(int(std::lround(upDelay)), 0, kControlRing - 1);
     reset();
@@ -316,7 +325,7 @@ class DesktopMoogLadder {
   double latencySamples() const { return latency_; }
   double sampleRate() const { return sampleRate_; }
   const NonlinearLadderCore& core() const { return core_; }
-  const HalfbandFir& stageFir(int s) const { return firs_[size_t(s)]; }
+  const HalfbandFir& stageFir(int s) const { return halfbandStageFirs()[size_t(s)]; }
 
   // One base-rate sample with its own cutoff (Hz) and resonance (0..1.2).
   float process(float in, float cutoffHz, float resonance) {
@@ -390,7 +399,6 @@ class DesktopMoogLadder {
     return 0.0;
   }
 
-  std::array<HalfbandFir, kMaxStages> firs_{};
   std::array<HalfbandUp, kMaxStages> up_{};
   std::array<HalfbandDown, kMaxStages> down_{};
   NonlinearLadderCore core_;

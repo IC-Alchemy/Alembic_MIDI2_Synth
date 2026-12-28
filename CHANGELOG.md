@@ -5,6 +5,21 @@ All notable changes to Alembic are listed here. The format follows
 follow [Semantic Versioning](https://semver.org/). Any release may change
 the patch format or MIDI-CI resources.
 
+## [Unreleased]
+
+### Added
+- Any MIDI 2.0 per-note controller, and per-note bend, can be assigned in Play's
+  Expression Routing like Aftertouch. A **Per-note MIDI 2.0** group lists what the
+  keyboard has sent; **Add controller** lists any other by number. Per-note values
+  sent up to 100 ms before a note, timbre included, now start with it instead of
+  being lost.
+- MIDI inputs reconnect by themselves (Windows MIDI Services): after a device
+  is unplugged and returns, and after Windows' MIDI service restarts, which
+  used to leave Alembic silent with the input still listed. The MIDI menu says
+  when the chosen input isn't connected, and notes held by a lost input are
+  released.
+- 16 DSP Recipes presets follow the existing 42 default programs.
+
 ## [1.0.0] - 2026-12-17
 
 First full release, promoted from 0.8.0. No functional changes.

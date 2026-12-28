@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "host/midi_link.h"
 #include "win/midi_io.h"
 
 namespace alembic::win::midi_detail {
@@ -17,6 +18,8 @@ namespace alembic::win::midi_detail {
 // connection reach the sink, even if a callback is already in flight.
 struct ConnectionGate {
   std::atomic<bool> active{true};
+  std::atomic<bool> lost{false};  // Windows reported the device disconnected
+  HeldNotes held;                 // guarded by the dispatcher lock
 };
 
 // Serialises sink calls (callbacks from several endpoints race otherwise).
@@ -24,17 +27,23 @@ struct ConnectionGate {
 class Dispatcher {
  public:
   explicit Dispatcher(MidiIo::Sink sink) : sink_(std::move(sink)) {}
-  void ump(const Ump& p, const ConnectionGate& gate) {
+  void ump(const Ump& p, ConnectionGate& gate) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (gate.active.load(std::memory_order_relaxed) && sink_.ump) sink_.ump(p);
+    if (!gate.active.load(std::memory_order_relaxed)) return;
+    gate.held.feed(p);
+    if (sink_.ump) sink_.ump(p);
   }
   void sysex(uint16_t source, const uint8_t* data, size_t size, const ConnectionGate& gate) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (gate.active.load(std::memory_order_relaxed) && sink_.sysex) sink_.sysex(source, data, size);
   }
-  void deactivate(ConnectionGate& gate) {
+  // Also releases the notes the connection still held: their note offs can't arrive any more.
+  void deactivate(ConnectionGate& gate, uint16_t source) {
     std::lock_guard<std::mutex> lock(mutex_);
     gate.active.store(false, std::memory_order_relaxed);
+    gate.held.release(source, [this](const Ump& p) {
+      if (sink_.release) sink_.release(p);
+    });
   }
 
  private:
@@ -80,6 +89,9 @@ class Backend {
   virtual std::vector<MidiEndpoint> opened() = 0;
   virtual bool open(const std::wstring& id, std::wstring* error) = 0;
   virtual void closeAll() = 0;
+  // See MidiIo::maintain. Backends that can't reconnect never report a change.
+  virtual bool maintain(MidiLinkChange*) { return false; }
+  virtual bool serviceRunning() const { return true; }
   virtual bool sendSysEx(uint16_t source, uint8_t group, const uint8_t* payload, size_t size,
                          std::wstring* error) = 0;
 };

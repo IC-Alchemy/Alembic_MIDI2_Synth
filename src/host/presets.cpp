@@ -102,7 +102,7 @@ std::vector<Patch> originalPatches() {
                   .m("form", "osc.formant", {{"formant", 900}, {"track", 0.3f}})
                   .m("dsf", "osc.dsf", {{"ratio", 2}, {"bright", 0.7f}, {"oct", 1}})
                   .m("mix", "util.mix", {{"a", 0.8f}, {"b", 0.35f}})
-                  .m("vowel", "filt.vowel", {{"vowel", 1}, {"gain", 1.2f}})
+                  .m("vowel", "filt.vowel", {{"vowel", 1}, {"gain", 1.2f}, {"shift", -2.f}})
                   .m("drift", "mod.randcubic", {{"rate", 0.4f}, {"depth", 0.6f}})
                   .m("env", "env.rc", {{"a", 0.02f}, {"d", 0.5f}, {"s", 0.7f}, {"r", 0.6f}, {"velAmt", 0.4f}})
                   .m("amp", "util.vca")
@@ -111,6 +111,7 @@ std::vector<Patch> originalPatches() {
                   .m("mac", "io.macros", {}, true)
                   .c("note.timbre", "form.fcv")
                   .c("drift.out", "vowel.cv")
+                  .r("note.timbre", "vowel.shift", 0.16f)
                   .c("form.out", "mix.a")
                   .c("dsf.out", "mix.b")
                   .c("mix.out", "vowel.in")
@@ -430,11 +431,123 @@ std::vector<Patch> originalPatches() {
   return v;
 }
 
+// Keep the authored voice/FX chains, adding only what an older factory patch lacks.
+void updateFactoryVoicing(Patch& p) {
+  std::vector<std::string> outputs, voices;
+  for (auto& m : p.modules) {
+    if (m.type == "io.out") outputs.push_back(m.id);
+    if (m.type == "io.voice") voices.push_back(m.id);
+    if (m.type == "osc.basic") {
+      const auto wave = m.params.find("wave");
+      if (wave != m.params.end() && wave->second >= 2.f) m.params["quality"] = 1.f;
+    }
+    if (m.type == "fx.dark") {
+      const auto damp = m.params.find("damp");
+      m.params["voicing"] = 1.f;
+      m.params["bassdecay"] = 0.8f;
+      m.params["trebledecay"] = damp != m.params.end() && damp->second >= 5000.f ? 0.76f : 0.61f;
+    }
+  }
+  const auto has = [&](const std::string& part, const char* type) {
+    return std::any_of(p.modules.begin(), p.modules.end(), [&](const PatchModule& m) {
+      return m.type == type && p.partOf(m) == part;
+    });
+  };
+
+  for (const auto& id : voices) {
+    const std::string part = p.partOf(*p.find(id));
+    if (has(part, "env.adsr")) continue;
+    const auto partInfo = p.partLayout();
+    const bool drone = std::any_of(partInfo.begin(), partInfo.end(), [&](const PatchPart& info) {
+      return info.noteIn && info.noteIn->id == part && info.mode == VoiceMode::Drone;
+    });
+    const bool levelPatched = std::any_of(p.cables.begin(), p.cables.end(), [&](const Cable& c) {
+      return c.to.module == id && c.to.port == "level";
+    });
+    std::string cutoff;
+    if (drone) {  // Keep free-running sequences audible with no key held.
+      for (const auto& m : p.modules) {
+        if (p.partOf(m) == part && m.type.rfind("filt.", 0) == 0 && findModule(m.type)->paramIndex("cutoff") >= 0) {
+          cutoff = m.id;
+          break;
+        }
+      }
+    }
+    PatchModule env;
+    env.id = p.uniqueId("contour");
+    env.type = "env.adsr";
+    env.part = part;
+    env.params = {{"a", 0.003f}, {"d", 0.24f}, {"s", drone ? 0.4f : 1.f},
+                  {"r", drone ? 0.38f : 2.4f}};
+    const auto envId = env.id;
+    p.modules.push_back(std::move(env));
+    p.wireNoteInputs(envId);
+    if (!drone && !levelPatched) p.cables.push_back({{envId, "env"}, {id, "level"}});
+    else if (!cutoff.empty()) p.mods.push_back({{envId, "env"}, {cutoff, "cutoff"}, 0.075f});
+    else p.mods.push_back({{envId, "env"}, {id, "level"}, 0.035f});
+  }
+
+  const auto& adsr = *findModule("env.adsr");
+  const int attack = adsr.paramIndex("a"), sustain = adsr.paramIndex("s");
+  for (auto& m : p.modules) {
+    if (m.type != "env.adsr") continue;
+    const bool swelling = m.param(adsr, attack) >= 0.12f;
+    const bool plucked = m.param(adsr, sustain) <= 0.3f;
+    m.params.emplace("slope", swelling ? -0.32f : (plucked ? 0.26f : 0.14f));
+    const auto velocity = std::find_if(p.cables.begin(), p.cables.end(), [&](const Cable& c) {
+      return c.to.module == m.id && c.to.port == "vel";
+    });
+    PortRef source{p.partOf(m), "vel"};
+    if (velocity != p.cables.end()) source = velocity->from;
+    if (swelling || p.category == "Pressure Pads") {
+      const auto* control = p.find(source.module);
+      if (control && (control->type == "io.note" || control->type == "io.lastnote")) source.port = "press";
+    }
+    if (!source.module.empty()) {
+      p.cables.push_back({std::move(source), {m.id, "slope"}});
+      m.inputAmounts["slope"] = swelling ? 0.55f : (plucked ? 0.22f : 0.28f);
+    }
+  }
+
+  for (const auto& id : outputs) {
+    const std::string part = p.partOf(*p.find(id));
+    if (has(part, "fx.dark")) continue;
+    const bool room = has(part, "fx.room");
+    const bool airy = presetdetail::isPadCategory(p.category) || p.category == "Experimental";
+    PatchModule verb;
+    verb.id = p.uniqueId("tank");
+    verb.type = "fx.dark";
+    verb.part = part;
+    verb.params = {{"voicing", 1.f}, {"decay", room ? 1.3f : (airy ? 3.6f : 0.95f)},
+                   {"damp", airy ? 5100.f : 6400.f}, {"lowcut", airy ? 125.f : 210.f},
+                   {"mix", room ? 0.065f : (airy ? 0.17f : 0.085f)}, {"width", airy ? 1.2f : 0.95f},
+                   {"bassdecay", airy ? 0.83f : 0.68f}, {"trebledecay", airy ? 0.65f : 0.76f}};
+    std::vector<Cable> returns;
+    for (auto& c : p.cables) {
+      if (c.to.module != id || (c.to.port != "l" && c.to.port != "r")) continue;
+      returns.push_back({{verb.id, c.to.port}, c.to});
+      c.to.module = verb.id;
+    }
+    if (returns.empty()) continue;
+    p.modules.push_back(std::move(verb));
+    for (auto& c : returns) p.cables.push_back(std::move(c));
+  }
+  for (auto& m : p.modules)
+    if (m.type == "io.note") m.params["pcurve"] = 1.f;
+  for (const auto& s : p.sanitize()) problemLog().push_back(p.name + ": " + s);
+  p.enableConnectedAmounts();
+  autoLayout(p);
+}
+
 }  // namespace
 
 std::vector<Patch> factoryPatches(FactorySet set) {
   std::vector<Patch> original = originalPatches();
   std::vector<Patch> defaults, archived;
+  const auto isDefaultPad = [](const Patch& p) {
+    return presetdetail::isPadCategory(p.category) &&
+           (p.name == "Opal Strata" || p.name == "Hyper Stack" || p.name == "Prism Pad");
+  };
   if (set != FactorySet::Archived) {
     presetdetail::addDualPresets(defaults);
     presetdetail::addMonoLeadPresets(defaults);
@@ -443,20 +556,21 @@ std::vector<Patch> factoryPatches(FactorySet set) {
     // first, then the rest in their old order. The others are archived below.
     for (const char* category : {"Pressure Pads", "Pads"})
       for (const auto& p : original)
-        if (p.category == category &&
-            (p.name == "Opal Strata" || p.name == "Hyper Stack" || p.name == "Prism Pad"))
-          defaults.push_back(p);
+        if (p.category == category && isDefaultPad(p)) defaults.push_back(p);
     // Append new banks so existing default MIDI program numbers stay put.
     presetdetail::addSequencerPresets(defaults);
     presetdetail::addBareBonesPresets(defaults);
     presetdetail::addBaroquePresets(defaults);
+    for (auto& p : defaults) updateFactoryVoicing(p);
+    presetdetail::addDspRecipePresets(defaults);
     presetdetail::finishDefaultList(defaults);
   }
   if (set != FactorySet::Default)
     for (auto& p : original)
-      if (!presetdetail::isPadCategory(p.category) ||
-          (p.name != "Opal Strata" && p.name != "Hyper Stack" && p.name != "Prism Pad"))
+      if (!isDefaultPad(p)) {
+        updateFactoryVoicing(p);
         archived.push_back(std::move(p));
+      }
   if (set == FactorySet::Archived) return archived;
   for (auto& p : archived) defaults.push_back(std::move(p));
   return defaults;

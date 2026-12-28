@@ -3,14 +3,14 @@
 #include <limits>
 #include <vector>
 
-#include "rpdsp/waveguide.h"
+#include "rpdspx86/waveguide.h"
 #include "test_main.h"
 
 namespace {
 constexpr size_t kCapacity = 8192;
-using Classic = rpdsp::KarplusStrongVoice<kCapacity>;
-using Extended = rpdsp::ExtendedKarplusStrongVoice<kCapacity>;
-using Plucked = rpdsp::PluckedStringVoice<kCapacity>;
+using Classic = rpdspx86::KarplusStrongVoice<kCapacity>;
+using Extended = rpdspx86::ExtendedKarplusStrongVoice<kCapacity>;
+using Plucked = rpdspx86::PluckedStringVoice<kCapacity>;
 using Excitation = Extended::Excitation;
 constexpr double kPi = 3.14159265358979323846;
 

@@ -4,9 +4,9 @@
 #include <cmath>
 
 #include "core/modules_common.h"
-#include "rpdsp/DSPFunctions.h"
-#include "rpdsp/voice.h"
-#include "rpdsp/waveguide.h"
+#include "rpdspx86/DSPFunctions.h"
+#include "rpdspx86/voice.h"
+#include "rpdspx86/waveguide.h"
 
 namespace alembic::mods {
 namespace {
@@ -22,7 +22,7 @@ inline float pitchHz(const ProcessArgs& a, int n, float tuneSemis) {
 
 // --- phys.ks: KarplusStrongVoice ------------------------------------------------
 struct Ks final : ModuleDsp {
-  rpdsp::KarplusStrongVoice<kStringCapacity> v;
+  rpdspx86::KarplusStrongVoice<kStringCapacity> v;
   Edge gate;
   void prepare(float sr) override {
     v.prepare(sr);
@@ -46,7 +46,7 @@ struct Ks final : ModuleDsp {
 
 // --- phys.string: PluckedStringVoice ----------------------------------------------
 struct PluckedString final : ModuleDsp {
-  rpdsp::PluckedStringVoice<kStringCapacity> v;
+  rpdspx86::PluckedStringVoice<kStringCapacity> v;
   Edge gate;
   float sr = 48000, damper = 1;
   void prepare(float rate) override {
@@ -85,7 +85,7 @@ struct PluckedString final : ModuleDsp {
 
 // --- phys.eks: ExtendedKarplusStrongVoice -----------------------------------------
 struct ExtendedKs final : ModuleDsp {
-  rpdsp::ExtendedKarplusStrongVoice<kStringCapacity> v;
+  rpdspx86::ExtendedKarplusStrongVoice<kStringCapacity> v;
   Edge gate;
   void prepare(float sr) override {
     v.prepare(sr);
@@ -99,7 +99,7 @@ struct ExtendedKs final : ModuleDsp {
     const float releaseDecay = a.p[0] + (0.85f - a.p[0]) * a.p[10];
     v.setBrightness(std::clamp(a.p[1] + blockInputMean(a, 3), 0.f, 1.f));
     v.setPickPosition(a.p[2]);
-    v.setExcitation(static_cast<rpdsp::ExtendedKarplusStrongVoice<kStringCapacity>::Excitation>(int(a.p[3])));
+    v.setExcitation(static_cast<rpdspx86::ExtendedKarplusStrongVoice<kStringCapacity>::Excitation>(int(a.p[3])));
     v.setExcitationTone(a.p[4]);
     v.setSympatheticDetune(a.p[5]);
     v.setSympatheticLevel(a.p[6]);
@@ -153,8 +153,8 @@ struct Braid final : ModuleDsp {
     const float sr = a.sampleRate;
     const float f1 = std::clamp(hzFromVoct(blockInputMean(a, 1)), 10.f, sr * 0.249f);
     const float f2 = std::clamp(f1 * a.p[0], 10.f, sr * 0.249f);
-    const float g1 = std::clamp(std::tan(rpdsp::kPi * f1 / sr), 0.f, 1.f);
-    const float g2 = std::clamp(std::tan(rpdsp::kPi * f2 / sr), 0.f, 1.f);
+    const float g1 = std::clamp(std::tan(rpdspx86::kPi * f1 / sr), 0.f, 1.f);
+    const float g2 = std::clamp(std::tan(rpdspx86::kPi * f2 / sr), 0.f, 1.f);
     const float t60 = a.p[1];
     const float loss = std::clamp(1.f - std::exp(std::log(0.001f) / (t60 * sr)), 0.00001f, 1.f);
     const float couple = std::clamp(a.p[2] + blockInputMean(a, 4) * 0.1f, -0.1f, 0.1f);
@@ -162,7 +162,7 @@ struct Braid final : ModuleDsp {
     gain.setTarget(a.p[3], a.fullFrames());
     for (int n = 0; n < a.frames; ++n) {
       const float x = a.in[0][n] * 0.1f + strike.next(a, n, click, 2, 3) * 0.2f;
-      a.out[0][n] = rpdsp::res_braid(x, g1, g2, loss, couple, st) * gain.next();
+      a.out[0][n] = rpdspx86::res_braid(x, g1, g2, loss, couple, st) * gain.next();
     }
   }
 };
@@ -182,9 +182,9 @@ struct Tension final : ModuleDsp {
     const bool click = a.p[3] > 0.5f;
     gain.setTarget(a.p[2], a.fullFrames());
     for (int n = 0; n < a.frames; ++n) {
-      const float w = std::clamp(rpdsp::kTwoPi * hzFromVoct(a.in[1][n]) / a.sampleRate, 0.f, 1.19f);
+      const float w = std::clamp(rpdspx86::kTwoPi * hzFromVoct(a.in[1][n]) / a.sampleRate, 0.f, 1.19f);
       const float x = a.in[0][n] * 0.2f + strike.next(a, n, click, 2, 3) * 4.f;
-      a.out[0][n] = rpdsp::res_tension(x, w, a.p[0], a.p[1], st) * gain.next();
+      a.out[0][n] = rpdspx86::res_tension(x, w, a.p[0], a.p[1], st) * gain.next();
     }
   }
 };
@@ -196,16 +196,16 @@ struct GuitarFeedback final : ModuleDsp {
   void reset() override { st[0] = st[1] = st[2] = st[3] = 0; }
   void process(ProcessArgs& a) override {
     for (int n = 0; n < a.frames; ++n) {
-      const float w = std::clamp(rpdsp::kTwoPi * hzFromVoct(a.in[1][n] + a.p[1] / 12.f) / a.sampleRate, 0.f, 1.2f);
+      const float w = std::clamp(rpdspx86::kTwoPi * hzFromVoct(a.in[1][n] + a.p[1] / 12.f) / a.sampleRate, 0.f, 1.2f);
       const float bloom = std::max(0.f, a.p[0] + a.in[2][n]);
-      a.out[0][n] = rpdsp::gtr_feedback(a.in[0][n], w, bloom, st);
+      a.out[0][n] = rpdspx86::gtr_feedback(a.in[0][n], w, bloom, st);
     }
   }
 };
 
 // --- synth.voice: TriggeredSynthVoice<3> -------------------------------------------
 struct TriggeredVoice final : ModuleDsp {
-  rpdsp::TriggeredSynthVoice<3> v;
+  rpdspx86::TriggeredSynthVoice<3> v;
   Edge gate;
   int preset = -1;
   bool seeded = false;
@@ -222,11 +222,11 @@ struct TriggeredVoice final : ModuleDsp {
     if (want != preset) {
       preset = want;
       if (want == 0) {
-        v.applyPreset(rpdsp::classicThreeSawSubtractivePreset());
+        v.applyPreset(rpdspx86::classicThreeSawSubtractivePreset());
       } else {
         // The one-oscillator noise pluck fits the three-slot voice (unused slots stay silent).
-        const auto src = rpdsp::noisePluckPreset();
-        rpdsp::TriggeredSynthVoicePreset<3> p;
+        const auto src = rpdspx86::noisePluckPreset();
+        rpdspx86::TriggeredSynthVoicePreset<3> p;
         p.oscillatorCount = src.oscillatorCount;
         for (size_t i = 0; i < src.oscillatorCount; ++i) p.oscillators[i] = src.oscillators[i];
         p.ampEnvelope = src.ampEnvelope;
@@ -245,7 +245,7 @@ struct TriggeredVoice final : ModuleDsp {
     v.setFilterResonance(a.p[2]);
     v.setNoiseLevel(a.p[3]);
     v.setGain(a.p[4]);
-    rpdsp::VoiceEnvelopeSettings env;
+    rpdspx86::VoiceEnvelopeSettings env;
     env.attackSeconds = a.p[5];
     env.decaySeconds = a.p[6];
     env.sustain = a.p[7];

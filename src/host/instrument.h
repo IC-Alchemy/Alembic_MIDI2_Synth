@@ -67,6 +67,9 @@ class Instrument : public ci::Delegate {
   void receiveUmp(const Ump& p);
   // A complete MIDI 1.0 SysEx (F0 .. F7 or without them) from a byte stream.
   void receiveSysEx(uint16_t source, uint8_t group, const uint8_t* data, size_t size);
+  // Ends what a lost input was holding (HeldNotes::release). Goes to the engine
+  // and a running recording; the monitor and the log only show what devices sent.
+  void releaseUmp(const Ump& p);
   // A MIDI endpoint closed or the selection changed.
   void forgetSource(uint16_t source);
 
@@ -169,6 +172,7 @@ class Instrument : public ci::Delegate {
   void rememberKey();
 
   void toEngine(const Ump& p, uint32_t take = 0);
+  void playChannelVoice(const Ump& in, const Ump& stamped);
   void observe(const Ump& p) {
     monitorTap_->push(p);
     midiLog_->log(p);

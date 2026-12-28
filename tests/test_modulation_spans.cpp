@@ -5,7 +5,7 @@
 #include <limits>
 
 #include "core/module.h"
-#include "rpdsp/transport.h"
+#include "rpdspx86/transport.h"
 #include "test_main.h"
 
 using namespace alembic;
@@ -117,17 +117,17 @@ void varyingInputs(Fixture& f, int block) {
 }
 
 struct TransportScope {
-  rpdsp::transport::State saved = rpdsp::transport::read();
-  uint32_t ppqn = rpdsp::transport::ppqn();
-  float sr = rpdsp::transport::sampleRate();
+  rpdspx86::transport::State saved = rpdspx86::transport::read();
+  uint32_t ppqn = rpdspx86::transport::ppqn();
+  float sr = rpdspx86::transport::sampleRate();
   TransportScope() {
-    rpdsp::transport::configure(96, kSr);
-    rpdsp::transport::setRunning(true);
+    rpdspx86::transport::configure(96, kSr);
+    rpdspx86::transport::setRunning(true);
   }
   ~TransportScope() {
-    rpdsp::transport::configure(ppqn, sr);
-    rpdsp::transport::publish(saved.tick, saved.micros, saved.shuffleTicks);
-    rpdsp::transport::setRunning(saved.running);
+    rpdspx86::transport::configure(ppqn, sr);
+    rpdspx86::transport::publish(saved.tick, saved.micros, saved.shuffleTicks);
+    rpdspx86::transport::setRunning(saved.running);
   }
 };
 }  // namespace
@@ -281,11 +281,11 @@ TEST(modulation_spans_sequencer_trigger_is_eight_samples_not_first_span) {
   for (Fixture* f : {&whole, &split}) {
     f->set("custom", 1);
     f->set("mask", 65535);
-    f->set("div", float(rpdsp::transport::Division::Sixteenth));
+    f->set("div", float(rpdspx86::transport::Division::Sixteenth));
   }
   for (int b = 0; b < 12; ++b) {
     // Two original blocks per step: only the first may trigger.
-    rpdsp::transport::publish(uint32_t(b / 2 * 24), uint32_t(b * 667));
+    rpdspx86::transport::publish(uint32_t(b / 2 * 24), uint32_t(b * 667));
     whole.begin(b);
     split.begin(b);
     whole.render(false);
@@ -294,7 +294,7 @@ TEST(modulation_spans_sequencer_trigger_is_eight_samples_not_first_span) {
     for (int n = 0; n < kBlock; ++n) CHECK(split.output[3][n] == (b % 2 == 0 && n < 8 ? 1.f : 0.f));
   }
   // Preserve the old short-block truncation, rather than carrying a trigger into the next block.
-  rpdsp::transport::publish(144, 9000);
+  rpdspx86::transport::publish(144, 9000);
   whole.begin(12);
   split.begin(12);
   whole.span(0, 4, 4);
@@ -314,7 +314,7 @@ TEST(modulation_spans_sequencer_pattern_cv_uses_full_input) {
   Fixture whole("seq.gates"), split("seq.gates");
   if (!whole.dsp || !split.dsp) return;
   for (int b = 0; b < 32; ++b) {
-    rpdsp::transport::publish(uint32_t(b * 24), uint32_t(b * 667));
+    rpdspx86::transport::publish(uint32_t(b * 24), uint32_t(b * 667));
     for (Fixture* f : {&whole, &split}) {
       std::fill(f->input[0], f->input[0] + kBlock, 1.f);
       f->input[0][0] = 0.f;
@@ -355,5 +355,77 @@ TEST(modulation_spans_envelopes_keep_attack_release_and_retrigger_state) {
       for (float v : split.output[0]) peak = std::max(peak, std::fabs(v));
     }
     CHECK(peak > 0.1f);
+  }
+}
+
+TEST(modulation_spans_adsr_slope_cv_changes_shape_without_changing_timing) {
+  for (float slope : {-1.f, 0.f, 1.f}) {
+    Fixture whole("env.adsr"), split("env.adsr");
+    if (!whole.dsp || !split.dsp) return;
+    const int cv = whole.def->inputIndex("slope");
+    CHECK(cv >= 0 && cv < whole.def->dspInputCount());
+    if (cv < 0 || cv >= whole.def->dspInputCount()) return;
+    CHECK(whole.def->inputs[size_t(cv)].kind == PortKind::Cv);
+    for (Fixture* f : {&whole, &split}) {
+      if (slope != 0.f) f->set("slope", slope * 0.25f);
+      f->set("a", 0.001f);
+      f->set("d", 0.001f);
+      f->set("s", 0.4f);
+      f->set("r", 0.001f);
+    }
+    constexpr int kStage = 48;
+    constexpr int kGate = 112;
+    const double bend = -5.0 * slope;
+    const float mid = slope == 0.f ? 0.5f : float(std::expm1(bend * 0.5) / std::expm1(bend));
+    for (int b = 0; b < (kGate + kStage) / kBlock; ++b) {
+      for (Fixture* f : {&whole, &split}) {
+        for (int n = 0; n < kBlock; ++n) {
+          f->input[0][n] = b * kBlock + n < kGate ? 1.f : 0.f;
+          f->input[cv][n] = slope * (n % 2 ? 1.f : 0.5f);
+        }
+        f->begin(b);
+      }
+      whole.render(false);
+      split.render(true);
+      if (!same(whole, split, b)) return;
+      for (int n = 0; n < kBlock; ++n) {
+        const int sample = b * kBlock + n;
+        float expected;
+        if (sample == kStage / 2 - 1) expected = mid;
+        else if (sample == kStage - 1) expected = 1.f;
+        else if (sample == kStage + kStage / 2 - 1) expected = 1.f - 0.6f * mid;
+        else if (sample >= 2 * kStage - 1 && sample < kGate) expected = 0.4f;
+        else if (sample == kGate + kStage / 2 - 1) expected = 0.4f * (1.f - mid);
+        else if (sample == kGate + kStage - 1) expected = 0.f;
+        else continue;
+        CHECK(std::fabs(split.output[0][n] - expected) < kTolerance);
+        CHECK(std::fabs(split.output[1][n] - (1.f - expected)) < kTolerance);
+      }
+    }
+  }
+}
+
+TEST(modulation_spans_adsr_velocity_stays_continuous_through_release_and_retrigger) {
+  for (float velocity : {0.f, 0.75f}) {
+    Fixture f("env.adsr");
+    if (!f.dsp) return;
+    f.set("a", 0.001f);
+    f.set("s", 1.f);
+    f.set("r", 0.004f);
+    f.set("velAmt", 1.f);
+    std::fill_n(f.input[0], kBlock, 1.f);
+    std::fill_n(f.input[1], kBlock, velocity);
+    for (int b = 0; b < 2; ++b) {
+      f.begin(b);
+      f.render(false);
+    }
+    CHECK(f.output[0][kBlock - 1] == velocity);
+
+    f.input[0][0] = 0.f;
+    std::fill_n(f.input[1], kBlock, 1.f);
+    f.begin(2);
+    f.render(true);
+    CHECK(std::fabs(f.output[0][0] - velocity * (191.f / 192.f)) < kTolerance);
+    CHECK(std::fabs(f.output[0][1] - f.output[0][0]) < 0.02f);
   }
 }

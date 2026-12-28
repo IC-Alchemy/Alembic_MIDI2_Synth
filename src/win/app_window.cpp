@@ -346,7 +346,8 @@ struct AppWindow::Impl {
   // Devices.
   std::vector<AudioDevice> audioDevices;
   std::vector<MidiEndpoint> midiEndpoints;
-  std::vector<std::pair<std::string, uint16_t>> openInputs;  // what main last gave setInputSources
+  std::vector<std::pair<std::string, uint16_t>> openInputs;  // what setInputSources got last
+  std::wstring midiName;  // the chosen input's name, kept while it is gone
   double devicesAt = -100;
   // Note Ins already announced as silent (id + '\n' + source), so the status says it once.
   std::set<std::string> silentNoteIns;
@@ -387,6 +388,7 @@ struct AppWindow::Impl {
 
   explicit Impl(AppServices s) : sv(std::move(s)), inst(*sv.inst) {
     pcNote.fill(-1);
+    if (sv.midi) openInputs = sv.midi->openSources();
     FrontHost h;
     h.say = [this](std::wstring m, double secs) { say(std::move(m), secs); };
     h.deferCommit = [this] { deferCommit = true; };
@@ -480,6 +482,7 @@ struct AppWindow::Impl {
       offR.resize(offL.size());
       engine().process(offL.data(), offR.data(), int(offL.size()), sv.clip);
     }
+    followMidiLink();
     if (now - devicesAt > 4.0) refreshDevices(now);
     announceSilentNoteIns();
 
@@ -496,9 +499,38 @@ struct AppWindow::Impl {
     if (sv.audio) audioDevices = AudioOut::devices();
     if (sv.midi) {
       midiEndpoints = sv.midi->endpoints();
-      openInputs = sv.midi->openSources();
+      for (const auto& e : midiEndpoints)
+        if (e.id == sv.midiId) midiName = e.name;
     }
     discoverEndpoints(false);
+  }
+
+  // Inputs come and go by themselves (MidiIo::maintain): tell the engine and the user.
+  void followMidiLink() {
+    MidiLinkChange change;
+    if (!sv.midi || !sv.midi->maintain(&change)) return;
+    const auto before = std::move(openInputs);
+    openInputs = sv.midi->openSources();
+    inst.setInputSources(openInputs);
+    for (const uint16_t source : change.closed) {  // a device that comes back starts over
+      inst.forgetSource(source);
+      discovered.erase(source);
+    }
+    devicesAt = -100;
+
+    using Inputs = std::vector<std::pair<std::string, uint16_t>>;
+    auto notIn = [](const Inputs& a, const Inputs& b) {
+      std::wstring names;
+      for (const auto& x : a)
+        if (std::none_of(b.begin(), b.end(), [&](const auto& y) { return y.second == x.second; }))
+          names += (names.empty() ? L"" : L", ") + W(x.first);
+      return names;
+    };
+    const std::wstring gone = notIn(before, openInputs), back = notIn(openInputs, before);
+    if (!sv.midi->serviceRunning()) say(L"Windows\u2019 MIDI service stopped. Alembic reconnects when it runs again.", 8);
+    else if (!gone.empty()) say(gone + L" disconnected. Alembic reconnects when it returns.", 6);
+    else if (!back.empty()) say(back + L" connected", 4);
+    else if (change.serviceRestarted && !openInputs.empty()) say(L"Windows\u2019 MIDI service restarted. MIDI is connected again.", 6);
   }
 
   // ---------------------------------------------------------------- Note In sources
@@ -1111,13 +1143,16 @@ struct AppWindow::Impl {
       if (e.id == sv.midiId) checked = int(i) + 1;
     }
     std::wstring label = L"MIDI: ";
-    if (sv.midiId.empty()) {
-      label += L"all inputs (" + std::to_wstring(midiEndpoints.size()) + L")";
+    const bool serviceRunning = sv.midi->serviceRunning();
+    if (!serviceRunning) {
+      label = L"MIDI service stopped";
+    } else if (sv.midiId.empty()) {
+      label += L"all inputs (" + std::to_wstring(openInputs.size()) + L")";
     } else {
-      std::wstring name = sv.midiId;
+      std::wstring name = midiName.empty() ? sv.midiId : midiName;
       for (const auto& e : midiEndpoints)
         if (e.id == sv.midiId) name = e.name;
-      label += name;
+      label = openInputs.empty() ? L"Not connected: " + name : label + name;
     }
     const int pick = ui.dropdown(id("midi"), r, label, items, checked);
     if (ui.isHot(id("midi"))) ui.tooltip(L"Backend: " + sv.midi->backendName());
@@ -1126,6 +1161,7 @@ struct AppWindow::Impl {
       std::wstring err;
       if (sv.switchMidi && !sv.switchMidi(idw, &err)) say(L"MIDI: " + err, 6);
       sv.midiId = idw;
+      midiName = pick == 0 ? L"" : midiEndpoints[size_t(pick - 1)].name;
       openInputs = sv.midi->openSources();  // main published them to the instrument
       discovered.clear();
       discoverEndpoints(false);

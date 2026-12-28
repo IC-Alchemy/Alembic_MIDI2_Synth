@@ -376,7 +376,7 @@ class WinmmBackend final : public Backend {
       p.out = nullptr;
     }
     if (!p.handle) return;
-    dispatcher_->deactivate(*p.gate);
+    dispatcher_->deactivate(*p.gate, p.source);
     recycler_.markClosing(&p);
     midiInStop(p.handle);
     midiInReset(p.handle);  // returns pending SysEx buffers

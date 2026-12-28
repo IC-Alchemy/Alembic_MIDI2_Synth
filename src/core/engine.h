@@ -28,9 +28,9 @@
 #include "core/queue.h"
 #include "core/step_sequencer.h"
 #include "core/ump.h"
-#include "rpdsp/knob_bank.h"
-#include "rpdsp/parameter_smoother.h"
-#include "rpdsp/perf_meter.h"
+#include "rpdspx86/knob_bank.h"
+#include "rpdspx86/parameter_smoother.h"
+#include "rpdspx86/perf_meter.h"
 
 namespace alembic {
 
@@ -179,6 +179,9 @@ class Engine {
   float paramModulated(const std::string& moduleId, int paramIndex) const;
   // True when the module runs on that lane (a global module runs on every lane).
   bool laneOwnedBy(const std::string& moduleId, int lane) const;
+  // Whether `part` has received this per-note controller (perNoteSlot, or
+  // kPerNoteBendSlot) since the part was made.
+  bool perNoteReceived(int part, int slot) const;
   // The module's "cutoff" parameter on a lane, modulation included, in its own
   // units (Hz for the filters). NaN when it has none or doesn't run on that lane.
   float laneCutoff(const std::string& moduleId, int lane) const;
@@ -229,6 +232,15 @@ class Engine {
     float volume = 1, expression = 1;
     bool sustain = false;
   };
+  // A per-note controller that came before its note. The next note on takes it.
+  struct EarlyPerNote {
+    MidiAddress address;
+    int note = -1;  // -1 = empty
+    bool registered = true;
+    int index = 0;
+    uint32_t value = 0;
+    uint64_t block = 0;
+  };
   struct Part {
     int index = 0, firstLane = 0, laneEnd = 1;
     VoiceMode mode = VoiceMode::Poly;
@@ -247,6 +259,7 @@ class Engine {
     float lastPitchVoct = 0, lastVelocity = 0;
     std::array<float, kBlock> anyGate{}, lastPitch{};
     int focusLane = -1;
+    std::array<EarlyPerNote, 32> early{};
     // The sequencer values the next started note takes (neutral for notes from keys).
     std::array<float, seq::kValues> seqStamp{0.5f, 0, 0, 0, 0};
   };
@@ -301,7 +314,12 @@ class Engine {
                             bool relative = false);
   bool assignableController(int& bank, int& index, uint32_t& value, bool relative);
   void recordController(const Ump& event, int bank, int index, uint32_t value, uint32_t take);
-  void perNoteController(const Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v);
+  // Controller indexes above the MIDI range, for the messages that have their own opcode.
+  static constexpr int kPolyPressureIndex = 0x100, kPerNoteBendIndex = 0x101;
+  static void applyPerNote(Lane& l, bool registered, int index, uint32_t v);
+  void holdEarlyPerNote(Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v);
+  void takeEarlyPerNote(Part& part, Lane& l);
+  void perNoteController(Part& part, MidiAddress address, int note, bool registered, int index, uint32_t v);
   void releaseLiveInput(Part& part);
   void allNotesOff(Part& part, bool hard, bool liveOnly = false);
   void silenceClipVoices(Part& part, const MidiAddress* channel, bool hard);
@@ -363,12 +381,12 @@ class Engine {
   std::array<float, kMacroCount> macros_{};
   std::array<uint32_t, kMacroCount> macroValues_{};
   uint32_t pageControlValue_ = 0;
-  rpdsp::KnobBank<kMacroPages, 8> knobs_;
+  rpdspx86::KnobBank<kMacroPages, 8> knobs_;
   int page_ = 0;
   std::atomic<int> focusLaneView_{-1};
   std::atomic<uint32_t> gatedLanesView_{0}, activeLanesView_{0};
   bool knobsDirty_ = false;
-  rpdsp::CallbackPerformanceMeter perf_;
+  rpdspx86::CallbackPerformanceMeter perf_;
   uint32_t perfBudget_ = 0;
 
   // Clock.
@@ -416,6 +434,8 @@ class Engine {
     std::atomic<float> velocity{0}, pressure{0};
   };
   std::array<VoiceSlot, kMaxLanes> voiceViews_{};
+  // One bit per slot received, for the UI.
+  std::array<std::array<std::atomic<uint64_t>, kPerNoteBendSlot / 64 + 1>, Patch::kMaxNoteIns> perNoteReceived_{};
   std::array<std::atomic<float>, kScopeSize> scope_{};
   std::atomic<uint32_t> scopeWrite_{0};
   std::atomic<uint64_t> blocks_{0};

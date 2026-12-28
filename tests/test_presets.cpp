@@ -14,7 +14,7 @@
 #include "core/intonation.h"
 #include "host/preset_builder.h"
 #include "host/presets.h"
-#include "rpdsp/transport.h"
+#include "rpdspx86/transport.h"
 #include "test_main.h"
 
 using namespace alembic;
@@ -25,7 +25,7 @@ constexpr const char* kFutureBass = "Future Bass";
 constexpr const char* kDual = "Dual";
 constexpr const char* kBareBones = "Bare Bones";
 constexpr const char* kBaroque = "Moog Baroque";
-constexpr int kDefaultPresetCount = 42;
+constexpr int kDefaultPresetCount = 58;
 
 Patch mergePresets(std::initializer_list<const char*> names) {
   const auto presets = factoryPatches(FactorySet::All);
@@ -61,8 +61,37 @@ TEST(presets_load_cleanly_and_cover_every_module) {
     CHECK_MSG(pr.empty(), "%s: round trip dropped %zu", p.name.c_str(), pr.size());
     CHECK(q.toJson().dump() == p.toJson().dump());
   }
+  used.insert("io.pernote");  // added by Play when a player assigns one; keyboards differ too much for a preset
   for (const auto& d : moduleRegistry())
     CHECK_MSG(used.count(d.type), "no preset uses %s", d.type.c_str());
+}
+
+TEST(factory_presets_use_fdn8_and_modulate_adsr_slope) {
+  const auto& verb = *findModule("fx.dark");
+  const int voicing = verb.paramIndex("voicing"), mix = verb.paramIndex("mix");
+  std::set<std::string> existingDelays, recipeDelays;
+  for (const auto& p : factoryPatches(FactorySet::All)) {
+    bool hasAdsr = false, hasFdn = false;
+    for (const auto& m : p.modules) {
+      if (m.type == "env.adsr") {
+        hasAdsr = true;
+        const auto cable = std::find_if(p.cables.begin(), p.cables.end(), [&](const Cable& c) {
+          return c.to.module == m.id && c.to.port == "slope" && m.portAmount("slope", true) != 0;
+        });
+        const auto route = std::find_if(p.mods.begin(), p.mods.end(), [&](const ModRoute& r) {
+          return r.to.module == m.id && r.to.port == "slope" && r.depth != 0;
+        });
+        CHECK_MSG(m.params.count("slope") && (cable != p.cables.end() || route != p.mods.end()),
+                  "%s: no slope control on %s", p.name.c_str(), m.id.c_str());
+      }
+      if (m.type == "fx.dark") hasFdn |= m.param(verb, voicing) == 1.f && m.param(verb, mix) > 0.f;
+      if (m.type == "fx.delay" || m.type == "fx.tape" || m.type == "fx.bbd")
+        (p.category == "DSP Recipes" ? recipeDelays : existingDelays).insert(m.type);
+    }
+    CHECK_MSG(hasAdsr && hasFdn, "%s: missing slope ADSR or wet FDN 8", p.name.c_str());
+  }
+  CHECK(existingDelays.size() == 3);
+  CHECK(recipeDelays.size() == 3);
 }
 
 TEST(presets_play_a_chord_and_release) {
@@ -566,8 +595,9 @@ TEST(default_list_keeps_existing_programs_and_appends_new_banks) {
   const auto all = factoryPatches(FactorySet::All);
   CHECK(defaults.size() == kDefaultPresetCount);
   CHECK(all.size() == defaults.size() + archived.size());
-  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer", kBareBones, kBaroque};
-  const int counts[] = {24, 3, 3, 1, 2, 3, 2, 4};
+  const char* order[] = {kDual, "Mono Leads", "Keys & Poly", kPressurePads, "Pads", "Sequencer", kBareBones,
+                         kBaroque, "DSP Recipes"};
+  const int counts[] = {24, 3, 3, 1, 2, 3, 2, 4, 16};
   size_t i = 0;
   for (size_t group = 0; group < std::size(order); ++group)
     for (int n = 0; n < counts[group]; ++n, ++i)
@@ -642,14 +672,19 @@ TEST(mono_leads_are_three_band_limited_oscillators_into_the_moog) {
   CHECK(leads == 3);
 }
 
-TEST(keys_and_poly_presets_are_dry_and_polyphonic) {
+TEST(keys_and_poly_presets_keep_a_close_sound_and_stay_polyphonic) {
   int keys = 0;
+  const auto& verb = *findModule("fx.dark");
+  const int mix = verb.paramIndex("mix");
   for (const auto& p : factoryPatches()) {
     if (p.category != "Keys & Poly") continue;
     ++keys;
     CHECK(p.voiceMode == VoiceMode::Poly && p.lanes() >= 6);
-    for (const auto& m : p.modules)
-      CHECK_MSG(m.type.rfind("fx.", 0) != 0, "%s: %s is not dry", p.name.c_str(), m.type.c_str());
+    for (const auto& m : p.modules) {
+      if (m.type.rfind("fx.", 0) != 0) continue;
+      CHECK_MSG(m.type == "fx.dark" && m.param(verb, mix) <= 0.1f, "%s: %s dominates the dry signal",
+                p.name.c_str(), m.type.c_str());
+    }
   }
   CHECK(keys == 3);
 }
@@ -660,7 +695,7 @@ TEST(preset_bank_shows_and_hides_the_archive) {
   CHECK(bank.find("First Light") < 0);
   bank.setShowArchived(true);
   const int first = bank.find("First Light");
-  CHECK(first >= 42 && bank.at(first).archived && bank.at(first).factory);
+  CHECK(first == kDefaultPresetCount && bank.at(first).archived && bank.at(first).factory);
   CHECK(bank.find("Northern Arc") == 0);
   bank.setShowArchived(false);
   CHECK(bank.size() == kDefaultPresetCount && bank.find("First Light") < 0);
@@ -799,7 +834,7 @@ TEST(dual_leads_match_level_and_stay_above_pressed_pads) {
 // Two Rhythm Sequencers with custom masks summed into one phrase: quarter-note
 // gates on beats 1, 2 and 4, and sixteenths filling beat 3.
 TEST(rhythm_sequencer_masks_stay_on_the_transport_grid) {
-  using rpdsp::transport::Division;
+  using rpdspx86::transport::Division;
   presetdetail::problemLog().clear();
   const Patch phrase = presetdetail::B("Rhythm Phrase", "Test")
                            .poly(1)

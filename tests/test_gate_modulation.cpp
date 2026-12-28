@@ -9,7 +9,7 @@
 
 #include "core/engine.h"
 #include "core/patch.h"
-#include "rpdsp/transport.h"
+#include "rpdspx86/transport.h"
 #include "test_main.h"
 
 using namespace alembic;
@@ -42,7 +42,7 @@ struct PatchBuilder {
   PatchBuilder& seq(const char* id = "seq") {
     // seq.steps is not registered; seq.gates exposes the eight-sample trig output.
     return mod(id, "seq.gates", {{"custom", 1}, {"mask", 65535}, {"range", 1},
-                                {"div", float(rpdsp::transport::Division::Sixteenth)}});
+                                {"div", float(rpdspx86::transport::Division::Sixteenth)}});
   }
   PatchBuilder& output() {
     return mod("out", "io.out", {{"vol", 0}, {"clip", 0}});
@@ -51,9 +51,9 @@ struct PatchBuilder {
 
 struct Rig {
   // Engine publishes to rpDSPx86's shared transport; leave other tests' state intact.
-  rpdsp::transport::State saved = rpdsp::transport::read();
-  uint32_t ppqn = rpdsp::transport::ppqn();
-  float sampleRate = rpdsp::transport::sampleRate();
+  rpdspx86::transport::State saved = rpdspx86::transport::read();
+  uint32_t ppqn = rpdspx86::transport::ppqn();
+  float sampleRate = rpdspx86::transport::sampleRate();
   Engine e;
   std::array<float, kBlock> left{}, right{};
   int frames = kBlock;
@@ -65,9 +65,9 @@ struct Rig {
     e.loadPatch(p);
   }
   ~Rig() {
-    rpdsp::transport::configure(ppqn, sampleRate);
-    rpdsp::transport::publish(saved.tick, saved.micros, saved.shuffleTicks);
-    rpdsp::transport::setRunning(saved.running);
+    rpdspx86::transport::configure(ppqn, sampleRate);
+    rpdspx86::transport::publish(saved.tick, saved.micros, saved.shuffleTicks);
+    rpdspx86::transport::setRunning(saved.running);
   }
   void block(int count = kBlock) {
     frames = count;

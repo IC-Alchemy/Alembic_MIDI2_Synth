@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "core/moog_ladder_desktop.h"
-#include "rpdsp/ladder.h"
+#include "rpdspx86/ladder.h"
 #include "test_main.h"
 
 namespace {
@@ -440,10 +440,10 @@ double desktopAlias(int os, double* belowDbc = nullptr) {
 
 double legacyAlias(double* belowDbc = nullptr) {
   const std::vector<float> x = aliasInput();
-  rpdsp::LadderFilter f;
+  rpdspx86::LadderFilter f;
   f.prepare(48000.f);
   f.reset();
-  f.setMode(rpdsp::LadderFilter::Mode::LP24);
+  f.setMode(rpdspx86::LadderFilter::Mode::LP24);
   f.setFreq(12000.f);
   f.setRes(0.5f);
   f.setInputDrive(4.f);
@@ -602,7 +602,7 @@ TEST(moog_bench) {
       return acc;
     });
   }
-  rpdsp::LadderFilter lf;
+  rpdspx86::LadderFilter lf;
   lf.prepare(48000.f);
   lf.reset();
   lf.setFreq(2000.f);

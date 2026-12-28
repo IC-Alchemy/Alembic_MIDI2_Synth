@@ -253,6 +253,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
   if (!noMidi) {
     MidiIo::Sink sink;
     sink.ump = [&](const Ump& u) { inst.receiveUmp(u); };
+    sink.release = [&](const Ump& u) { inst.releaseUmp(u); };
     sink.sysex = [&](uint16_t source, const uint8_t* data, size_t size) { inst.receiveSysEx(source, 0, data, size); };
     std::wstring status;
     midiOk = midi.initialize(std::move(sink), &status);

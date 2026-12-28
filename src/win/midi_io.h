@@ -32,6 +32,12 @@ struct MidiEndpoint {
   }
 };
 
+// What MidiIo::maintain did since it last reported a change.
+struct MidiLinkChange {
+  bool serviceRestarted = false;  // Windows' MIDI service came back: every input was opened again
+  std::vector<uint16_t> closed;   // Ump::source of each connection that ended
+};
+
 class MidiIo {
  public:
   struct Sink {
@@ -40,6 +46,9 @@ class MidiIo {
     std::function<void(const Ump&)> ump;
     // A complete MIDI 1.0 SysEx (F0 .. F7) from WinMM.
     std::function<void(uint16_t source, const uint8_t* data, size_t size)> sysex;
+    // Note offs (and pedal ups) for what an input held when its connection
+    // ended. Not sent by the device.
+    std::function<void(const Ump&)> release;
   };
 
   MidiIo();
@@ -55,6 +64,14 @@ class MidiIo {
   // "" opens every input. Closes what was open first.
   bool open(const std::wstring& id, std::wstring* error);
   void closeAll();
+  // Keeps the inputs chosen with open() connected: a device that comes back, or
+  // a restart of Windows' MIDI service, reconnects by itself. Call every frame
+  // from the control thread; the work runs in the background about once a
+  // second. True when the open inputs changed since the last true. Windows MIDI
+  // Services only: WinMM inputs have to be chosen again.
+  bool maintain(MidiLinkChange* change);
+  // False while Windows' MIDI service is stopped (nothing can arrive).
+  bool serviceRunning() const;
   // The inputs open now as Instrument::setInputSources wants them: UTF-8 name, Ump::source.
   std::vector<std::pair<std::string, uint16_t>> openSources();
   std::wstring sourceName(uint16_t source) const;

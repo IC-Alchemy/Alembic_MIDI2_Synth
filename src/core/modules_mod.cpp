@@ -4,19 +4,19 @@
 #include <array>
 
 #include "core/modules_common.h"
-#include "rpdsp/DSPFunctions.h"
-#include "rpdsp/analog_adsr.h"
-#include "rpdsp/dynamics.h"
-#include "rpdsp/envelope.h"
-#include "rpdsp/gate_pattern.h"
-#include "rpdsp/interpolation.h"
-#include "rpdsp/joystick_recorder.h"
-#include "rpdsp/oscillator.h"
-#include "rpdsp/parameter_smoother.h"
-#include "rpdsp/parameter_track.h"
-#include "rpdsp/rhythm_sequencer.h"
-#include "rpdsp/scale_table.h"
-#include "rpdsp/transport.h"
+#include "rpdspx86/DSPFunctions.h"
+#include "rpdspx86/analog_adsr.h"
+#include "rpdspx86/dynamics.h"
+#include "rpdspx86/envelope.h"
+#include "rpdspx86/gate_pattern.h"
+#include "rpdspx86/interpolation.h"
+#include "rpdspx86/joystick_recorder.h"
+#include "rpdspx86/oscillator.h"
+#include "rpdspx86/parameter_smoother.h"
+#include "rpdspx86/parameter_track.h"
+#include "rpdspx86/rhythm_sequencer.h"
+#include "rpdspx86/scale_table.h"
+#include "rpdspx86/transport.h"
 
 namespace alembic::mods {
 namespace {
@@ -32,18 +32,10 @@ inline float velScale(const ProcessArgs& a, int n, float amt) {
   return 1.f - amt + amt * std::clamp(a.in[1][n], 0.f, 1.f);
 }
 
-// --- env.adsr: ADSR (linear segments) ------------------------------------------
-// rpdsp::ADSR starts every attack from zero. Struck again while it is still up
-// (a repeated note, which reuses its voice, or a stolen voice) that drops the
-// level to zero in one sample: the click at note onsets. Here a retriggered
-// attack runs from wherever the output was to full, and a release that starts
-// part-way through such an attack starts from the output too, so the level
-// never jumps. From silence it is exactly rpdsp::ADSR.
-struct LinearAdsr final : ModuleDsp {
-  rpdsp::ADSR env;
-  Edge gate;
+// --- env.adsr: ADSR (variable-slope segments) ----------------------------------
+struct ShapedAdsr final : ModuleDsp {
+  rpdspx86::ADSR env;
   EasedVelocity vel;
-  float last = 0, from = 0, releaseScale = 1;
   void prepare(float sr) override {
     env.prepare(sr);
     vel.prepare(sr);
@@ -51,34 +43,20 @@ struct LinearAdsr final : ModuleDsp {
   }
   void reset() override {
     env.reset();
-    gate = {};
     vel.reset();
-    last = from = 0;
-    releaseScale = 1;
   }
   void process(ProcessArgs& a) override {
-    using Stage = rpdsp::ADSR::Stage;
     env.set(a.p[0], a.p[1], a.p[2], a.p[3]);
+    const float slope = std::clamp(a.p[5] + blockInputMean(a, 2), -1.f, 1.f);
+    env.setAttackSlope(slope);
+    env.setDecaySlope(slope);
+    env.setReleaseSlope(slope);
     for (int n = 0; n < a.frames; ++n) {
-      const int e = gate.step(a.in[0][n]);
-      if (e > 0) {
-        from = last;
-        env.noteOn();
-      } else if (e < 0) {
-        const float raw = env.value();
-        env.noteOff();
-        releaseScale = raw > 1e-6f ? last / raw : 0.f;
-      }
-      const float v = env.process();
-      const float vs = vel.next(velScale(a, n, a.p[4]), last);
-      float out;
-      switch (env.stage()) {
-        case Stage::kAttack: out = from + (vs - from) * v; break;
-        case Stage::kRelease: out = v * releaseScale; break;
-        case Stage::kIdle: out = 0.f; break;
-        default: out = v * vs; break;
-      }
-      last = out;
+      const bool gate = a.in[0][n] > 0.5f;
+      // Keep the falling-edge level independent of changes to velocity on release.
+      // Use the raw level for easing so a muted envelope also retriggers smoothly.
+      if (gate) vel.next(velScale(a, n, a.p[4]), env.value());
+      const float out = env.process(gate) * std::max(0.f, vel.g);
       a.out[0][n] = out;
       a.out[1][n] = 1.f - out;
     }
@@ -89,7 +67,7 @@ struct LinearAdsr final : ModuleDsp {
 // The RC envelopes below retrigger from their current level already; only the
 // velocity scale needs easing on a re-struck voice.
 struct AnalogEnv final : ModuleDsp {
-  rpdsp::AnalogAdsr env;
+  rpdspx86::AnalogAdsr env;
   EasedVelocity vel;
   void prepare(float sr) override {
     env.prepare(sr);
@@ -131,7 +109,7 @@ struct RcEnv final : ModuleDsp {
     const float dec = rateForSeconds(a.p[1] * 0.25f, sr);
     const float rel = rateForSeconds(a.p[3] * 0.25f, sr);
     for (int n = 0; n < a.frames; ++n) {
-      const float e = rpdsp::adsr_analog(a.in[0][n], atk, dec, a.p[2], rel, st);
+      const float e = rpdspx86::adsr_analog(a.in[0][n], atk, dec, a.p[2], rel, st);
       const float v = e * vel.next(velScale(a, n, a.p[4]), e);
       a.out[0][n] = v;
       a.out[1][n] = 1.f - v;
@@ -158,7 +136,7 @@ struct LoopAd final : ModuleDsp {
     const float dec = rateForSeconds(a.p[1] * 0.25f, sr);
     const float loop = a.p[2];
     for (int n = 0; n < a.frames; ++n) {
-      const float e = rpdsp::env_loopad(a.in[0][n], atk, dec, loop, st);
+      const float e = rpdspx86::env_loopad(a.in[0][n], atk, dec, loop, st);
       const float v = e * vel.next(velScale(a, n, a.p[3]), e);
       a.out[0][n] = v;
       a.out[1][n] = 1.f - v;
@@ -168,7 +146,7 @@ struct LoopAd final : ModuleDsp {
 
 // --- env.follow: EnvelopeFollower --------------------------------------------------------
 struct Follower final : ModuleDsp {
-  rpdsp::EnvelopeFollower f;
+  rpdspx86::EnvelopeFollower f;
   void prepare(float sr) override {
     f.prepare(sr);
     f.reset();
@@ -186,8 +164,8 @@ struct Follower final : ModuleDsp {
 
 // --- mod.lfo: Phasor-based LFO, free or tempo-locked ----------------------------------------
 struct Lfo final : ModuleDsp {
-  rpdsp::Phasor phasor;
-  rpdsp::XorShift32 rng;
+  rpdspx86::Phasor phasor;
+  rpdspx86::XorShift32 rng;
   Edge gate;
   float held = 0, lastPhase = 0;
   bool seeded = false;
@@ -195,7 +173,7 @@ struct Lfo final : ModuleDsp {
   void reset() override { phasor.reset(); }
   static float shape(int s, float ph, float held) {
     switch (s) {
-      case 0: return rpdsp::sinNormalizedPhase(ph);
+      case 0: return rpdspx86::sinNormalizedPhase(ph);
       case 1: return 1.f - 4.f * std::fabs(ph - 0.5f);
       case 2: return 2.f * ph - 1.f;
       case 3: return 1.f - 2.f * ph;
@@ -205,7 +183,7 @@ struct Lfo final : ModuleDsp {
   }
   void process(ProcessArgs& a) override {
     if (!seeded) {
-      rng = rpdsp::XorShift32(laneSeed(a, 31));
+      rng = rpdspx86::XorShift32(laneSeed(a, 31));
       phasor.reset(a.lane ? (rng.nextBipolar() * 0.5f + 0.5f) * a.p[6] : 0.f);
       seeded = true;
     }
@@ -214,8 +192,9 @@ struct Lfo final : ModuleDsp {
     const float depth = a.p[4];
     float beatsPerCycle = 1;
     if (sync) {
-      const int d = std::clamp(int(a.p[3]), 0, int(rpdsp::transport::kDivisionCount) - 1);
-      beatsPerCycle = float(rpdsp::transport::kDivisionNumerator[d]) / float(rpdsp::transport::kDivisionDenominator[d]);
+      const int d = std::clamp(int(a.p[3]), 0, int(rpdspx86::transport::kDivisionCount) - 1);
+      beatsPerCycle =
+          float(rpdspx86::transport::kDivisionNumerator[d]) / float(rpdspx86::transport::kDivisionDenominator[d]);
     }
     const float beatsPerSample = a.global ? a.global->tempoBpm / (60.f * a.sampleRate) : 0.f;
     const float hz = a.p[0] * exp2Fast(blockInputMean(a, 1) * 4.f);
@@ -227,7 +206,7 @@ struct Lfo final : ModuleDsp {
         const double beat = a.global->beatPosition + double(beatsPerSample) * n;
         ph = float(std::fmod(beat / beatsPerCycle + a.p[7], 1.0));
       } else {
-        ph = rpdsp::wrap01(phasor.process() + a.p[7]);
+        ph = rpdspx86::wrap01(phasor.process() + a.p[7]);
       }
       if (ph < lastPhase) held = rng.nextBipolar();
       lastPhase = ph;
@@ -240,7 +219,7 @@ struct Lfo final : ModuleDsp {
 
 std::vector<std::string> divisionLabels() {
   std::vector<std::string> v;
-  for (size_t i = 0; i < rpdsp::transport::kDivisionCount; ++i) v.push_back(rpdsp::transport::kDivisionNames[i]);
+  for (size_t i = 0; i < rpdspx86::transport::kDivisionCount; ++i) v.push_back(rpdspx86::transport::kDivisionNames[i]);
   return v;
 }
 
@@ -260,7 +239,7 @@ struct RandCubic final : ModuleDsp {
     }
     const float rate = std::clamp(a.p[0] * exp2Fast(blockInputMean(a, 0) * 4.f) / a.sampleRate, 0.f, 1.f);
     for (int n = 0; n < a.frames; ++n) {
-      const float y = rpdsp::lfo_randcubic(rate, &rng, st) * a.p[1];
+      const float y = rpdspx86::lfo_randcubic(rate, &rng, st) * a.p[1];
       a.out[0][n] = y;
       a.out[1][n] = 0.5f + 0.5f * y;
     }
@@ -281,7 +260,7 @@ struct Hesitate final : ModuleDsp {
     }
     const float rate = std::clamp(a.p[0] * exp2Fast(blockInputMean(a, 0) * 4.f) / a.sampleRate, 0.f, 1.f);
     for (int n = 0; n < a.frames; ++n) {
-      const float y = rpdsp::lfo_hesitate(rate, a.p[1], a.p[2], &rng, st) * a.p[3];
+      const float y = rpdspx86::lfo_hesitate(rate, a.p[1], a.p[2], &rng, st) * a.p[3];
       a.out[0][n] = y;
       a.out[1][n] = 0.5f + 0.5f * y;
     }
@@ -296,7 +275,7 @@ struct Lorenz final : ModuleDsp {
   void process(ProcessArgs& a) override {
     const float rate = std::clamp(a.p[0] * exp2Fast(blockInputMean(a, 0) * 2.f), 0.0001f, 0.02f);
     for (int n = 0; n < a.frames; ++n) {
-      a.out[0][n] = rpdsp::chaos_lorenz(rate, st) * a.p[1];
+      a.out[0][n] = rpdspx86::chaos_lorenz(rate, st) * a.p[1];
       // The attractor's other two axes, scaled by the same AGC estimate.
       const float g = st[3] > 1e-6f ? 1.f / st[3] : 0.f;
       a.out[1][n] = std::clamp(st[1] * g, -1.5f, 1.5f) * a.p[1];
@@ -310,7 +289,7 @@ struct Wander final : ModuleDsp {
   float st[1] = {};
   uint32_t rng = 0;
   bool seeded = false;
-  rpdsp::LinearSmoother smooth;
+  rpdspx86::LinearSmoother smooth;
   float from = 0, to = 0;
   void prepare(float sr) override {
     smooth.prepare(sr / float(kBlock), 1000.f * float(kBlock) / sr * 1.0f);
@@ -324,7 +303,7 @@ struct Wander final : ModuleDsp {
     }
     // cv_wander runs at control rate (once per block); a LinearSmoother joins the steps.
     if (a.firstSpan()) {
-      smooth.setTarget(rpdsp::cv_wander(a.p[0], a.p[1], &rng, st));
+      smooth.setTarget(rpdspx86::cv_wander(a.p[0], a.p[1], &rng, st));
       from = smooth.current();
       to = smooth.next();
     }
@@ -386,7 +365,7 @@ struct CvUtil final : ModuleDsp {
 // --- util.slew: smooth_catchup or LinearSmoother ------------------------------------------------------
 struct Slew final : ModuleDsp {
   float st[1] = {};
-  rpdsp::LinearSmoother lin;
+  rpdspx86::LinearSmoother lin;
   float sr = 48000;
   void prepare(float s) override {
     sr = s;
@@ -401,7 +380,7 @@ struct Slew final : ModuleDsp {
     if (int(a.p[1]) == 0) {
       // smooth_catchup rate is in units per sample: Time is how long a 1-unit move takes.
       const float rate = 1.f / std::max(1.f, a.p[0] * sr);
-      for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::smooth_catchup(a.in[0][n], rate, st);
+      for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdspx86::smooth_catchup(a.in[0][n], rate, st);
     } else {
       lin.setRampMilliseconds(a.p[0] * 1000.f);
       for (int n = 0; n < a.frames; ++n) {
@@ -418,13 +397,13 @@ struct Quantizer final : ModuleDsp {
   float held = 0;
   void prepare(float) override {}
   static float quantise(float voct, int scale, int root) {
-    const auto& steps = rpdsp::kScaleTable[size_t(std::clamp(scale, 0, int(rpdsp::kScaleCount) - 1))];
+    const auto& steps = rpdspx86::kScaleTable[size_t(std::clamp(scale, 0, int(rpdspx86::kScaleCount) - 1))];
     const float semis = voct * 12.f - float(root);
     const float oct = std::floor(semis / 12.f);
     const float within = semis - oct * 12.f;
     // Steps are ascending semitone offsets; the first seven-ish cover one octave.
     float best = 0, bestErr = 1e9f;
-    for (size_t i = 0; i < rpdsp::kScaleSteps; ++i) {
+    for (size_t i = 0; i < rpdspx86::kScaleSteps; ++i) {
       const float s = float(steps[i]);
       if (s > 12.f) break;
       const float err = std::fabs(s - within);
@@ -449,21 +428,21 @@ struct Quantizer final : ModuleDsp {
 
 std::vector<std::string> scaleLabels() {
   std::vector<std::string> v;
-  for (const char* s : rpdsp::kScaleNames) v.push_back(s);
+  for (const char* s : rpdspx86::kScaleNames) v.push_back(s);
   return v;
 }
 std::vector<std::string> noteLabels() { return {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}; }
 
 // --- util.sh: sample and hold over XorShift32 noise or an input ---------------------------------------
 struct SampleHold final : ModuleDsp {
-  rpdsp::XorShift32 rng;
+  rpdspx86::XorShift32 rng;
   Edge trig;
   float held = 0;
   bool seeded = false;
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
     if (!seeded) {
-      rng = rpdsp::XorShift32(laneSeed(a, 53));
+      rng = rpdspx86::XorShift32(laneSeed(a, 53));
       seeded = true;
     }
     for (int n = 0; n < a.frames; ++n) {
@@ -499,9 +478,9 @@ const bool* rhythmBank() {
 }
 
 struct Sequencer final : ModuleDsp {
-  rpdsp::RhythmGateSequencer<kSeqSteps> rhythm;
-  rpdsp::GatePattern<kSeqSteps> custom;
-  rpdsp::ParameterTrack<int, kSeqSteps> notes;
+  rpdspx86::RhythmGateSequencer<kSeqSteps> rhythm;
+  rpdspx86::GatePattern<kSeqSteps> custom;
+  rpdspx86::ParameterTrack<int, kSeqSteps> notes;
   int builtSeed = -1, builtRange = -1, builtLen = -1;
   uint32_t lastMask = 0xFFFFFFFFu;
   uint32_t lastStep = 0xFFFFFFFFu;
@@ -513,7 +492,7 @@ struct Sequencer final : ModuleDsp {
     notes.init(0, kSeqSteps);
   }
   void rebuild(int seed, int range, int len) {
-    rpdsp::XorShift32 r(uint32_t(seed) * 2654435761u + 1u);
+    rpdspx86::XorShift32 r(uint32_t(seed) * 2654435761u + 1u);
     notes.resize(size_t(len));
     for (int i = 0; i < len; ++i) notes.setValue(size_t(i), int(r.nextU32() % uint32_t(std::max(1, range))));
     builtSeed = seed;
@@ -533,11 +512,12 @@ struct Sequencer final : ModuleDsp {
     custom.setLength(size_t(len));
     rhythm.reset(rhythmBank(), kPatternCount, size_t(len));
 
-    const auto t = rpdsp::transport::read();
-    const auto div = static_cast<rpdsp::transport::Division>(std::clamp(int(a.p[0]), 0, int(rpdsp::transport::kDivisionCount) - 1));
-    const uint32_t tps = rpdsp::transport::ticksPerDivision(div, rpdsp::transport::ppqn());
-    const uint32_t step = rpdsp::transport::stepIndex(t.tick, tps);
-    const bool open = t.running && rpdsp::transport::gateOpen(t.tick, tps, a.p[1]);
+    const auto t = rpdspx86::transport::read();
+    const auto div = static_cast<rpdspx86::transport::Division>(
+        std::clamp(int(a.p[0]), 0, int(rpdspx86::transport::kDivisionCount) - 1));
+    const uint32_t tps = rpdspx86::transport::ticksPerDivision(div, rpdspx86::transport::ppqn());
+    const uint32_t step = rpdspx86::transport::stepIndex(t.tick, tps);
+    const bool open = t.running && rpdspx86::transport::gateOpen(t.tick, tps, a.p[1]);
     const size_t pattern = rhythm.selectPattern(std::clamp(a.p[3] + blockInputMean(a, 0), 0.f, 1.f));
     const bool hit = a.p[5] > 0.5f ? custom.gateAt(step) : rhythm.gate(pattern, int(step));
     const bool newStep = step != lastStep;
@@ -548,8 +528,8 @@ struct Sequencer final : ModuleDsp {
       triggerStart = stepGate && t.running ? a.blockOffset : -1;
     }
     const float gate = (open && stepGate) ? 1.f : 0.f;
-    const auto& steps = rpdsp::kScaleTable[size_t(std::clamp(int(a.p[8]), 0, int(rpdsp::kScaleCount) - 1))];
-    const int degree = std::clamp(notes.getValue(step), 0, int(rpdsp::kScaleSteps) - 1);
+    const auto& steps = rpdspx86::kScaleTable[size_t(std::clamp(int(a.p[8]), 0, int(rpdspx86::kScaleCount) - 1))];
+    const int degree = std::clamp(notes.getValue(step), 0, int(rpdspx86::kScaleSteps) - 1);
     const float cv = (float(steps[size_t(degree)]) + a.p[9]) / 12.f;
     const float ramp = len > 0 ? float(step % uint32_t(len)) / float(len) : 0.f;
     for (int n = 0; n < a.frames; ++n) {
@@ -564,7 +544,7 @@ struct Sequencer final : ModuleDsp {
 
 // --- seq.motion: JoystickRecorder with cubic playback -----------------------------------------------
 struct Motion final : ModuleDsp {
-  rpdsp::JoystickRecorder<4096> rec;
+  rpdspx86::JoystickRecorder<4096> rec;
   bool wasRec = false;
   int counter = 0, interval = 1;
   float hx[4] = {}, hy[4] = {};
@@ -582,7 +562,7 @@ struct Motion final : ModuleDsp {
         counter = 0;
         if (rec.isRecording()) rec.record(blockInputMean(a, 0), blockInputMean(a, 1));
         const auto pos = rec.isPlaying() ? rec.processPlayback()
-                                         : rpdsp::JoystickRecorder<4096>::Position{blockInputMean(a, 0),
+                                          : rpdspx86::JoystickRecorder<4096>::Position{blockInputMean(a, 0),
                                                                                    blockInputMean(a, 1)};
         for (int i = 0; i < 3; ++i) {
           hx[i] = hx[i + 1];
@@ -596,8 +576,8 @@ struct Motion final : ModuleDsp {
     const float base = float(counter) / float(interval);
     for (int n = 0; n < a.frames; ++n) {
       const float frac = std::clamp(base + float(a.blockOffset + n) / float(a.fullFrames() * interval), 0.f, 1.f);
-      a.out[0][n] = rpdsp::cubicLagrangeInterpolate(frac, hx[0], hx[1], hx[2], hx[3]);
-      a.out[1][n] = rpdsp::cubicLagrangeInterpolate(frac, hy[0], hy[1], hy[2], hy[3]);
+      a.out[0][n] = rpdspx86::cubicLagrangeInterpolate(frac, hx[0], hx[1], hx[2], hx[3]);
+      a.out[1][n] = rpdspx86::cubicLagrangeInterpolate(frac, hy[0], hy[1], hy[2], hy[3]);
     }
     stateView.store(rec.isRecording() ? 1 : (rec.isPlaying() ? 2 : 0), std::memory_order_relaxed);
     lengthView.store(int(rec.length()), std::memory_order_relaxed);
@@ -636,8 +616,15 @@ void registerModulation(std::vector<ModuleDef>& r) {
   const char* M = "Modulation";
   const char* U = "Utility";
   const char* Q = "Sequencing";
-  r.push_back(selectable(def<LinearAdsr>("env.adsr", "ADSR", E, "ADSR", "Linear-segment ADSR.", Rate::Voice,
-                                         envInputs(), envOutputs(), adsrParams(0.005f, 0.2f, 0.7f, 0.3f))));
+  {
+    auto inputs = envInputs();
+    inputs.push_back(In("slope", "Slope CV", PortKind::Cv));
+    auto params = adsrParams(0.005f, 0.2f, 0.7f, 0.3f);
+    params.push_back(P("slope", "Slope", -1.f, 1.f, 0.f));
+    r.push_back(selectable(def<ShapedAdsr>("env.adsr", "ADSR", E, "ADSR",
+                                          "Variable-slope ADSR. Positive slope moves faster at the start of each stage.",
+                                          Rate::Voice, std::move(inputs), envOutputs(), std::move(params))));
+  }
   r.push_back(selectable(def<AnalogEnv>("env.analog", "Analog ADSR", E, "AnalogAdsr",
                                         "RC-curve ADSR with analog-style attack overshoot.", Rate::Voice, envInputs(),
                                         envOutputs(), adsrParams(0.01f, 0.3f, 0.6f, 0.4f))));

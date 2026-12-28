@@ -21,7 +21,7 @@ and turns the other way on what sits above it:
 | MIDI2Sound | Alembic |
 |---|---|
 | One voice architecture, chosen at compile time | A patch graph, edited live; 68 module types |
-| A handful of rpDSPx86 classes | 31 of rpDSPx86's 35 headers, every algorithm in a module |
+| A handful of rpDSPx86 classes | Oscillators, filters, modulation, effects and physical models exposed as patchable modules |
 | Parameters are fields in a store | Parameters belong to module instances; any output can modulate any parameter |
 | MIDI-CI initiator for testing other gear | MIDI-CI responder that exposes the instrument: profiles, patch, catalogue and parameters over Property Exchange |
 | Panels per feature | One canvas plus an inspector |
@@ -45,6 +45,7 @@ sanitizers and interop test run.
 |---|---|---|
 | Audio (WASAPI callback) | `Engine::process` | allocates, locks, or touches the patch |
 | MIDI callbacks | `Instrument::receiveUmp`, `receiveSysEx` (both only push to queues) | sends MIDI |
+| Windows MIDI Services worker (`mta_thread.h`) | Opens, closes and sends; once a second compares the open inputs with what exists and with the service's process id, and reconnects (`host/midi_link.h`) | touches the engine, except note offs for a lost input (`Instrument::releaseUmp`) |
 | Control (the window's thread) | `Instrument::tick` every frame: drains the CI inbox, answers, sends notifies; all patch edits and `commit` | blocks on audio |
 
 `Engine::sendUmp` and `Engine::command` are lock-free and safe from any thread.
@@ -86,6 +87,12 @@ any-key gate, its velocity and the strongest pressure. MIDI 2.0 per-note pitch b
 registered per-note controllers land on the lane that holds the note; MIDI 1.0
 is up-converted, and in MPE mode member channels act as per-note channels.
 
+Each lane also keeps every registered and assignable per-note controller its
+note received (`core/per_note.h`). `Per-Note Controller` puts one of them, by
+number, or the note's bend on an output; Play adds one when a player assigns
+it. Controllers and bend that arrive up to 100 ms before a note are held and
+start with it; per-note management Reset discards them.
+
 Voice modes: Poly (a free lane first, then the oldest released one, then the oldest held note), Mono and Legato
 (note stack, glide), Drone (one lane always gated).
 
@@ -111,9 +118,9 @@ Voice modes: Poly (a free lane first, then the oldest released one, then the old
   atomics: each output's mean and peak for the *focus* voice (a gated lane,
   newest first), and each modulated parameter's current normalised value.
   The knobs' rings and the scopes read these.
-- 32 macro knobs drive parameters through `rpdsp::KnobBank<4, 8>`: four pages
+- 32 macro knobs drive parameters through `rpdspx86::KnobBank<4, 8>`: four pages
   of eight, with pickup so a hardware knob doesn't jump a value.
-- MIDI clock (with the Clock profile on) drives `rpdsp::transport`, which
+- MIDI clock (with the Clock profile on) drives `rpdspx86::transport`, which
   sequencers and clock dividers read; otherwise an internal tempo runs.
 
 ## Step sequencer and arpeggiator

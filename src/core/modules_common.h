@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "core/module.h"
-#include "rpdsp/algorithm.h"
-#include "rpdsp/realtime.h"
+#include "rpdspx86/algorithm.h"
+#include "rpdspx86/realtime.h"
 
 namespace alembic::mods {
 

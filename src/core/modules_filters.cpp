@@ -1,15 +1,13 @@
-// Filters and shapers: every rpDSPx86 filter class, the filter recipes, the comb
+// Filters and shapers: rpDSPx86 filter classes and recipes, the comb
 // and allpass templates, and the waveshaping / ring-mod / octave recipes.
-
-#include <array>
 
 #include "core/modules_common.h"
 #include "core/moog_ladder_desktop.h"
-#include "rpdsp/DSPFunctions.h"
-#include "rpdsp/effects.h"
-#include "rpdsp/filter.h"
-#include "rpdsp/frequency_shifter.h"
-#include "rpdsp/ladder.h"
+#include "rpdspx86/DSPFunctions.h"
+#include "rpdspx86/effects.h"
+#include "rpdspx86/filter.h"
+#include "rpdspx86/frequency_shifter.h"
+#include "rpdspx86/ladder.h"
 
 namespace alembic::mods {
 namespace {
@@ -43,14 +41,14 @@ inline float cutoffAt(const ProcessArgs& a, int start) {
 
 // --- filt.ladder: LadderFilter --------------------------------------------------
 struct Ladder final : ModuleDsp {
-  rpdsp::LadderFilter f;
+  rpdspx86::LadderFilter f;
   void prepare(float sr) override {
     f.prepare(sr);
     f.reset();
   }
   void reset() override { f.reset(); }
   void process(ProcessArgs& a) override {
-    f.setMode(static_cast<rpdsp::LadderFilter::Mode>(int(a.p[3])));
+    f.setMode(static_cast<rpdspx86::LadderFilter::Mode>(int(a.p[3])));
     f.setInputDrive(a.p[5]);
     f.setPassbandGain(a.p[6]);
     for (int s = 0; s < a.frames;) {
@@ -77,7 +75,7 @@ struct MoogDesktop final : ModuleDsp {
   static int factorFor(float p) { return p < 0.5f ? 2 : p < 1.5f ? 4 : 8; }
   void prepare(float s) override {
     sr = s;
-    smooth = rateForSeconds(0.005f, sr);
+    smooth = rateForSeconds(0.0075f, sr);
     f.prepare(sr, os);
     primed = false;
   }
@@ -116,7 +114,7 @@ struct MoogDesktop final : ModuleDsp {
 
 // --- filt.svf: StateVariableFilter (three outputs) ------------------------------------
 struct Svf final : ModuleDsp {
-  rpdsp::StateVariableFilter f;
+  rpdspx86::StateVariableFilter f;
   void prepare(float sr) override {
     f.prepare(sr);
     f.reset();
@@ -139,7 +137,7 @@ struct Svf final : ModuleDsp {
 
 // --- filt.biquad: BiquadLowpass -----------------------------------------------------
 struct Biquad final : ModuleDsp {
-  rpdsp::BiquadLowpass f;
+  rpdspx86::BiquadLowpass f;
   // Slewed log2 cutoff and Q: direct-form biquads can blow up under large coefficient jumps.
   float logFc = -1, logQ = -100;
   void prepare(float sr) override {
@@ -172,8 +170,8 @@ struct Biquad final : ModuleDsp {
 
 // --- filt.onepole: OnePoleLowpass + DcBlocker ------------------------------------------
 struct OnePole final : ModuleDsp {
-  rpdsp::OnePoleLowpass lp;
-  rpdsp::DcBlocker hp;
+  rpdspx86::OnePoleLowpass lp;
+  rpdspx86::DcBlocker hp;
   void prepare(float sr) override {
     lp.prepare(sr);
     hp.prepare(sr);
@@ -204,11 +202,14 @@ struct Diode final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = st[1] = 0; }
   void process(ProcessArgs& a) override {
+    // The trapezoidal recipe stays stable at higher cutoffs than the original Chamberlin filter.
+    const float maxW = a.p[4] > 0.5f ? 0.98f * rpdspx86::kPi : 0.89f;
     for (int s = 0; s < a.frames;) {
       const int len = subFrames(a, s);
-      const float w = std::clamp(rpdsp::kTwoPi * cutoffAt(a, s) / a.sampleRate, 0.f, 0.89f);
-      const float res = std::clamp(a.p[3] + subMean(a, 3, s), 0.f, 1.f);
-      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_diodesvf(a.in[0][n], w, res, st);
+      const float w = std::clamp(rpdspx86::kTwoPi * cutoffAt(a, s) / a.sampleRate, 0.f, maxW);
+      // Resonance 1 removes damping entirely and can build under sustained input.
+      const float res = std::clamp(a.p[3] + subMean(a, 3, s), 0.f, 0.98f);
+      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdspx86::filt_diodesvf(a.in[0][n], w, res, st);
       s += len;
     }
   }
@@ -224,11 +225,13 @@ struct Vowel final : ModuleDsp {
   }
   void reset() override { st[0] = st[1] = st[2] = st[3] = 0; }
   void process(ProcessArgs& a) override {
+    // The factory scales both formants by 48000 / rate. Shift their Hz together.
+    const float formantRate = sr / exp2Fast(a.p[2] / 12.f);
     for (int s = 0; s < a.frames;) {
       const int len = subFrames(a, s);
       const float v = std::clamp(a.p[0] + subMean(a, 1, s) * 4.f, 0.f, 4.f);
-      const auto c = rpdsp::make_filt_vowel_coefficients(v, sr);
-      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdsp::filt_vowel(a.in[0][n], c, st) * a.p[1];
+      const auto c = rpdspx86::make_filt_vowel_coefficients(v, formantRate);
+      for (int n = s; n < s + len; ++n) a.out[0][n] = rpdspx86::filt_vowel(a.in[0][n], c, st) * a.p[1];
       s += len;
     }
   }
@@ -237,8 +240,8 @@ struct Vowel final : ModuleDsp {
 // --- filt.comb: CombFilter + AllpassFilter, tuned to the note -------------------------------
 constexpr size_t kCombCapacity = 4096;
 struct Comb final : ModuleDsp {
-  rpdsp::CombFilter<kCombCapacity> comb;
-  rpdsp::AllpassFilter<kCombCapacity> allpass;
+  rpdspx86::CombFilter<kCombCapacity> comb;
+  rpdspx86::AllpassFilter<kCombCapacity> allpass;
   void prepare(float) override { reset(); }
   void reset() override {
     comb.reset();
@@ -261,7 +264,7 @@ struct Comb final : ModuleDsp {
 
 // --- shape.drive: Waveshaper ----------------------------------------------------------------
 struct Drive final : ModuleDsp {
-  rpdsp::Waveshaper ws;
+  rpdspx86::Waveshaper ws;
   void prepare(float) override {}
   void process(ProcessArgs& a) override {
     ws.setDrive(std::max(0.1f, a.p[0] * exp2Fast(blockInputMean(a, 1) * 2.f)));
@@ -283,18 +286,78 @@ struct Fold final : ModuleDsp {
     const float rate = rateForSeconds(a.p[2], sr);
     for (int n = 0; n < a.frames; ++n) {
       const float drive = std::clamp(a.p[0] + a.in[1][n] * 4.f, 1.f, 8.f);
-      a.out[0][n] = rpdsp::fx_memoryfold(a.in[0][n], drive, a.p[1], rate, st);
+      a.out[0][n] = rpdspx86::fx_memoryfold(a.in[0][n], drive, a.p[1], rate, st);
     }
   }
 };
 
-// --- shape.ring: ringmod_diode ----------------------------------------------------------
+// --- shape.ring: diode or pure multiply with optional half-band oversampling -------------
 struct Ring final : ModuleDsp {
-  void prepare(float) override {}
+  static constexpr int kMaxStages = dsp::kHalfbandStages;
+  static constexpr int kMaxFactor = 1 << kMaxStages;
+  using UpChain = std::array<dsp::HalfbandUp, kMaxStages>;
+  std::array<UpChain, 3> up;
+  std::array<dsp::HalfbandDown, kMaxStages> down;
+  int stages = 0;
+  bool multiply = false;
+
+  void prepare(float) override {
+    const auto& firs = dsp::halfbandStageFirs();
+    for (size_t s = 0; s < firs.size(); ++s) {
+      for (auto& chain : up) chain[s].setup(&firs[s]);
+      down[s].setup(&firs[s]);
+    }
+  }
+
+  void reset() override {
+    for (auto& chain : up)
+      for (auto& stage : chain) stage.reset();
+    for (auto& stage : down) stage.reset();
+  }
+
+  void upsample(float input, UpChain& chain, float* buf) {
+    float tmp[kMaxFactor];
+    buf[0] = input;
+    for (int s = 0, count = 1; s < stages; ++s, count *= 2) {
+      for (int i = 0; i < count; ++i) chain[size_t(s)].process(buf[i], tmp[2 * i], tmp[2 * i + 1]);
+      std::copy_n(tmp, 2 * count, buf);
+    }
+  }
+
   void process(ProcessArgs& a) override {
+    const bool nextMultiply = a.p[2] > 0.5f;
+    const int nextStages = std::clamp(int(a.p[3]), 0, kMaxStages);
+    if (nextMultiply != multiply || nextStages != stages) {
+      multiply = nextMultiply;
+      stages = nextStages;
+      reset();
+    }
+    const float bias = a.p[0], gain = a.p[1];
+    if (stages == 0) {
+      for (int n = 0; n < a.frames; ++n) {
+        const float x = a.in[0][n], carrier = a.in[1][n];
+        const float y = multiply ? x * carrier
+                                 : rpdspx86::ringmod_diode(x, carrier, std::clamp(bias + a.in[2][n], 0.f, 1.f));
+        a.out[0][n] = y * gain;
+      }
+      return;
+    }
+
+    const int factor = 1 << stages;
     for (int n = 0; n < a.frames; ++n) {
-      const float bias = std::clamp(a.p[0] + a.in[2][n], 0.f, 1.f);
-      a.out[0][n] = rpdsp::ringmod_diode(a.in[0][n], a.in[1][n], bias) * a.p[1];
+      float x[kMaxFactor], carrier[kMaxFactor], b[kMaxFactor];
+      upsample(a.in[0][n], up[0], x);
+      upsample(a.in[1][n], up[1], carrier);
+      if (multiply) {
+        for (int i = 0; i < factor; ++i) x[i] *= carrier[i];
+      } else {
+        // Match the audio paths' delay, then clamp at the same rate as the diodes.
+        upsample(bias + a.in[2][n], up[2], b);
+        for (int i = 0; i < factor; ++i) x[i] = rpdspx86::ringmod_diode(x[i], carrier[i], std::clamp(b[i], 0.f, 1.f));
+      }
+      for (int s = stages - 1, count = factor / 2; s >= 0; --s, count /= 2)
+        for (int i = 0; i < count; ++i) x[i] = down[size_t(s)].process(x[2 * i], x[2 * i + 1]);
+      a.out[0][n] = x[0] * gain;
     }
   }
 };
@@ -305,13 +368,13 @@ struct OctDown final : ModuleDsp {
   void prepare(float) override { reset(); }
   void reset() override { st[0] = st[1] = st[2] = 0; }
   void process(ProcessArgs& a) override {
-    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdsp::pitch_octdown(a.in[0][n], a.p[0], st);
+    for (int n = 0; n < a.frames; ++n) a.out[0][n] = rpdspx86::pitch_octdown(a.in[0][n], a.p[0], st);
   }
 };
 
 // --- shape.shift: FrequencyShifter (control rate) or fx_freqshift (audio rate) -----------
 struct Shift final : ModuleDsp {
-  rpdsp::FrequencyShifter fixed;
+  rpdspx86::FrequencyShifter fixed;
   float st[35] = {};
   void prepare(float sr) override {
     fixed.prepare(sr);
@@ -327,7 +390,7 @@ struct Shift final : ModuleDsp {
     if (a.connected[1]) {
       for (int n = 0; n < a.frames; ++n) {
         const float hz = a.p[0] + a.in[1][n] * a.p[1];
-        const float y = rpdsp::fx_freqshift(a.in[0][n], -hz / a.sampleRate, st);
+        const float y = rpdspx86::fx_freqshift(a.in[0][n], -hz / a.sampleRate, st);
         a.out[0][n] = a.in[0][n] * (1.f - mix) + y * mix;
       }
     } else {
@@ -390,13 +453,16 @@ void registerFilters(std::vector<ModuleDef>& r) {
   {
     auto params = cutoffParams(900);
     params.push_back(P("res", "Resonance", 0, 1, 0.6f));
+    params.push_back(PE("range", "Cutoff range", {"Classic", "Extended"}));
     r.push_back(def<Diode>("filt.diode", "Diode SVF", F, "filt_diodesvf recipe",
-                           "Soft-clipped resonance: a mellow acid low-pass.", Rate::Voice, filterInputs(),
-                           {Out("out", "Out")}, params));
+                            "Soft-clipped resonance: a mellow acid low-pass. Extended range opens up the cutoff.",
+                            Rate::Voice, filterInputs(),
+                            {Out("out", "Out")}, params));
   }
-  r.push_back(def<Vowel>("filt.vowel", "Vowel", F, "filt_vowel recipe", "Two formants that morph a-e-i-o-u.",
-                         Rate::Voice, {In("in", "In"), In("cv", "Vowel CV", PortKind::Cv)}, {Out("out", "Out")},
-                         {P("vowel", "Vowel", 0, 4, 1), P("gain", "Gain", 0, 4, 1.5f)}));
+  r.push_back(def<Vowel>("filt.vowel", "Vowel", F, "filt_vowel recipe", "Two formants that morph a-e-i-o-u and shift together.",
+                          Rate::Voice, {In("in", "In"), In("cv", "Vowel CV", PortKind::Cv)}, {Out("out", "Out")},
+                          {P("vowel", "Vowel", 0, 4, 1), P("gain", "Gain", 0, 4, 1.5f),
+                           P("shift", "Formant shift", -12, 12, 0, Curve::Linear, "st")}));
   r.push_back(def<Comb>("filt.comb", "Tuned Comb", F, "CombFilter, AllpassFilter",
                         "Comb tuned to the note with an allpass smear: metallic and flanged colours.", Rate::Voice,
                         {In("in", "In"), PitchIn(), In("fbcv", "Feedback CV", PortKind::Cv)}, {Out("out", "Out")},
@@ -411,10 +477,16 @@ void registerFilters(std::vector<ModuleDef>& r) {
                         {In("in", "In"), In("cv", "Drive CV", PortKind::Cv)}, {Out("out", "Out")},
                         {P("drive", "Drive", 1, 8, 2.5f), P("memory", "Memory", 0, 1, 0.3f),
                          P("tau", "Memory time", 0.0005f, 1, 0.02f, Curve::Exp, "s")}));
-  r.push_back(def<Ring>("shape.ring", "Diode Ring", S, "ringmod_diode recipe",
-                        "Transformer-style ring mod with carrier bleed.", Rate::Voice,
-                        {In("in", "In"), In("carrier", "Carrier"), In("bias", "Bias CV", PortKind::Cv)},
-                        {Out("out", "Out")}, {P("bias", "Bias", 0, 1, 0.3f), P("gain", "Gain", 0, 4, 1)}));
+  {
+    std::vector<ParamSpec> params{P("bias", "Bias", 0, 1, 0.3f), P("gain", "Gain", 0, 4, 1),
+                                  PE("mode", "Mode", {"Diode", "Multiply"}),
+                                  PE("quality", "Oversampling", {"1x", "2x", "4x", "8x"})};
+    params[2].modulatable = params[3].modulatable = false;
+    r.push_back(def<Ring>("shape.ring", "Ring Mod", S, "ringmod_diode, multiply, half-band FIR",
+                          "Diode or clean multiply. Bias affects Diode only; oversampling adds a short delay.", Rate::Voice,
+                          {In("in", "In"), In("carrier", "Carrier"), In("bias", "Bias CV", PortKind::Cv)},
+                          {Out("out", "Out")}, params));
+  }
   r.push_back(def<OctDown>("shape.octdown", "Octave Down", S, "pitch_octdown recipe",
                            "Analog-style sub octave that follows the input's envelope.", Rate::Voice, {In("in", "In")},
                            {Out("out", "Out")}, {P("mix", "Sub mix", 0, 1, 0.5f)}));

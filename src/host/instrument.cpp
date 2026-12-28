@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace alembic {
 
@@ -166,6 +167,22 @@ void Instrument::toEngine(const Ump& p, uint32_t take) {
     engineDropped_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void Instrument::playChannelVoice(const Ump& in, const Ump& stamped) {
+  const uint32_t take = recorder_.activeTake();
+  if (take && isChannelParameterController(stamped)) {
+    toEngine(stamped, take);
+  } else {
+    toEngine(in);
+    if (take) recorder_.capture(stamped, stamped.timeMicros);
+  }
+}
+
+void Instrument::releaseUmp(const Ump& in) {
+  Ump p = in;
+  if (!p.timeMicros) p.timeMicros = clockMicros();
+  playChannelVoice(in, p);
+}
+
 void Instrument::receiveUmp(const Ump& in) {
   // Stamp packets that arrive without a time (the on-screen keyboard) so the
   // monitor and the recorder see one clock.
@@ -177,16 +194,9 @@ void Instrument::receiveUmp(const Ump& in) {
       toEngine(in);
       break;
     case 0x2:
-    case 0x4: {
-      const uint32_t take = recorder_.activeTake();
-      if (take && isChannelParameterController(p)) {
-        toEngine(p, take);
-      } else {
-        toEngine(in);
-        if (take) recorder_.capture(p, p.timeMicros);
-      }
+    case 0x4:
+      playChannelVoice(in, p);
       break;
-    }
     case 0x3: {
       std::vector<uint8_t> payload;
       std::lock_guard<std::mutex> lock(inboxMutex_);
@@ -681,6 +691,17 @@ Json Instrument::controllerList() const {
   ctrl("Per-note volume", "pnrc", {7}, 1.0);
   ctrl("Per-note pan", "pnrc", {10}, 0.5);
   ctrl("Per-note timbre", "pnrc", {74}, 0.5);
+  // Per-note controllers the patch routes, beyond the ones above.
+  std::set<int> listed{perNoteSlot(true, 3), perNoteSlot(true, 7), perNoteSlot(true, 10), perNoteSlot(true, 74)};
+  const ModuleDef& perNote = *findModule("io.pernote");
+  for (const auto& m : p.modules) {
+    if (m.type != perNote.type) continue;
+    const int kind = int(std::lround(m.param(perNote, 0))), index = int(std::lround(m.param(perNote, 1)));
+    if (kind == 2 || !listed.insert(perNoteSlot(kind == 0, index)).second) continue;
+    const char* name = kind == 0 ? perNoteName(index) : nullptr;
+    ctrl(name ? "Per-note " + std::string(name) : "Per-note controller " + std::to_string(index),
+         kind == 0 ? "pnrc" : "pnac", {index}, m.param(perNote, 2) > 0.5f ? 0.5 : 0.0);
+  }
   ctrl("Per-note pressure", "pPress", {});
   ctrl("Per-note bend", "pnp", {});
   return a;

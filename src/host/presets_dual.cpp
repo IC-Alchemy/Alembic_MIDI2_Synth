@@ -193,8 +193,21 @@ Patch padSide(const std::string& name, const PadSpec& s) {
   }
   // The strongest held note blooms the shared space: wetter, longer echoes and more reverb.
   // Both stay a little drier than they first were.
-  b.m("delay", "fx.delay", {{"sync", 0.f}, {"ms", s.delayMs}, {"ratio", 1.5f}, {"fb", 0.2f}, {"mix", 0.12f}})
-      .m("verb", "fx.dark", {{"decay", s.verbDecay * 0.8f}, {"damp", 5200.f}, {"lowcut", 160.f},
+  switch (s.kind) {
+    case PadKind::Glass:
+    case PadKind::Mirror:
+      b.m("delay", "fx.delay", {{"sync", 0.f}, {"ms", s.delayMs}, {"ratio", 1.5f}, {"fb", 0.2f}, {"mix", 0.12f}});
+      break;
+    case PadKind::Choir:
+    case PadKind::Strings:
+    case PadKind::Ember:
+      b.m("delay", "fx.tape", {{"ms", s.delayMs}, {"wow", 0.18f + 0.3f * s.color}, {"fb", 0.2f}, {"mix", 0.12f}});
+      break;
+    default:
+      b.m("delay", "fx.bbd", {{"ms", s.delayMs}, {"fb", 0.23f}, {"mix", 0.12f}});
+      break;
+  }
+  b.m("verb", "fx.dark", {{"decay", s.verbDecay * 0.8f}, {"damp", 5200.f}, {"lowcut", 160.f},
                              {"mix", s.verbMix * 0.75f},
                              {"width", 1.35f}})
       .m("held", "io.lastnote", {}, true)
