@@ -767,7 +767,9 @@ void expandLegacyLayout(std::vector<PatchModule>& modules, bool horizontal) {
   for (auto& m : modules) {
     const auto* d = findModule(m.type);
     if (!d) continue;
-    const size_t oldRows = std::max<size_t>(1, std::max(size_t(d->dspInputCount()), d->outputs.size()));
+    // The ADSR's Slope CV input came later, so it was not on the card these files were laid out with.
+    const size_t oldInputs = size_t(d->dspInputCount()) - (m.type == "env.adsr" ? 1 : 0);
+    const size_t oldRows = std::max<size_t>(1, std::max(oldInputs, d->outputs.size()));
     float& position = horizontal ? m.x : m.y;
     cards.push_back({&position, position, horizontal ? 176.f : 32.f + 18.f * float(oldRows),
                      horizontal ? patchCardWidth(*d) : patchCardHeight(*d)});

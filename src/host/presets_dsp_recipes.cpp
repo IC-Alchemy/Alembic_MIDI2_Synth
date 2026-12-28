@@ -250,11 +250,11 @@ void addDspRecipePresets(std::vector<Patch>& v) {
       .out("voice", {"early", "verb"}, -5.f);
   v.push_back(bridge.done());
 
-  // An impulse string supplies the strike; the coupled resonators ring off-pitch.
+  // A short pulse-struck string supplies the strike; the coupled resonators ring off-pitch.
   B ceramic("Ceramic Tines", category);
   ceramic.poly(7)
       .m("note", "io.note")
-      .m("stick", "phys.eks", {{"excite", 3.f}, {"pick", 0.14f}, {"decay", 0.9967f}, {"bright", 0.64f},
+      .m("stick", "phys.eks", {{"excite", 2.f}, {"tone", 0.25f}, {"pick", 0.14f}, {"decay", 0.9967f}, {"bright", 0.64f},
                                {"bodyHz", 290.f}, {"body", 0.42f}, {"symLevel", 0.12f}, {"level", 0.83f}})
       .m("modes", "phys.braid", {{"ratio", 2.71f}, {"t60", 1.22f}, {"couple", 0.009f}, {"level", 0.88f}, {"strike", 0.f}})
       .m("mix", "util.mix", {{"a", 0.82f}, {"b", 0.41f}})

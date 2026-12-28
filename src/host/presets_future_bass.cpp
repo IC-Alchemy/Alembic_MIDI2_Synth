@@ -12,7 +12,7 @@ constexpr float kTriangle = 1.f;
 
 // Keep the fundamental centered and outside the moving midrange signal path.
 B bass(const char* name, float subWave, const char* mid, float midLevel, float glide,
-       float pressureTime) {
+       float pressureTime, float outDb = -5.f) {
   constexpr float deadZone = 0.08f * 0.08f;  // 8% of the physical pressure, before the Firm curve
   B b(name, "Future Bass");
   b.poly(1).mode(VoiceMode::Mono).glide(glide).tempo(140.f)
@@ -27,7 +27,7 @@ B bass(const char* name, float subWave, const char* mid, float midLevel, float g
       .m("pressure", "util.cv", {{"scale", 1.f / (1.f - deadZone)},
                                 {"offset", -deadZone / (1.f - deadZone)}, {"mode", 2.f}})
       .m("aftertouch", "util.slew", {{"time", pressureTime}, {"mode", 1.f}})
-      .m("out", "io.out", {{"vol", -5.f}, {"clip", 0.f}})
+      .m("out", "io.out", {{"vol", outDb}, {"clip", 0.f}})
       .c("note.press", "pressure.in")
       .c("pressure.out", "aftertouch.in")
       .c(mid, "lowCut.in")
@@ -170,7 +170,8 @@ void addFutureBassPresets(std::vector<Patch>& v) {
   v.push_back(shards.done());
 
   // Alternate a glass spectrum with a frequency-shifted harmonic spectrum.
-  auto tide = bass("Tidal Engine", kTriangle, "alloy.out", 0.80f, 0.062f, 0.107f);
+  // +0.8 dB makes up for the dry level the factory room takes.
+  auto tide = bass("Tidal Engine", kTriangle, "alloy.out", 0.80f, 0.062f, 0.107f, -4.2f);
   lfo(tide, "tide", Division::Half, 1.f, 0.38f);
   lfo(tide, "orbit", Division::Eighth, 0.f, 0.97f);
   tide.m("glass", "osc.dsf", {{"oct", 2.f}, {"ratio", 0.85f}, {"bright", 0.55f}})

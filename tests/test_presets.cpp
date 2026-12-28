@@ -439,6 +439,7 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
     const auto& patch = presets[index];
     if (!presetdetail::isSplitCategory(patch.category)) continue;
     const bool bare = patch.category == kBareBones;
+    const bool bareSine = patch.name == "Bare 01 Sine";
     if (!bare) {
       ++duals;
       CHECK_MSG(index < 24, "%s is not at the top of the default list", patch.name.c_str());
@@ -459,7 +460,7 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
       ladders += m.type == "filt.moog";
     }
     if (bare)
-      CHECK(ladders == (index >= 62 ? 2 : 0));
+      CHECK(ladders == (bareSine ? 0 : 2));
     else
       CHECK(ladders == 2);
     // Each original four-program group adds oscillators or timbre controls.
@@ -467,7 +468,12 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
     bool pwm = false, sync = false, echo = false;
     for (const auto& m : patch.modules) {
       CHECK_MSG(m.type != "osc.noise", "%s: noise", patch.name.c_str());
-      if (bare) CHECK(m.type.rfind("fx.", 0) != 0);
+      // Bare Bones gets only the light room that every factory preset has.
+      if (bare && m.type.rfind("fx.", 0) == 0) {
+        const auto& verb = *findModule("fx.dark");
+        CHECK_MSG(m.type == "fx.dark" && m.param(verb, verb.paramIndex("mix")) <= 0.1f, "%s: %s", patch.name.c_str(),
+                  m.type.c_str());
+      }
       if (m.type.rfind("osc.", 0) == 0) {
         const auto& def = *findModule(m.type);
         CHECK_MSG(m.param(def, def.paramIndex("fine")) == 0.f, "%s: %s uses fine detune", patch.name.c_str(), m.id.c_str());
@@ -493,9 +499,8 @@ TEST(dual_presets_split_a_pressure_pad_and_a_velocity_lead) {
       if (target->type == "osc.sync" || target->type == "osc.revsync") CHECK(route.to.port != "ratio");
     }
     if (bare) {
-      const int expected = index < 61 ? 1 : index < 64 ? 2 : 3;
-      CHECK(oscillators == expected && !pwm && !sync && !echo);
-      if (index == 57) {
+      CHECK(oscillators == (bareSine ? 1 : 3) && !pwm && !sync && !echo);
+      if (bareSine) {
         const auto& osc = *findModule("osc.basic");
         const auto& finalDef = *findModule("io.final");
         CHECK(final->param(finalDef, finalDef.paramIndex("clip")) == 0.f);

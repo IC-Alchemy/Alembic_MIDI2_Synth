@@ -20,6 +20,12 @@ the patch format or MIDI-CI resources.
   released.
 - 16 DSP Recipes presets follow the existing 42 default programs.
 
+### Fixed
+- Ceramic Tines was close to silent; its string is now struck by a short pulse.
+- Dual and Bare Bones leads are 1 dB louder, and Tidal Engine and Paper Satellites
+  about 1 dB louder, making up level lost to the new factory reverb and slope.
+- Patches saved by old versions keep the space between stacked ADSR modules.
+
 ## [1.0.0] - 2026-12-17
 
 First full release, promoted from 0.8.0. No functional changes.

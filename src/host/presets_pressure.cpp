@@ -175,7 +175,7 @@ void addPressurePresets(std::vector<Patch>& v) {
       .r("pressure.out", "fiber.shape", 0.42f)
       .knob(0, "Paper Grain", 0.5f, {{"grains.mix", 0.50f}})
       .knob(1, "Orbit", 0.5f, {{"orbit.rate", 0.24f}})
-      .out("voice", {"grains", "delay", "verb"}, -6.f);
+      .out("voice", {"grains", "delay", "verb"}, -5.f);
   pressureEcho(paper, 0.59f, 0.34f);
   v.push_back(paper.done());
 
