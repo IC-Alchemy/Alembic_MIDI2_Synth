@@ -332,9 +332,12 @@ void addSplit(std::vector<Patch>& bank, const char* name, const char* category, 
     VoiceMode mode;
     float db, pan;
   };
+  // The room and velocity-to-slope that factory voicing adds afterwards take about
+  // 1 dB off a lead, so give it back here.
+  constexpr float kLeadTrimDb = 1.f;
   const Side sides[] = {
       {"pad", padVoices, VoiceMode::Poly, padDb, -0.1f},
-      {"lead", lead.polyphony, lead.voiceMode, leadDb, 0.1f},
+      {"lead", lead.polyphony, lead.voiceMode, leadDb + kLeadTrimDb, 0.1f},
   };
   for (size_t i = 0; i < 2; ++i) {
     const Side& side = sides[i];
